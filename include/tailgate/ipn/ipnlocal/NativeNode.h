@@ -65,6 +65,7 @@ public:
     [[nodiscard]] NodeEvents Wait(std::size_t maximumEvents,
                                   std::size_t maximumPackets,
                                   std::size_t maximumPacketSize) override;
+    [[nodiscard]] bool WriteHostPacket(std::vector<std::uint8_t> packet) override;
     [[nodiscard]] const types::netmap::NetworkConfig& Network() const noexcept override;
 
 private:

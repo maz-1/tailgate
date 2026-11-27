@@ -5,7 +5,7 @@
 #include <format>
 #include <string_view>
 
-#include <boost/algorithm/string/join.hpp>
+#include <tailgate/base/Strings.h>
 
 namespace tailgate::types::netmap
 {
@@ -233,7 +233,7 @@ std::string NetworkConfig::FirstIpv6Address() const
 
 std::string NetworkConfig::CapabilitySummary() const
 {
-    return m_capabilities.empty() ? "none" : boost::algorithm::join(m_capabilities, ", ");
+    return m_capabilities.empty() ? "none" : tailgate::base::Join(m_capabilities, ", ");
 }
 
 } // namespace tailgate::types::netmap

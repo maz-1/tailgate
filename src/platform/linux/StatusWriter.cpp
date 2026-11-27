@@ -15,6 +15,7 @@ struct StatusWriter::State
     std::mutex Mutex;
     std::condition_variable Changed;
     std::optional<DaemonStatus> Pending;
+    std::optional<DaemonStatus> LastWritten;
     bool Stopping = false;
 };
 
@@ -40,10 +41,16 @@ StatusWriter::StatusWriter() : m_state(std::make_shared<State>())
                     }
                     pending = std::move(state->Pending);
                     state->Pending.reset();
+                    if (state->LastWritten && *state->LastWritten == *pending)
+                    {
+                        continue;
+                    }
                 }
                 try
                 {
                     WriteDaemonStatus(*pending);
+                    std::lock_guard<std::mutex> lock(state->Mutex);
+                    state->LastWritten = std::move(pending);
                 }
                 catch (const std::exception& error)
                 {
@@ -70,6 +77,10 @@ void StatusWriter::Submit(const DaemonStatus& status)
 {
     {
         std::lock_guard<std::mutex> lock(m_state->Mutex);
+        if (m_state->LastWritten && *m_state->LastWritten == status && !m_state->Pending)
+        {
+            return;
+        }
         m_state->Pending = status;
     }
     m_state->Changed.notify_one();

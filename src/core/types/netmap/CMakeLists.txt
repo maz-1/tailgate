@@ -10,5 +10,5 @@ target_link_libraries(
         tailgate_core_net
         tailgate_core_net_packet
     PRIVATE
-        Boost::algorithm
+        tailgate_core_base
 )

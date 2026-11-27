@@ -65,12 +65,16 @@ TEST_F(Given_DerpConnections, When_PeersShareRegion_Then_OneTransportIsProvision
 TEST_F(Given_DerpConnections, When_NewRegionIsAdded_Then_ExistingIngressRouteStaysValid)
 {
     Connections->Ensure(1, "home.example.com", true);
+#if TAILGATE_ENABLE_HOSTED
     const auto route = Connections->Entries().front().Route;
+#endif
     auto* original = &Connections->ForRegion(1);
 
     Connections->Ensure(2, "peer.example.com", false);
 
+#if TAILGATE_ENABLE_HOSTED
     EXPECT_EQ(Connections->ForRoute(route), original);
+#endif
     EXPECT_EQ(&Connections->ForRegion(99), original);
     EXPECT_NE(&Connections->ForRegion(2), original);
 }

@@ -285,3 +285,41 @@ TEST(Given_Arguments, When_ParsingUpResetWithoutPreferences_Then_DefaultsAreExpl
     EXPECT_FALSE(arguments.Up.ExitNodeSet);
     EXPECT_FALSE(arguments.Up.TailgateUrlSet);
 }
+
+TEST(Given_Arguments, When_ParsingDaemonAndGlobalEmbeddedFlags_Then_OptionsAreTyped)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"--statedir",
+                                                            "/var/lib/tailgate",
+                                                            "--rundir",
+                                                            "/run/tailgate",
+                                                            "--socket",
+                                                            "/run/tailgate/tailscaled.sock",
+                                                            "--state=mem:",
+                                                            "--ca-bundle",
+                                                            "/etc/tailgate/ca.pem",
+                                                            "--udp-buffer-kb",
+                                                            "512",
+                                                            "daemon",
+                                                            "--accept-dns=false",
+                                                            "--auth-key=tskey-auth-123"});
+
+    EXPECT_EQ(arguments.SelectedCommand, tailgate::cli::Command::Daemon);
+    EXPECT_EQ(arguments.Global.StateDir, "/var/lib/tailgate");
+    EXPECT_EQ(arguments.Global.RunDir, "/run/tailgate");
+    EXPECT_EQ(arguments.Global.SocketPath, "/run/tailgate/tailscaled.sock");
+    EXPECT_EQ(arguments.Global.State, "mem:");
+    EXPECT_EQ(arguments.Global.CaBundle, "/etc/tailgate/ca.pem");
+    EXPECT_EQ(arguments.Global.UdpBufferKb, 512);
+    EXPECT_TRUE(arguments.Up.Foreground);
+    EXPECT_FALSE(arguments.Up.AcceptDns);
+    EXPECT_TRUE(arguments.Up.AcceptDnsSet);
+    EXPECT_EQ(arguments.Up.AuthKey, "tskey-auth-123");
+}
+
+TEST(Given_Arguments, When_ParsingUpForeground_Then_ForegroundFlagIsSet)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"up", "--foreground"});
+
+    EXPECT_EQ(arguments.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_TRUE(arguments.Up.Foreground);
+}

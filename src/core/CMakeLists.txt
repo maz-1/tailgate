@@ -4,12 +4,20 @@ add_subdirectory(crypto)
 add_subdirectory(derp)
 add_subdirectory(di)
 add_subdirectory(disco)
-add_subdirectory(drive)
-add_subdirectory(hosted)
+if(TAILGATE_ENABLE_TAILDRIVE)
+    add_subdirectory(drive)
+endif()
+if(TAILGATE_ENABLE_HOSTED)
+    add_subdirectory(hosted)
+endif()
 add_subdirectory(ipn)
 add_subdirectory(net)
-add_subdirectory(qr)
-add_subdirectory(serve)
+if(TAILGATE_ENABLE_QR)
+    add_subdirectory(qr)
+endif()
+if(TAILGATE_ENABLE_FUNNEL)
+    add_subdirectory(serve)
+endif()
 add_subdirectory(types)
 add_subdirectory(wgengine)
 
@@ -24,9 +32,9 @@ target_link_libraries(
         tailgate_core_derp
         tailgate_core_di
         tailgate_core_disco
-        tailgate_core_drive
-        tailgate_core_drive_driveimpl_compositedav
-        tailgate_core_hosted
+        $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_drive>
+        $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_drive_driveimpl_compositedav>
+        $<$<BOOL:${TAILGATE_ENABLE_HOSTED}>:tailgate_core_hosted>
         tailgate_core_ipn_ipnlocal
         tailgate_core_net
         tailgate_core_net_dns
@@ -34,14 +42,14 @@ target_link_libraries(
         tailgate_core_net_packet
         tailgate_core_net_stun
         tailgate_core_net_tls
-        tailgate_core_qr
-        tailgate_core_serve
-        tailgate_core_serve_acme
+        $<$<BOOL:${TAILGATE_ENABLE_QR}>:tailgate_core_qr>
+        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve>
+        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve_acme>
         tailgate_core_types_netmap
         tailgate_core_types_nettype
         tailgate_core_wgengine
         tailgate_core_wgengine_magicsock
-        tailgate_core_wgengine_netstack
+        $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_wgengine_netstack>
         tailgate_core_wgengine_ping
         tailgate_core_wgengine_router
         tailgate_core_wgengine_tstun

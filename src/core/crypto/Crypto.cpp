@@ -5,8 +5,9 @@
 #include <stdexcept>
 #include <string>
 
-#include <boost/algorithm/hex.hpp>
 #include <sodium.h>
+
+#include <tailgate/base/Strings.h>
 
 extern "C"
 {
@@ -160,25 +161,17 @@ ChaCha20Poly1305DecryptBigNonce(const Bytes32& key,
 
 std::vector<std::uint8_t> HexToBytes(const std::string& text)
 {
-    try
-    {
-        std::vector<std::uint8_t> result;
-        result.reserve(text.size() / 2);
-        boost::algorithm::unhex(text, std::back_inserter(result));
-        return result;
-    }
-    catch (const boost::algorithm::hex_decode_error&)
+    auto decoded = tailgate::base::HexDecode(text);
+    if (!decoded)
     {
         throw std::runtime_error("Invalid hexadecimal string.");
     }
+    return std::move(*decoded);
 }
 
 std::string BytesToHex(const std::uint8_t* data, std::size_t length)
 {
-    std::string result;
-    result.reserve(length * 2);
-    boost::algorithm::hex_lower(data, data + length, std::back_inserter(result));
-    return result;
+    return tailgate::base::HexEncodeLower(std::span<const std::uint8_t>(data, length));
 }
 
 } // namespace tailgate::crypto

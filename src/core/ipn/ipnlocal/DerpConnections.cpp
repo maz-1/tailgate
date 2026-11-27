@@ -38,13 +38,17 @@ std::size_t DerpConnections::Ensure(int region, const std::string& host, bool pr
         std::format("connecting region={} host={}{}", region, host, preferred ? " preferred" : ""));
     const wgengine::DerpConnectionId connectionId = m_session.AddDerpConnection(
         region, m_factory.Create(region, host, preferred, m_entries.size(), m_enabled));
+#if TAILGATE_ENABLE_HOSTED
     const tailgate::hosted::DerpRoute route =
         m_routes.Register(connectionId, static_cast<std::uint16_t>(region));
+#endif
     m_entries.push_back(DerpRuntime{
         .Region = region,
         .Host = host,
         .Connection = connectionId,
+#if TAILGATE_ENABLE_HOSTED
         .Route = route,
+#endif
     });
     return m_entries.size() - 1;
 }
@@ -94,11 +98,13 @@ derp::Connection& DerpConnections::ForRegion(int region)
                                                              : m_entries.front().Connection);
 }
 
+#if TAILGATE_ENABLE_HOSTED
 derp::Connection* DerpConnections::ForRoute(const hosted::DerpRoute& route)
 {
     const auto connection = m_routes.Resolve(route);
     return connection ? &m_session.DerpConnection(*connection) : nullptr;
 }
+#endif
 
 const std::vector<DerpRuntime>& DerpConnections::Entries() const noexcept
 {

@@ -1,8 +1,10 @@
 #include "Network.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -16,21 +18,22 @@
 #include <linux/if.h>
 #include <linux/ipv6.h>
 #include <net/route.h>
-#include <netdb.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <boost/algorithm/hex.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-
+#include <tailgate/base/Strings.h>
+#include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/dns/ResolverConfig.h>
+
+#include "impl/TcpResolver.h"
 
 namespace tailgate::linux_frontend
 {
 namespace
 {
+
+std::atomic<int> ConfiguredUdpBufferKilobytes{-1};
 
 std::optional<unsigned int> ParseHexUnsigned(std::string text)
 {
@@ -42,31 +45,50 @@ std::optional<unsigned int> ParseHexUnsigned(std::string text)
     {
         text.insert(text.begin(), '0');
     }
-    std::vector<std::uint8_t> bytes;
-    try
-    {
-        boost::algorithm::unhex(text, std::back_inserter(bytes));
-    }
-    catch (const boost::algorithm::hex_decode_error&)
+    const std::optional<std::vector<std::uint8_t>> bytes = tailgate::base::HexDecode(text);
+    if (!bytes)
     {
         return std::nullopt;
     }
     unsigned int result = 0;
-    for (const std::uint8_t byte : bytes)
+    for (const std::uint8_t byte : *bytes)
     {
         result = (result << 8U) | byte;
     }
     return result;
 }
 
-tailgate::net::Endpoint ToEndpoint(const sockaddr_in& endpoint)
+} // namespace
+
+void SetUdpSocketBufferKilobytes(int kilobytes)
 {
-    return tailgate::net::Endpoint(
-        tailgate::net::Ipv4Address::FromHostOrder(ntohl(endpoint.sin_addr.s_addr)),
-        ntohs(endpoint.sin_port));
+    if (kilobytes > 0)
+    {
+        ConfiguredUdpBufferKilobytes.store(kilobytes, std::memory_order_relaxed);
+    }
 }
 
-} // namespace
+int UdpSocketBufferBytes()
+{
+    int kb = ConfiguredUdpBufferKilobytes.load(std::memory_order_relaxed);
+    if (kb <= 0)
+    {
+        if (const char* env = std::getenv("TAILGATE_UDP_BUFFER_KB"); env != nullptr && env[0] != '\0')
+        {
+            char* end = nullptr;
+            const long parsed = std::strtol(env, &end, 10);
+            if (end != nullptr && *end == '\0' && parsed > 0 && parsed <= 65536)
+            {
+                kb = static_cast<int>(parsed);
+            }
+        }
+    }
+    if (kb <= 0)
+    {
+        kb = TAILGATE_DEFAULT_UDP_BUFFER_KB;
+    }
+    return kb * 1024;
+}
 
 AcceptFailureAction ClassifyAcceptFailure(int error, bool stopping) noexcept
 {
@@ -223,12 +245,9 @@ void ApplyRouteChanges(const std::string& interfaceName,
 void WriteResolver(const std::string& dnsResolver, const std::vector<std::string>& domains)
 {
     std::ifstream input("/etc/resolv.conf", std::ios::binary);
-    if (!input)
-    {
-        throw std::runtime_error("failed to read /etc/resolv.conf");
-    }
-    const std::string contents{std::istreambuf_iterator<char>(input),
-                               std::istreambuf_iterator<char>()};
+    const std::string contents = input ? std::string{std::istreambuf_iterator<char>(input),
+                                                     std::istreambuf_iterator<char>()}
+                                       : std::string{};
     std::ofstream resolv("/etc/resolv.conf", std::ios::binary | std::ios::trunc);
     if (!resolv)
     {
@@ -240,6 +259,10 @@ void WriteResolver(const std::string& dnsResolver, const std::vector<std::string
 std::vector<std::string> ReadResolverAddresses()
 {
     std::ifstream resolv("/etc/resolv.conf", std::ios::binary);
+    if (!resolv)
+    {
+        return {};
+    }
     const std::string contents{std::istreambuf_iterator<char>(resolv),
                                std::istreambuf_iterator<char>()};
     return tailgate::net::dns::ResolverAddresses(contents);
@@ -252,8 +275,8 @@ UniqueFd OpenUdpSocket()
 
 UniqueFd OpenUdpSocket(const std::string& interfaceName)
 {
-    constexpr int transportBufferBytes = 4 * 1024 * 1024;
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    const int transportBufferBytes = UdpSocketBufferBytes();
+    UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
     if (fd.Fd >= 0)
     {
         (void)setsockopt(
@@ -292,10 +315,7 @@ std::string DefaultRouteInterface()
     std::getline(routes, line);
     while (std::getline(routes, line))
     {
-        std::vector<std::string> fields;
-        boost::algorithm::split(
-            fields, line, boost::algorithm::is_any_of(" \t"), boost::algorithm::token_compress_on);
-        fields.erase(std::remove(fields.begin(), fields.end(), std::string{}), fields.end());
+        const std::vector<std::string> fields = tailgate::base::Split(line, " \t", true);
         const std::optional<unsigned int> flags =
             fields.size() >= 4 ? ParseHexUnsigned(fields[3]) : std::nullopt;
         if (flags && fields[1] == "00000000" && (*flags & RTF_UP) != 0)
@@ -330,29 +350,6 @@ std::uint16_t SocketPort(int fd)
                                  std::string(std::strerror(errno)));
     }
     return ntohs(address.sin_port);
-}
-
-UniqueFd OpenLocalDnsSocket()
-{
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
-    int reuse = 1;
-    setsockopt(fd.Fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-    const int flags = fcntl(fd.Fd, F_GETFL, 0);
-    if (fd.Fd < 0 || flags < 0 || fcntl(fd.Fd, F_SETFL, flags | O_NONBLOCK) != 0)
-    {
-        throw std::runtime_error("failed to configure local DNS socket: " +
-                                 std::string(std::strerror(errno)));
-    }
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(53);
-    if (fd.Fd < 0 || bind(fd.Fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
-    {
-        throw std::runtime_error("failed to bind local DNS proxy: " +
-                                 std::string(std::strerror(errno)));
-    }
-    return fd;
 }
 
 bool TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data)
@@ -416,19 +413,27 @@ sockaddr_in ParseIpv4Endpoint(const std::string& endpoint)
 
 tailgate::net::Endpoint ResolveIpv4UdpEndpoint(const std::string& host, int port)
 {
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_DGRAM;
-    addrinfo* result = nullptr;
-    const std::string service = std::format("{}", port);
-    const int rc = getaddrinfo(host.c_str(), service.c_str(), &hints, &result);
-    if (rc != 0)
+    if (port <= 0 || port > 65535)
     {
-        throw std::runtime_error(
-            std::format("failed to resolve STUN host {}: {}", host, gai_strerror(rc)));
+        throw std::runtime_error(std::format("invalid UDP port {} for {}", port, host));
     }
-    std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> entries(result, freeaddrinfo);
-    return ToEndpoint(*reinterpret_cast<sockaddr_in*>(entries->ai_addr));
+    const auto port16 = static_cast<std::uint16_t>(port);
+    if (const auto address = tailgate::net::Ipv4Address::TryParse(host))
+    {
+        return tailgate::net::Endpoint(*address, port16);
+    }
+    impl::TcpResolver resolver;
+    for (const auto& entry :
+         resolver.Resolve(host, std::to_string(port), std::chrono::seconds(10), {}))
+    {
+        if (entry.Family == AF_INET)
+        {
+            const auto& ipv4 = reinterpret_cast<const sockaddr_in&>(entry.Address);
+            return tailgate::net::Endpoint(
+                tailgate::net::Ipv4Address::FromHostOrder(ntohl(ipv4.sin_addr.s_addr)), port16);
+        }
+    }
+    throw std::runtime_error(std::format("failed to resolve STUN host {} to IPv4", host));
 }
 
 std::vector<std::uint8_t> ReceiveUdp(int fd, sockaddr_in* source)

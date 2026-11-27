@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <system_error>
 
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace tailgate::linux_frontend
@@ -155,6 +159,46 @@ void Lifecycle::InterruptStartup() noexcept
 bool Lifecycle::StartupInterrupted() noexcept
 {
     return m_startupInterrupted != 0;
+}
+
+void Lifecycle::NotifyServiceManager(std::string_view state) noexcept
+{
+    const char* socketPath = std::getenv("NOTIFY_SOCKET");
+    if (socketPath == nullptr || socketPath[0] == '\0' || state.empty())
+    {
+        return;
+    }
+    if (socketPath[0] != '/' && socketPath[0] != '@')
+    {
+        return;
+    }
+    const std::size_t length = std::strlen(socketPath);
+    sockaddr_un address{};
+    if (length >= sizeof(address.sun_path))
+    {
+        return;
+    }
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, socketPath, length);
+    if (socketPath[0] == '@')
+    {
+        address.sun_path[0] = '\0';
+    }
+    const socklen_t addressLength =
+        static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + length +
+                               (socketPath[0] == '@' ? 0U : 1U));
+    const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+    {
+        return;
+    }
+    (void)sendto(fd,
+                 state.data(),
+                 state.size(),
+                 MSG_NOSIGNAL,
+                 reinterpret_cast<const sockaddr*>(&address),
+                 addressLength);
+    close(fd);
 }
 
 } // namespace tailgate::linux_frontend

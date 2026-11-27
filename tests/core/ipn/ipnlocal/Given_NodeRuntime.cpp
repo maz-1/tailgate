@@ -301,4 +301,43 @@ TEST_F(Given_NodeRuntime, When_MagicDnsQuerySpoofsAnotherSource_Then_DropsIt)
     EXPECT_TRUE(OldPath.Network.empty());
 }
 
+TEST_F(Given_NodeRuntime, When_HostQueriesNonTailnetDomainWithForwarding_Then_QueryIsForwarded)
+{
+    Network.MagicDnsDomain("example.ts.net");
+    Runtime.SetNetworkConfig(Network);
+    const auto dnsPayload = net::dns::DnsQuery::Build("example.com", 9);
+    const auto query = Ipv4UdpDatagram::Build(SelfAddress.HostOrder(),
+                                              net::dns::MagicDnsIpv4Address,
+                                              23456,
+                                              net::dns::DnsPort,
+                                              dnsPayload);
+    std::vector<ipn::ipnlocal::HostDnsQuery> forwarded;
+
+    Runtime.HandleHostPacket(query, OldPath.Delivery(), &forwarded);
+
+    EXPECT_TRUE(OldPath.Host.empty());
+    EXPECT_TRUE(OldPath.Network.empty());
+    ASSERT_EQ(forwarded.size(), 1U);
+    EXPECT_EQ(forwarded.front().Client, net::Endpoint(SelfAddress, 23456));
+    EXPECT_EQ(forwarded.front().Payload, dnsPayload);
+}
+
+TEST_F(Given_NodeRuntime, When_HostQueriesMagicDnsWithForwarding_Then_AnswersWithoutForwarding)
+{
+    Network.MagicDnsDomain("example.ts.net");
+    Runtime.SetNetworkConfig(Network);
+    const auto query = Ipv4UdpDatagram::Build(SelfAddress.HostOrder(),
+                                              net::dns::MagicDnsIpv4Address,
+                                              23457,
+                                              net::dns::DnsPort,
+                                              net::dns::DnsQuery::Build("peer.example.ts.net", 10));
+    std::vector<ipn::ipnlocal::HostDnsQuery> forwarded;
+
+    Runtime.HandleHostPacket(query, OldPath.Delivery(), &forwarded);
+
+    EXPECT_TRUE(forwarded.empty());
+    ASSERT_EQ(OldPath.Host.size(), 1U);
+    EXPECT_TRUE(OldPath.Network.empty());
+}
+
 } // namespace tailgate

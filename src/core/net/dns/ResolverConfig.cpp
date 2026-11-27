@@ -3,10 +3,7 @@
 #include <algorithm>
 #include <format>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
-
+#include <tailgate/base/Strings.h>
 #include <tailgate/net/Ipv4Address.h>
 
 namespace tailgate::net::dns
@@ -48,7 +45,7 @@ std::string ApplyResolverSection(const std::string& contents,
     std::string search;
     if (!domains.empty())
     {
-        search = std::format("search {}\n", boost::algorithm::join(domains, " "));
+        search = std::format("search {}\n", tailgate::base::Join(domains, " "));
     }
     return std::format("{}\n# This section is managed by Tailgate. Do not edit it manually.\n"
                        "nameserver {}\n{}options ndots:1\n{}\n\n{}",
@@ -62,17 +59,10 @@ std::string ApplyResolverSection(const std::string& contents,
 std::vector<std::string> ResolverAddresses(const std::string& contents)
 {
     std::vector<std::string> result;
-    std::vector<std::string> lines;
-    boost::algorithm::split(
-        lines, RemoveResolverSection(contents), boost::algorithm::is_any_of("\n"));
-    for (const std::string& line : lines)
+    for (const std::string& line :
+         tailgate::base::Split(RemoveResolverSection(contents), "\n", false))
     {
-        std::vector<std::string> fields;
-        boost::algorithm::split(fields,
-                                line,
-                                boost::algorithm::is_any_of(" \t\r"),
-                                boost::algorithm::token_compress_on);
-        fields.erase(std::remove(fields.begin(), fields.end(), std::string{}), fields.end());
+        const std::vector<std::string> fields = tailgate::base::Split(line, " \t\r", true);
         if (fields.size() >= 2 && fields[0] == "nameserver" &&
             tailgate::net::Ipv4Address::TryParse(fields[1]))
         {

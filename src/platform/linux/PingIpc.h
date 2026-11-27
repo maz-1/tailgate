@@ -31,7 +31,7 @@ struct PingResponse
     std::uint16_t PeerApiPort = 0;
 };
 
-[[nodiscard]] const std::string& PingSocketPath();
+[[nodiscard]] std::string PingSocketPath();
 [[nodiscard]] UniqueFd OpenPingServer();
 [[nodiscard]] bool
 ReceivePingRequest(int fd, PingRequest& request, sockaddr_un& client, socklen_t& clientLength);

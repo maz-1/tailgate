@@ -166,7 +166,7 @@ TEST_F(Given_DnsForwarder, When_RetransmissionGetsNewWireId_Then_OldReplyCannotC
 
 TEST_F(Given_DnsForwarder, When_PendingLimitIsReached_Then_AdditionalRequestIsRejected)
 {
-    constexpr std::size_t PendingLimit = 4096;
+    constexpr std::size_t PendingLimit = TAILGATE_MAX_PENDING_DNS;
     auto query = Query;
     for (std::size_t index = 0; index < PendingLimit; ++index)
     {

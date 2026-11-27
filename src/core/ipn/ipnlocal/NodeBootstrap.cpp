@@ -7,13 +7,17 @@
 
 #include <tailgate/base/Logging.h>
 #include <tailgate/ipn/ipnlocal/NodeError.h>
+#if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/acme/Client.h>
+#endif
 
 namespace
 {
 
-constexpr int FunnelPeerApiPort = 41112;
 constexpr auto StunResponseTimeout = std::chrono::seconds(3);
+
+#if TAILGATE_ENABLE_FUNNEL
+constexpr int FunnelPeerApiPort = 41112;
 
 std::string FeatureEnablementSummary(const tailgate::control::client::FeatureEnablement& enablement)
 {
@@ -63,6 +67,7 @@ public:
 private:
     tailgate::control::client::Connection& m_control;
 };
+#endif
 
 } // namespace
 
@@ -78,6 +83,7 @@ NodeBootstrap::NodeBootstrap(control::client::Connection& control,
 {
 }
 
+#if TAILGATE_ENABLE_FUNNEL
 void NodeBootstrap::ConfigureHost(const serve::FunnelConfig& funnel,
                                   control::client::HostInfo& host)
 {
@@ -99,7 +105,9 @@ void NodeBootstrap::ConfigureHost(const serve::FunnelConfig& funnel,
                         FunnelPeerApiPort));
     }
 }
+#endif
 
+#if TAILGATE_ENABLE_HOSTED
 HostedBootstrapResult
 NodeBootstrap::RegisterHosted(control::client::Connection& control,
                               const std::string& authKey,
@@ -120,6 +128,7 @@ NodeBootstrap::RegisterHosted(control::client::Connection& control,
     const auto effectiveExit = network.FindExitNode(exitNode, true) ? exitNode : std::string{};
     return {.Network = std::move(network), .ExitNode = effectiveExit};
 }
+#endif
 
 std::vector<control::client::MapEndpoint>
 NodeBootstrap::DiscoverEndpoints(wgengine::Session& session,
@@ -140,13 +149,23 @@ NodeBootstrap::DiscoverEndpoints(wgengine::Session& session,
     return endpoints;
 }
 
+#if TAILGATE_ENABLE_FUNNEL
 BootstrapResult
 NodeBootstrap::Start(const std::string& authKey,
                      const control::client::RegistrationOptions& registrationOptions,
                      const net::Endpoint& localEndpoint,
                      const serve::FunnelConfig& funnel,
                      const std::string& exitNode)
+#else
+BootstrapResult
+NodeBootstrap::Start(const std::string& authKey,
+                     const control::client::RegistrationOptions& registrationOptions,
+                     const net::Endpoint& localEndpoint,
+                     const std::string& exitNode)
+#endif
 {
+    (void)m_http;
+    (void)m_crypto;
     auto& control = m_control;
     std::vector<tailgate::control::client::MapEndpoint> advertisedEndpoints{
         tailgate::control::client::MapEndpoint{.AddressPort = localEndpoint.ToString(),
@@ -164,6 +183,9 @@ NodeBootstrap::Start(const std::string& authKey,
     }
     tailgate::types::netmap::NetworkConfig config = std::move(*registration.Network);
     m_platform.Registered(config);
+    std::string funnelCertificatePem;
+    std::string funnelPrivateKeyPem;
+#if TAILGATE_ENABLE_FUNNEL
     if (tailgate::serve::IsEnabled(funnel))
     {
         tailgate::base::Log(tailgate::base::LogLevel::Info,
@@ -217,11 +239,7 @@ NodeBootstrap::Start(const std::string& authKey,
                             config.CapabilitySummary()));
             throw NodeError(NodeFailure::FunnelPortDenied);
         }
-    }
-    std::string funnelCertificatePem;
-    std::string funnelPrivateKeyPem;
-    if (tailgate::serve::IsEnabled(funnel))
-    {
+
         std::string certificateDomain = config.SelfName();
         while (!certificateDomain.empty() && certificateDomain.back() == '.')
         {
@@ -272,6 +290,7 @@ NodeBootstrap::Start(const std::string& authKey,
                                               .PrivateKeyPem = funnelPrivateKeyPem});
         }
     }
+#endif
     int derpRegion = config.DerpRegion();
     std::string derpHost = config.DerpHost();
     if (!exitNode.empty())

@@ -18,7 +18,6 @@ target_link_libraries(
         tailgate_core_base
         tailgate_core_control_client
     PRIVATE
-        Boost::algorithm
         MbedTLS::mbedtls
         tailgate_core_crypto
 )

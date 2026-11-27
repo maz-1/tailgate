@@ -113,6 +113,46 @@ void NormalizeTailgateUrl(std::string& value)
     }
 }
 
+void RegisterSessionFlags(CLI::App* command,
+                          UpOptions& target,
+                          Arguments& result,
+                          Command selectedCommand,
+                          bool foreground)
+{
+    command->add_option("--auth-key",
+                        target.AuthKey,
+                        "node authorization key; file:PATH reads the key from a file");
+    CLI::Option* hostname = command->add_option(
+        "--hostname", target.Hostname, "Hostname to use instead of the OS hostname");
+    CLI::Option* acceptDns = command->add_flag("--accept-dns",
+                                               target.AcceptDns,
+                                               "accept DNS configuration from the admin panel")
+                                      ->capture_default_str();
+    CLI::Option* exitNode =
+        command->add_option("--exit-node",
+                            target.ExitNode,
+                            "Tailscale exit node (IP or base name) for internet traffic, or empty "
+                            "to disable")
+            ->type_name("NAME|IP");
+    CLI::Option* tailgate =
+        command->add_option("--tailgate", target.TailgateUrl, "Tailgate expose server URL")
+            ->check(CLI::Validator(ValidateTailgateUrl, "HTTPS URL"));
+    command->add_flag("--reset", target.Reset, "Reset unspecified settings to their defaults");
+    command->callback(
+        [&result, &target, hostname, acceptDns, exitNode, tailgate, selectedCommand, foreground]()
+        {
+            target.HostnameSet = hostname->count() != 0;
+            target.AcceptDnsSet = acceptDns->count() != 0;
+            target.ExitNodeSet = exitNode->count() != 0;
+            target.TailgateUrlSet = tailgate->count() != 0;
+            if (foreground)
+            {
+                target.Foreground = true;
+            }
+            result.SelectedCommand = selectedCommand;
+        });
+}
+
 void Configure(CLI::App& app, Arguments& result)
 {
     app.name("tailgate");
@@ -123,6 +163,25 @@ void Configure(CLI::App& app, Arguments& result)
     app.usage("tailgate [flags] <subcommand> [command flags]");
     app.formatter(std::make_shared<TailgateHelpFormatter>());
     app.require_subcommand(1);
+    app.add_option("--statedir",
+                   result.Global.StateDir,
+                   "Directory for persistent node identity and settings");
+    app.add_option("--rundir",
+                   result.Global.RunDir,
+                   "Directory for ephemeral runtime status and control sockets");
+    app.add_option("--socket",
+                   result.Global.SocketPath,
+                   "Path to the LocalAPI Unix domain socket");
+    app.add_option("--state",
+                   result.Global.State,
+                   "State storage mode (set to 'mem:' for volatile in-memory state)");
+    app.add_option("--ca-bundle",
+                   result.Global.CaBundle,
+                   "Path to a PEM CA certificate bundle");
+    app.add_option("--udp-buffer-kb",
+                   result.Global.UdpBufferKb,
+                   "UDP socket receive/send buffer size in KiB")
+        ->check(CLI::PositiveNumber);
 
     CLI::App* up = app.add_subcommand(
         "up",
@@ -134,37 +193,19 @@ void Configure(CLI::App& app, Arguments& result)
         "If flags are specified, they must be the complete set of desired settings unless "
         "--reset is also used.");
     up->usage("tailgate up [flags]");
-    up->add_option("--auth-key",
-                   result.Up.AuthKey,
-                   "node authorization key; file:PATH reads the key from a file");
     up->add_flag("--qr", result.Up.Qr, "show QR code for login URLs");
     up->add_option("--qr-format", result.Up.QrFormat, "QR code formatting")
         ->check(CLI::IsMember({"auto", "ascii", "large", "small"}));
-    CLI::Option* hostname = up->add_option(
-        "--hostname", result.Up.Hostname, "Hostname to use instead of the OS hostname");
-    CLI::Option* acceptDns = up->add_flag("--accept-dns",
-                                          result.Up.AcceptDns,
-                                          "accept DNS configuration from the admin panel")
-                                 ->capture_default_str();
-    CLI::Option* exitNode =
-        up->add_option("--exit-node",
-                       result.Up.ExitNode,
-                       "Tailscale exit node (IP or base name) for internet traffic, or empty to "
-                       "disable")
-            ->type_name("NAME|IP");
-    CLI::Option* tailgate =
-        up->add_option("--tailgate", result.Up.TailgateUrl, "Tailgate expose server URL")
-            ->check(CLI::Validator(ValidateTailgateUrl, "HTTPS URL"));
-    up->add_flag("--reset", result.Up.Reset, "Reset unspecified settings to their defaults");
-    up->callback(
-        [&result, hostname, acceptDns, exitNode, tailgate]()
-        {
-            result.Up.HostnameSet = hostname->count() != 0;
-            result.Up.AcceptDnsSet = acceptDns->count() != 0;
-            result.Up.ExitNodeSet = exitNode->count() != 0;
-            result.Up.TailgateUrlSet = tailgate->count() != 0;
-            result.SelectedCommand = Command::Up;
-        });
+    up->add_flag("--foreground",
+                 result.Up.Foreground,
+                 "Run the daemon in the foreground without forking");
+    RegisterSessionFlags(up, result.Up, result, Command::Up, false);
+
+    CLI::App* daemon = app.add_subcommand(
+        "daemon",
+        "Run Tailgate in the foreground for init systems and service managers");
+    daemon->usage("tailgate daemon [flags]");
+    RegisterSessionFlags(daemon, result.Up, result, Command::Daemon, true);
 
     CLI::App* down = app.add_subcommand("down", "Disconnect from Tailscale");
     down->usage("tailgate down");
@@ -291,7 +332,7 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments)
     try
     {
         app.parse(static_cast<int>(argv.size()), argv.data());
-        if (result.SelectedCommand == Command::Up)
+        if (result.SelectedCommand == Command::Up || result.SelectedCommand == Command::Daemon)
         {
             NormalizeTailgateUrl(result.Up.TailgateUrl);
         }

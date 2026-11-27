@@ -4,11 +4,15 @@
 
 #include <tailgate/base/TimeProvider.h>
 #include <tailgate/ipn/ipnlocal/NodeBackend.h>
+#if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/FunnelConfig.h>
+#endif
 
 #include "event/EventRegistry.h"
 
+#if TAILGATE_ENABLE_HOSTED
 #include "HostedConnectionRegistry.h"
+#endif
 #include "ModeControl.h"
 #include "State.h"
 
@@ -20,9 +24,11 @@ struct NodeHostOptions
     std::string InterfaceName = "tailgate0";
     std::string UnderlayInterface;
     bool AcceptDns = true;
+#if TAILGATE_ENABLE_FUNNEL
     serve::FunnelConfig Funnel;
     std::string CertificatePem;
     std::string PrivateKeyPem;
+#endif
     std::string RelayName;
 };
 
@@ -31,12 +37,20 @@ struct NodeHostOptions
 class NodeHost final
 {
 public:
+#if TAILGATE_ENABLE_HOSTED
     NodeHost(ipn::ipnlocal::NodeBackend& node,
              wgengine::Session& session,
              event::EventRegistry& events,
              HostedConnectionRegistry& hostedConnections,
              base::TimeProvider& time,
              DaemonStatus& status);
+#else
+    NodeHost(ipn::ipnlocal::NodeBackend& node,
+             wgengine::Session& session,
+             event::EventRegistry& events,
+             base::TimeProvider& time,
+             DaemonStatus& status);
+#endif
     void
     Run(const NodeHostOptions& options, int& readyFd, ModeControl& modes, base::EventLoop& events);
 
@@ -44,7 +58,9 @@ private:
     ipn::ipnlocal::NodeBackend& m_node;
     wgengine::Session& m_session;
     event::EventRegistry& m_events;
+#if TAILGATE_ENABLE_HOSTED
     HostedConnectionRegistry& m_hostedConnections;
+#endif
     base::TimeProvider& m_time;
     DaemonStatus& m_status;
 };

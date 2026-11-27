@@ -1,10 +1,16 @@
-tailgate_add_test_library(
-    tailgate_tests_core_wgengine
-    Given_PeerProtocol.cpp
+set(TAILGATE_TEST_WGENGINE_SOURCES
     Given_WgengineEndpointDiscovery.cpp
     Given_WgengineEngine.cpp
     Given_WgengineSession.cpp
     Given_WgengineSessionDisco.cpp
+)
+if(TAILGATE_ENABLE_HOSTED)
+    list(APPEND TAILGATE_TEST_WGENGINE_SOURCES Given_PeerProtocol.cpp)
+endif()
+
+tailgate_add_test_library(
+    tailgate_tests_core_wgengine
+    ${TAILGATE_TEST_WGENGINE_SOURCES}
 )
 target_link_libraries(
     tailgate_tests_core_wgengine
@@ -14,7 +20,9 @@ target_link_libraries(
 )
 
 add_subdirectory(magicsock)
-add_subdirectory(netstack)
+if(TAILGATE_ENABLE_TAILDRIVE)
+    add_subdirectory(netstack)
+endif()
 add_subdirectory(ping)
 add_subdirectory(router)
 add_subdirectory(wireguard)

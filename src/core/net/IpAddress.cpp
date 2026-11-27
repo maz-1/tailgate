@@ -4,7 +4,7 @@
 #include <array>
 #include <cstring>
 
-#include <lwip/ip6_addr.h>
+#include <arpa/inet.h>
 
 namespace tailgate::net
 {
@@ -32,13 +32,11 @@ std::optional<IpAddress> IpAddress::TryParse(std::string_view text)
     {
         return std::nullopt;
     }
-    ip6_addr_t address{};
-    if (ip6addr_aton(std::string(text).c_str(), &address) == 0)
+    std::array<std::uint8_t, 16> bytes{};
+    if (inet_pton(AF_INET6, std::string(text).c_str(), bytes.data()) != 1)
     {
         return std::nullopt;
     }
-    std::array<std::uint8_t, 16> bytes{};
-    std::memcpy(bytes.data(), address.addr, bytes.size());
     return FromIpv6(bytes);
 }
 
@@ -77,10 +75,11 @@ std::string IpAddress::ToString() const
     {
         return Ipv4Address::FromOctets(m_bytes[0], m_bytes[1], m_bytes[2], m_bytes[3]).ToString();
     }
-    ip6_addr_t address{};
-    std::memcpy(address.addr, m_bytes.data(), m_bytes.size());
-    std::array<char, IP6ADDR_STRLEN_MAX> text{};
-    (void)ip6addr_ntoa_r(&address, text.data(), static_cast<int>(text.size()));
+    std::array<char, INET6_ADDRSTRLEN> text{};
+    if (inet_ntop(AF_INET6, m_bytes.data(), text.data(), text.size()) == nullptr)
+    {
+        return {};
+    }
     return text.data();
 }
 

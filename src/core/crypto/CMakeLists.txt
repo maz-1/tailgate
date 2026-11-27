@@ -14,7 +14,7 @@ tailgate_add_library(
 target_link_libraries(
     tailgate_core_crypto
     PRIVATE
-        Boost::algorithm
+        tailgate_core_base
         sodium
         MbedTLS::mbedtls
         tailgate_wireguard_crypto

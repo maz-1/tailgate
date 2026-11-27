@@ -3,7 +3,9 @@
 #include <system_error>
 
 #include <tailgate/Status.h>
+#if TAILGATE_ENABLE_HOSTED
 #include <tailgate/hosted/Delegation.h>
+#endif
 #include <tailgate/ipn/ipnlocal/NodeRuntime.h>
 #include <tailgate/wgengine/Session.h>
 
@@ -20,9 +22,12 @@ struct NodeEvents
 {
     wgengine::SessionWaitResult Transport;
     std::vector<NodeReceiveResult> Received;
+    std::vector<HostDnsQuery> HostDnsQueries;
     std::optional<NativeEndpoints> Endpoints;
     std::optional<std::error_code> TransportFailure;
+#if TAILGATE_ENABLE_HOSTED
     std::vector<hosted::DelegationReply> DelegationReplies;
+#endif
     std::optional<std::uint64_t> AppliedMapRevision;
     bool NetworkChanged = false;
     bool DataPathReady = false;
@@ -37,6 +42,7 @@ public:
     virtual void UpdateNetwork(types::netmap::NetworkConfig network) = 0;
     [[nodiscard]] virtual NodeEvents
     Wait(std::size_t maximumEvents, std::size_t maximumPackets, std::size_t maximumPacketSize) = 0;
+    [[nodiscard]] virtual bool WriteHostPacket(std::vector<std::uint8_t> packet) = 0;
     [[nodiscard]] virtual wgengine::ping::StartStatus
     StartPing(const wgengine::ping::Request& request) = 0;
     [[nodiscard]] virtual DnsForward

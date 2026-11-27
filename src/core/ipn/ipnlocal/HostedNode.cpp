@@ -417,7 +417,7 @@ NodeEvents HostedNode::Wait(std::size_t maximumEvents,
     }
     for (const auto& packet : result.Transport.Packets)
     {
-        m_runtime.HandleHostPacket(packet, Delivery());
+        m_runtime.HandleHostPacket(packet, Delivery(), &result.HostDnsQueries);
     }
     for (auto& event : result.Transport.WireGuardEvents)
     {
@@ -451,6 +451,11 @@ NodeEvents HostedNode::Wait(std::size_t maximumEvents,
 const types::netmap::NetworkConfig& HostedNode::Network() const noexcept
 {
     return m_network;
+}
+
+bool HostedNode::WriteHostPacket(std::vector<std::uint8_t> packet)
+{
+    return Delivery().Host(std::move(packet));
 }
 
 const NetworkPolicy& HostedNode::Policy() const noexcept

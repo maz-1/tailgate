@@ -15,6 +15,8 @@ string(
     " -Wno-error=unreachable-code"
     " -Wno-error=unused"
     " -Wno-error=unused-parameter"
+    " -Wno-error=unused-variable"
+    " -Wno-error=unused-but-set-variable"
     " -iquote \"${PROJECT_SOURCE_DIR}/src/core/wgengine/netstack/port\""
 )
 
@@ -40,24 +42,29 @@ CPMAddPackage(
     EXCLUDE_FROM_ALL YES
     OPTIONS "CMAKE_C_FLAGS ${TAILGATE_LWIP_C_FLAGS}"
 )
+if(TARGET lwipcore)
+    target_compile_options(lwipcore PRIVATE -Wno-error=unused-variable -Wno-error=unused-but-set-variable)
+endif()
 unset(TAILGATE_LWIP_C_FLAGS)
 
-CPMAddPackage(
-    NAME Expat
-    VERSION 2.8.4
-    URL https://github.com/libexpat/libexpat/releases/download/R_2_8_4/expat-2.8.4.tar.bz2
-    URL_HASH SHA256=963250a823c16a498582b4ad82ad0f88926be0769675d3b6956be4d769a1cd8f
-    OPTIONS
-        "EXPAT_SHARED_LIBS OFF"
-        "EXPAT_BUILD_TOOLS OFF"
-        "EXPAT_BUILD_EXAMPLES OFF"
-        "EXPAT_BUILD_TESTS OFF"
-        "EXPAT_BUILD_DOCS OFF"
-        "EXPAT_BUILD_PKGCONFIG OFF"
-        "EXPAT_ENABLE_INSTALL OFF"
-        "EXPAT_DTD OFF"
-        "EXPAT_GE OFF"
-)
+if(TAILGATE_ENABLE_TAILDRIVE)
+    CPMAddPackage(
+        NAME Expat
+        VERSION 2.8.4
+        URL https://github.com/libexpat/libexpat/releases/download/R_2_8_4/expat-2.8.4.tar.bz2
+        URL_HASH SHA256=963250a823c16a498582b4ad82ad0f88926be0769675d3b6956be4d769a1cd8f
+        OPTIONS
+            "EXPAT_SHARED_LIBS OFF"
+            "EXPAT_BUILD_TOOLS OFF"
+            "EXPAT_BUILD_EXAMPLES OFF"
+            "EXPAT_BUILD_TESTS OFF"
+            "EXPAT_BUILD_DOCS OFF"
+            "EXPAT_BUILD_PKGCONFIG OFF"
+            "EXPAT_ENABLE_INSTALL OFF"
+            "EXPAT_DTD OFF"
+            "EXPAT_GE OFF"
+    )
+endif()
 
 # Consume generated C sources so builds do not require Node.js or npm code generation.
 CPMAddPackage(
@@ -131,22 +138,24 @@ CPMAddPackage(
     OPTIONS "JSON_BuildTests OFF"
 )
 
-CPMAddPackage(
-    NAME Zint
-    VERSION 2.16.0
-    GIT_REPOSITORY https://github.com/zint/zint.git
-    GIT_TAG 2.16.0
-    GIT_SHALLOW TRUE
-    OPTIONS
-        "ZINT_SHARED OFF"
-        "ZINT_STATIC ON"
-        "ZINT_FRONTEND OFF"
-        "ZINT_USE_GS1SE OFF"
-        "ZINT_USE_PNG OFF"
-        "ZINT_USE_QT OFF"
-        "ZINT_TEST OFF"
-        "ZINT_UNINSTALL OFF"
-)
+if(TAILGATE_ENABLE_QR)
+    CPMAddPackage(
+        NAME Zint
+        VERSION 2.16.0
+        GIT_REPOSITORY https://github.com/zint/zint.git
+        GIT_TAG 2.16.0
+        GIT_SHALLOW TRUE
+        OPTIONS
+            "ZINT_SHARED OFF"
+            "ZINT_STATIC ON"
+            "ZINT_FRONTEND OFF"
+            "ZINT_USE_GS1SE OFF"
+            "ZINT_USE_PNG OFF"
+            "ZINT_USE_QT OFF"
+            "ZINT_TEST OFF"
+            "ZINT_UNINSTALL OFF"
+    )
+endif()
 
 CPMAddPackage(
     NAME CLI11
@@ -156,24 +165,26 @@ CPMAddPackage(
     OPTIONS "CLI11_BUILD_TESTS OFF" "CLI11_BUILD_EXAMPLES OFF"
 )
 
-string(
-    CONCAT
-    TAILGATE_BOOST_URL
-    "https://github.com/boostorg/boost/releases/download/boost-1.91.0-1/"
-    "boost-1.91.0-1-cmake.tar.xz"
-)
-CPMAddPackage(
-    NAME Boost
-    VERSION 1.91.0
-    SYSTEM YES
-    URL "${TAILGATE_BOOST_URL}"
-    URL_HASH SHA256=cc5dc5006ecbdf0051f90979be31b4eee5987d9ae14ae9fb9c03cfa43fa3cdad
-    DOWNLOAD_EXTRACT_TIMESTAMP ON
-    EXCLUDE_FROM_ALL
-    OPTIONS
-        "BOOST_INCLUDE_LIBRARIES algorithm\\\;url"
-)
-unset(TAILGATE_BOOST_URL)
+if(TAILGATE_ENABLE_TAILDRIVE OR TAILGATE_ENABLE_HOSTED)
+    string(
+        CONCAT
+        TAILGATE_BOOST_URL
+        "https://github.com/boostorg/boost/releases/download/boost-1.91.0-1/"
+        "boost-1.91.0-1-cmake.tar.xz"
+    )
+    CPMAddPackage(
+        NAME Boost
+        VERSION 1.91.0
+        SYSTEM YES
+        URL "${TAILGATE_BOOST_URL}"
+        URL_HASH SHA256=cc5dc5006ecbdf0051f90979be31b4eee5987d9ae14ae9fb9c03cfa43fa3cdad
+        DOWNLOAD_EXTRACT_TIMESTAMP ON
+        EXCLUDE_FROM_ALL
+        OPTIONS
+            "BOOST_INCLUDE_LIBRARIES url"
+    )
+    unset(TAILGATE_BOOST_URL)
+endif()
 
 CPMAddPackage(
     NAME BoostExtDi

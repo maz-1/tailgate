@@ -24,6 +24,9 @@ enum class AcceptFailureAction
 
 [[nodiscard]] AcceptFailureAction ClassifyAcceptFailure(int error, bool stopping) noexcept;
 
+void SetUdpSocketBufferKilobytes(int kilobytes);
+[[nodiscard]] int UdpSocketBufferBytes();
+
 void SetInterfaceAddress(const std::string& name, const std::string& address);
 void SetInterfaceIpv6Address(const std::string& name, const std::string& address);
 void SetInterfaceMtu(const std::string& name, int mtu);
@@ -40,7 +43,6 @@ void WriteResolver(const std::string& dnsResolver, const std::vector<std::string
 [[nodiscard]] std::string DefaultRouteInterface();
 [[nodiscard]] std::uint32_t InterfaceIpv4Address(const std::string& interfaceName);
 [[nodiscard]] std::uint16_t SocketPort(int fd);
-[[nodiscard]] UniqueFd OpenLocalDnsSocket();
 [[nodiscard]] bool
 TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data);
 void SendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data);

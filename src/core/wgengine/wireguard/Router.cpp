@@ -26,7 +26,7 @@ namespace
 {
 
 constexpr std::size_t MaximumPendingPacketsPerPeer = 1024;
-constexpr std::size_t MaximumPendingBytesPerPeer = 4U * 1024U * 1024U;
+constexpr std::size_t MaximumPendingBytesPerPeer = TAILGATE_MAX_PENDING_PEER_BYTES;
 
 Bytes32 ParseNodeKey(const std::string& text)
 {

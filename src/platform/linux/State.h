@@ -9,7 +9,9 @@
 
 #include <tailgate/Status.h>
 #include <tailgate/crypto/Crypto.h>
+#if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/acme/CertificateState.h>
+#endif
 
 namespace tailgate::linux_frontend
 {
@@ -18,6 +20,14 @@ inline constexpr const char* DaemonStatusFileName = "state.json";
 
 using PeerStatus = tailgate::PeerStatus;
 using DaemonStatus = tailgate::Status;
+
+struct StorageConfig
+{
+    std::string StateDir;
+    std::string RunDir;
+    std::string SocketPath;
+    bool MemoryState = false;
+};
 
 struct IdentityState
 {
@@ -40,27 +50,47 @@ struct SettingsState
     std::uint64_t Revision = 0;
 };
 
+#if TAILGATE_ENABLE_HOSTED
 struct RelaySessionState
 {
     std::string ServerUrl;
     std::string Tailnet;
     tailgate::crypto::Bytes32 RelayPublicKey{};
 };
+#endif
+
+void ConfigureStorage(StorageConfig config);
+void ResetStorageForTesting();
 
 [[nodiscard]] std::string StateDirectory();
+[[nodiscard]] std::string RuntimeDirectory();
+[[nodiscard]] std::string LocalApiSocketPath();
+[[nodiscard]] bool IsMemoryStateEnabled();
+
+[[nodiscard]] std::string EncodeDaemonStatusJson(const DaemonStatus& status);
+[[nodiscard]] std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded);
 [[nodiscard]] std::optional<DaemonStatus> ReadDaemonStatus();
 void WriteDaemonStatus(const DaemonStatus& status);
 void RemoveDaemonStatus();
+
 [[nodiscard]] std::optional<IdentityState> ReadIdentity();
 void WriteIdentity(const IdentityState& identity);
 void RemoveProfileState();
+
 [[nodiscard]] std::optional<SettingsState> ReadSettings();
 void WriteSettings(const SettingsState& settings);
+
+#if TAILGATE_ENABLE_FUNNEL
 [[nodiscard]] std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState();
 void WriteAcmeState(const tailgate::serve::acme::CertificateState& state);
+#endif
+
+#if TAILGATE_ENABLE_HOSTED
 [[nodiscard]] std::optional<RelaySessionState> ReadRelaySession();
 void WriteRelaySession(const RelaySessionState& state);
 void RemoveRelaySession();
+#endif
+
 void RemoveLegacyHostedProfiles();
 [[nodiscard]] bool IsProcessRunning(pid_t pid);
 

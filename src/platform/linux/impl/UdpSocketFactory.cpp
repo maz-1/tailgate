@@ -17,6 +17,7 @@
 #include <tailgate/net/Endpoint.h>
 #include <tailgate/types/nettype/UdpSocket.h>
 
+#include "Network.h"
 #include "UniqueFd.h"
 
 namespace tailgate::linux_frontend::impl
@@ -24,7 +25,6 @@ namespace tailgate::linux_frontend::impl
 namespace
 {
 
-constexpr int TransportBufferBytes = 4 * 1024 * 1024;
 constexpr std::size_t MaximumIpv4DatagramSize = std::numeric_limits<std::uint16_t>::max();
 
 sockaddr_in NativeEndpoint(const tailgate::net::Endpoint& endpoint)
@@ -221,10 +221,11 @@ UniqueFd OpenDescriptor(const tailgate::types::nettype::UdpSocketOptions& option
     {
         throw std::system_error(errno, std::generic_category());
     }
+    const int transportBufferBytes = tailgate::linux_frontend::UdpSocketBufferBytes();
     (void)setsockopt(
-        descriptor.Fd, SOL_SOCKET, SO_RCVBUF, &TransportBufferBytes, sizeof(TransportBufferBytes));
+        descriptor.Fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
     (void)setsockopt(
-        descriptor.Fd, SOL_SOCKET, SO_SNDBUF, &TransportBufferBytes, sizeof(TransportBufferBytes));
+        descriptor.Fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
     const int flags = fcntl(descriptor.Fd, F_GETFL, 0);
     if (flags < 0 || fcntl(descriptor.Fd, F_SETFL, flags | O_NONBLOCK) != 0)
     {

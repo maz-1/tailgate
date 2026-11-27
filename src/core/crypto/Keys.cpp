@@ -1,10 +1,9 @@
 #include "tailgate/crypto/Keys.h"
 
-#include <iterator>
 #include <string>
 #include <utility>
 
-#include <boost/algorithm/hex.hpp>
+#include <tailgate/base/Strings.h>
 
 namespace tailgate::crypto
 {
@@ -20,10 +19,7 @@ const std::array<std::uint8_t, PublicKey::Size>& PublicKey::Bytes() const
 
 std::string PublicKey::ToHex() const
 {
-    std::string result;
-    result.reserve(m_bytes.size() * 2);
-    boost::algorithm::hex_lower(m_bytes, std::back_inserter(result));
-    return result;
+    return tailgate::base::HexEncodeLower(m_bytes);
 }
 
 } // namespace tailgate::crypto

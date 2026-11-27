@@ -22,7 +22,6 @@ target_link_libraries(
         tailgate_core_types_netmap
         tailgate_core_types_nettype
     PRIVATE
-        Boost::algorithm
         sodium
         nlohmann_json::nlohmann_json
 )

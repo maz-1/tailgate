@@ -2,16 +2,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 
-#include <pwd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -25,14 +28,56 @@ namespace tailgate::linux_frontend
 namespace
 {
 
-std::string StatePath()
+struct InMemoryProfileState
 {
-    return StateDirectory() + "/state.json";
+    std::mutex Mutex;
+    std::optional<IdentityState> Identity;
+    std::optional<SettingsState> Settings;
+#if TAILGATE_ENABLE_FUNNEL
+    std::optional<tailgate::serve::acme::CertificateState> Acme;
+#endif
+#if TAILGATE_ENABLE_HOSTED
+    std::optional<RelaySessionState> RelaySession;
+#endif
+};
+
+std::mutex& StorageConfigMutex()
+{
+    static std::mutex mutex;
+    return mutex;
 }
 
-std::string StateTemporaryPath()
+StorageConfig& ActiveStorageConfig()
 {
-    return StateDirectory() + "/state.json.tmp";
+    static StorageConfig config;
+    return config;
+}
+
+InMemoryProfileState& MemoryProfile()
+{
+    static InMemoryProfileState state;
+    return state;
+}
+
+std::string EnvOrEmpty(const char* name)
+{
+    const char* value = std::getenv(name);
+    return (value != nullptr && value[0] != '\0') ? std::string(value) : std::string{};
+}
+
+std::string DefaultRuntimeSubdir()
+{
+    std::error_code ignored;
+    if (std::filesystem::is_directory("/run", ignored) && access("/run", W_OK) == 0)
+    {
+        return "/run/tailgate";
+    }
+    return std::format("/tmp/tailgate-{}", static_cast<unsigned long>(getuid()));
+}
+
+std::string StatePath()
+{
+    return RuntimeDirectory() + "/" + DaemonStatusFileName;
 }
 
 std::string ResolverBackupPath()
@@ -50,19 +95,17 @@ std::string SettingsPath()
     return StateDirectory() + "/settings.json";
 }
 
+#if TAILGATE_ENABLE_FUNNEL
 std::string AcmePath()
 {
     return StateDirectory() + "/acme.json";
 }
+#endif
 
+#if TAILGATE_ENABLE_HOSTED
 std::string RelaySessionPath()
 {
     return StateDirectory() + "/relay-session.json";
-}
-
-std::string LegacyHostedProfilesPath()
-{
-    return StateDirectory() + "/hosted-profiles.json";
 }
 
 tailgate::crypto::Bytes32 DecodeStoredKey(const nlohmann::json& json, const char* name)
@@ -76,67 +119,238 @@ tailgate::crypto::Bytes32 DecodeStoredKey(const nlohmann::json& json, const char
     std::copy(bytes.begin(), bytes.end(), result.begin());
     return result;
 }
+#endif
 
-std::string ReadFile(const std::string& path)
+std::string LegacyHostedProfilesPath()
+{
+    return StateDirectory() + "/hosted-profiles.json";
+}
+
+std::optional<std::string> TryReadFile(const std::string& path)
 {
     std::ifstream stream(path, std::ios::binary);
     if (!stream)
     {
-        throw std::runtime_error("failed to read " + path);
+        return std::nullopt;
     }
-    return {
+    return std::string{
         std::istreambuf_iterator<char>(stream),
         std::istreambuf_iterator<char>(),
     };
 }
 
-void WriteFile(const std::string& path, const std::string& contents)
+void WriteAllBytes(int fd, const std::string& contents, const std::string& path)
 {
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    if (!stream)
+    std::size_t offset = 0;
+    while (offset < contents.size())
     {
-        throw std::runtime_error("failed to write " + path);
+        const ssize_t written = write(fd, contents.data() + offset, contents.size() - offset);
+        if (written < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            throw std::system_error(errno, std::generic_category(), "failed to write " + path);
+        }
+        offset += static_cast<std::size_t>(written);
     }
-    stream << contents;
-    if (!stream)
+}
+
+void SyncParentDirectory(const std::filesystem::path& path)
+{
+    const std::filesystem::path parent = path.parent_path();
+    if (parent.empty())
     {
-        throw std::runtime_error("failed to flush " + path);
+        return;
     }
+    const int dirFd = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd >= 0)
+    {
+        (void)fsync(dirFd);
+        close(dirFd);
+    }
+}
+
+void WriteFileAtomic(const std::string& path,
+                     const std::string& contents,
+                     mode_t mode,
+                     bool syncToDisk)
+{
+    if (const std::optional<std::string> existing = TryReadFile(path);
+        existing && *existing == contents)
+    {
+        std::error_code ignored;
+        std::filesystem::permissions(
+            path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ignored);
+        return;
+    }
+
+    static std::atomic<std::uint64_t> sequence = 0;
+    const std::string tempPath =
+        std::format("{}.tmp.{}.{}", path, static_cast<long>(getpid()), ++sequence);
+    const int fd = open(tempPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    if (fd < 0)
+    {
+        throw std::system_error(errno, std::generic_category(), "failed to open " + tempPath);
+    }
+    try
+    {
+        WriteAllBytes(fd, contents, tempPath);
+        if (fchmod(fd, mode) != 0)
+        {
+            throw std::system_error(errno, std::generic_category(), "failed to chmod " + tempPath);
+        }
+        if (syncToDisk && fsync(fd) != 0)
+        {
+            throw std::system_error(errno, std::generic_category(), "failed to fsync " + tempPath);
+        }
+    }
+    catch (...)
+    {
+        close(fd);
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        throw;
+    }
+    if (close(fd) != 0)
+    {
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        throw std::system_error(errno, std::generic_category(), "failed to close " + tempPath);
+    }
+    std::filesystem::rename(tempPath, path);
+    if (syncToDisk)
+    {
+        SyncParentDirectory(path);
+    }
+}
+
+void EnsureDirectoryWithMode(const std::string& directory)
+{
+    std::filesystem::create_directories(directory);
+    std::filesystem::permissions(
+        directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
 }
 
 void EnsureStateDirectory()
 {
-    std::filesystem::create_directories(StateDirectory());
-    std::filesystem::permissions(StateDirectory(),
-                                 std::filesystem::perms::owner_all,
-                                 std::filesystem::perm_options::replace);
+    EnsureDirectoryWithMode(StateDirectory());
+}
+
+void EnsureRuntimeDirectory()
+{
+    EnsureDirectoryWithMode(RuntimeDirectory());
 }
 
 } // namespace
 
-std::string StateDirectory()
+void ConfigureStorage(StorageConfig config)
 {
-    if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0')
-    {
-        return std::string(home) + "/.tailgate";
-    }
-    const passwd* user = getpwuid(getuid());
-    if (user == nullptr || user->pw_dir == nullptr || user->pw_dir[0] == '\0')
-    {
-        throw std::runtime_error("failed to identify the Tailgate state directory");
-    }
-    return std::string(user->pw_dir) + "/.tailgate";
+    std::lock_guard lock(StorageConfigMutex());
+    ActiveStorageConfig() = std::move(config);
 }
 
-std::optional<DaemonStatus> ReadDaemonStatus()
+void ResetStorageForTesting()
 {
-    std::ifstream stream(StatePath());
-    if (!stream)
     {
-        return std::nullopt;
+        std::lock_guard lock(StorageConfigMutex());
+        ActiveStorageConfig() = StorageConfig{};
     }
-    const nlohmann::json json = nlohmann::json::parse(stream, nullptr, false);
-    if (json.is_discarded())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.Identity.reset();
+        memory.Settings.reset();
+#if TAILGATE_ENABLE_FUNNEL
+        memory.Acme.reset();
+#endif
+#if TAILGATE_ENABLE_HOSTED
+        memory.RelaySession.reset();
+#endif
+    }
+}
+
+bool IsMemoryStateEnabled()
+{
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (ActiveStorageConfig().MemoryState)
+        {
+            return true;
+        }
+    }
+    return EnvOrEmpty("TAILGATE_STATE") == "mem:";
+}
+
+std::string StateDirectory()
+{
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (!ActiveStorageConfig().StateDir.empty())
+        {
+            return ActiveStorageConfig().StateDir;
+        }
+    }
+    if (const std::string envDir = EnvOrEmpty("TAILGATE_STATE_DIR"); !envDir.empty())
+    {
+        return envDir;
+    }
+    if (const std::string home = EnvOrEmpty("HOME"); !home.empty())
+    {
+        return home + "/.tailgate";
+    }
+    return "/var/lib/tailgate";
+}
+
+std::string RuntimeDirectory()
+{
+    bool explicitStateOrMem = false;
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (!ActiveStorageConfig().RunDir.empty())
+        {
+            return ActiveStorageConfig().RunDir;
+        }
+        explicitStateOrMem =
+            !ActiveStorageConfig().StateDir.empty() || ActiveStorageConfig().MemoryState;
+    }
+    if (const std::string envRunDir = EnvOrEmpty("TAILGATE_RUN_DIR"); !envRunDir.empty())
+    {
+        return envRunDir;
+    }
+    if (explicitStateOrMem || !EnvOrEmpty("TAILGATE_STATE_DIR").empty() ||
+        EnvOrEmpty("TAILGATE_STATE") == "mem:")
+    {
+        return DefaultRuntimeSubdir();
+    }
+    if (const std::string home = EnvOrEmpty("HOME"); !home.empty())
+    {
+        return home + "/.tailgate";
+    }
+    return DefaultRuntimeSubdir();
+}
+
+std::string LocalApiSocketPath()
+{
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (!ActiveStorageConfig().SocketPath.empty())
+        {
+            return ActiveStorageConfig().SocketPath;
+        }
+    }
+    if (const std::string envSocket = EnvOrEmpty("TAILGATE_SOCKET"); !envSocket.empty())
+    {
+        return envSocket;
+    }
+    return RuntimeDirectory() + "/tailscaled.sock";
+}
+
+std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
+{
+    const nlohmann::json json = nlohmann::json::parse(encoded, nullptr, false);
+    if (!json.is_object())
     {
         return std::nullopt;
     }
@@ -180,9 +394,8 @@ std::optional<DaemonStatus> ReadDaemonStatus()
     return result;
 }
 
-void WriteDaemonStatus(const DaemonStatus& status)
+std::string EncodeDaemonStatusJson(const DaemonStatus& status)
 {
-    EnsureStateDirectory();
     nlohmann::json peers = nlohmann::json::array();
     for (const PeerStatus& peer : status.Peers)
     {
@@ -226,8 +439,23 @@ void WriteDaemonStatus(const DaemonStatus& status)
         {"Peer", std::move(peers)},
         {"pid", status.ProcessId},
     };
-    WriteFile(StateTemporaryPath(), json.dump(2) + "\n");
-    std::filesystem::rename(StateTemporaryPath(), StatePath());
+    return json.dump(2) + "\n";
+}
+
+std::optional<DaemonStatus> ReadDaemonStatus()
+{
+    const std::optional<std::string> contents = TryReadFile(StatePath());
+    if (!contents)
+    {
+        return std::nullopt;
+    }
+    return DecodeDaemonStatusJson(*contents);
+}
+
+void WriteDaemonStatus(const DaemonStatus& status)
+{
+    EnsureRuntimeDirectory();
+    WriteFileAtomic(StatePath(), EncodeDaemonStatusJson(status), 0644, false);
 }
 
 void RemoveDaemonStatus()
@@ -238,6 +466,12 @@ void RemoveDaemonStatus()
 
 std::optional<IdentityState> ReadIdentity()
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        return memory.Identity;
+    }
     std::ifstream stream(IdentityPath());
     if (!stream)
     {
@@ -273,6 +507,13 @@ std::optional<IdentityState> ReadIdentity()
 
 void WriteIdentity(const IdentityState& identity)
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.Identity = identity;
+        return;
+    }
     EnsureStateDirectory();
     const nlohmann::json json = {
         {"MachinePrivateKey",
@@ -287,17 +528,35 @@ void WriteIdentity(const IdentityState& identity)
         {"Hostname", identity.Hostname},
         {"RegistrationComplete", identity.RegistrationComplete},
     };
-    WriteFile(IdentityPath(), json.dump(2) + "\n");
-    std::filesystem::permissions(IdentityPath(),
-                                 std::filesystem::perms::owner_read |
-                                     std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::replace);
+    WriteFileAtomic(IdentityPath(), json.dump(2) + "\n", 0600, true);
 }
 
 void RemoveProfileState()
 {
-    const std::array<std::string, 4> paths{
-        IdentityPath(), SettingsPath(), AcmePath(), RelaySessionPath()};
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.Identity.reset();
+        memory.Settings.reset();
+#if TAILGATE_ENABLE_FUNNEL
+        memory.Acme.reset();
+#endif
+#if TAILGATE_ENABLE_HOSTED
+        memory.RelaySession.reset();
+#endif
+        return;
+    }
+    const std::vector<std::string> paths{
+        IdentityPath(),
+        SettingsPath(),
+#if TAILGATE_ENABLE_FUNNEL
+        AcmePath(),
+#endif
+#if TAILGATE_ENABLE_HOSTED
+        RelaySessionPath(),
+#endif
+    };
     for (const std::string& path : paths)
     {
         std::error_code error;
@@ -311,6 +570,12 @@ void RemoveProfileState()
 
 std::optional<SettingsState> ReadSettings()
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        return memory.Settings;
+    }
     std::ifstream stream(SettingsPath());
     if (!stream)
     {
@@ -333,6 +598,16 @@ std::optional<SettingsState> ReadSettings()
 
 void WriteSettings(const SettingsState& settings)
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        SettingsState next = settings;
+        next.Revision = memory.Settings ? std::max(next.Revision, memory.Settings->Revision + 1)
+                                        : std::max(next.Revision, std::uint64_t{1});
+        memory.Settings = std::move(next);
+        return;
+    }
     EnsureStateDirectory();
     std::uint64_t revision = settings.Revision;
     if (const std::optional<SettingsState> current = ReadSettings())
@@ -343,23 +618,32 @@ void WriteSettings(const SettingsState& settings)
     {
         revision = std::max(revision, std::uint64_t{1});
     }
-    WriteFile(SettingsPath(),
-              nlohmann::json({
-                                 {"Hostname", settings.Hostname},
-                                 {"ExitNode", settings.ExitNode},
-                                 {"AcceptDns", settings.AcceptDns},
-                                 {"FunnelPort", settings.FunnelPort},
-                                 {"FunnelLocalPort", settings.FunnelLocalPort},
-                                 {"ExposePort", settings.ExposePort},
-                                 {"TailgateUrl", settings.TailgateUrl},
-                                 {"Revision", revision},
-                             })
-                      .dump(2) +
-                  "\n");
+    WriteFileAtomic(SettingsPath(),
+                    nlohmann::json({
+                                       {"Hostname", settings.Hostname},
+                                       {"ExitNode", settings.ExitNode},
+                                       {"AcceptDns", settings.AcceptDns},
+                                       {"FunnelPort", settings.FunnelPort},
+                                       {"FunnelLocalPort", settings.FunnelLocalPort},
+                                       {"ExposePort", settings.ExposePort},
+                                       {"TailgateUrl", settings.TailgateUrl},
+                                       {"Revision", revision},
+                                   })
+                            .dump(2) +
+                        "\n",
+                    0644,
+                    true);
 }
 
+#if TAILGATE_ENABLE_FUNNEL
 std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState()
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        return memory.Acme;
+    }
     std::ifstream stream(AcmePath());
     if (!stream)
     {
@@ -379,22 +663,35 @@ std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState()
 
 void WriteAcmeState(const tailgate::serve::acme::CertificateState& state)
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.Acme = state;
+        return;
+    }
     EnsureStateDirectory();
-    WriteFile(AcmePath(),
-              nlohmann::json({{"Domain", state.Domain},
-                              {"AccountPrivateKey", state.AccountPrivateKey},
-                              {"CertificatePem", state.CertificatePem},
-                              {"PrivateKeyPem", state.PrivateKeyPem}})
-                      .dump(2) +
-                  "\n");
-    std::filesystem::permissions(AcmePath(),
-                                 std::filesystem::perms::owner_read |
-                                     std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::replace);
+    WriteFileAtomic(AcmePath(),
+                    nlohmann::json({{"Domain", state.Domain},
+                                    {"AccountPrivateKey", state.AccountPrivateKey},
+                                    {"CertificatePem", state.CertificatePem},
+                                    {"PrivateKeyPem", state.PrivateKeyPem}})
+                            .dump(2) +
+                        "\n",
+                    0600,
+                    true);
 }
+#endif
 
+#if TAILGATE_ENABLE_HOSTED
 std::optional<RelaySessionState> ReadRelaySession()
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        return memory.RelaySession;
+    }
     std::ifstream stream(RelaySessionPath());
     if (!stream)
     {
@@ -414,23 +711,35 @@ std::optional<RelaySessionState> ReadRelaySession()
 
 void WriteRelaySession(const RelaySessionState& state)
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.RelaySession = state;
+        return;
+    }
     EnsureStateDirectory();
-    WriteFile(RelaySessionPath(),
-              nlohmann::json({{"ServerUrl", state.ServerUrl},
-                              {"Tailnet", state.Tailnet},
-                              {"RelayPublicKey",
-                               tailgate::crypto::BytesToHex(state.RelayPublicKey.data(),
-                                                            state.RelayPublicKey.size())}})
-                      .dump(2) +
-                  "\n");
-    std::filesystem::permissions(RelaySessionPath(),
-                                 std::filesystem::perms::owner_read |
-                                     std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::replace);
+    WriteFileAtomic(RelaySessionPath(),
+                    nlohmann::json({{"ServerUrl", state.ServerUrl},
+                                    {"Tailnet", state.Tailnet},
+                                    {"RelayPublicKey",
+                                     tailgate::crypto::BytesToHex(state.RelayPublicKey.data(),
+                                                                  state.RelayPublicKey.size())}})
+                            .dump(2) +
+                        "\n",
+                    0600,
+                    true);
 }
 
 void RemoveRelaySession()
 {
+    if (IsMemoryStateEnabled())
+    {
+        auto& memory = MemoryProfile();
+        std::lock_guard lock(memory.Mutex);
+        memory.RelaySession.reset();
+        return;
+    }
     std::error_code error;
     std::filesystem::remove(RelaySessionPath(), error);
     if (error)
@@ -438,9 +747,14 @@ void RemoveRelaySession()
         throw std::runtime_error("failed to remove Tailgate relay session: " + error.message());
     }
 }
+#endif
 
 void RemoveLegacyHostedProfiles()
 {
+    if (IsMemoryStateEnabled())
+    {
+        return;
+    }
     std::error_code error;
     std::filesystem::remove(LegacyHostedProfilesPath(), error);
     if (error)
@@ -469,16 +783,31 @@ void SaveResolverConfiguration()
 
 void RestoreResolverConfiguration()
 {
-    const std::string current = ReadFile("/etc/resolv.conf");
-    const std::string restored = tailgate::net::dns::RemoveResolverSection(current);
-    if (restored != current)
+    const std::optional<std::string> current = TryReadFile("/etc/resolv.conf");
+    if (!current)
     {
-        WriteFile("/etc/resolv.conf", restored);
+        return;
+    }
+    const std::string restored = tailgate::net::dns::RemoveResolverSection(*current);
+    if (restored != *current)
+    {
+        try
+        {
+            WriteFileAtomic("/etc/resolv.conf", restored, 0644, false);
+        }
+        catch (const std::exception&)
+        {
+            // Read-only rootfs or unprivileged container; ignore during cleanup.
+        }
     }
 }
 
 void RemoveResolverBackup()
 {
+    if (IsMemoryStateEnabled())
+    {
+        return;
+    }
     std::error_code ignored;
     std::filesystem::remove(ResolverBackupPath(), ignored);
 }

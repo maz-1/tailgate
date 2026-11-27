@@ -19,11 +19,21 @@ This document defines the capability gaps, dependency strategy, and phased imple
 ## Status & Progress
 
 - **Completed (`Pre-Phase 1 Cleanup`):** Removed UWP components (`src/platform/uwp/`, `tests/uwp/`, `cmake/AppX.cmake`, `cmake/UWPHostSDK.cmake`, `cmake/PDB.cmake`, `Pixelmatch`, and UWP CI workflows/scripts) to streamline the codebase for Linux and Embedded Linux builds.
+- **Completed (`Phase 1 — Workstream 1.1` / All 6 Section 3.1 Blockers Resolved):**
+  - Eliminated host `127.0.0.1:53` contention via in-TUN `100.100.100.100:53` interception ([NodeRuntime.cpp](../src/core/ipn/ipnlocal/NodeRuntime.cpp), [NodeHost.cpp](../src/platform/linux/NodeHost.cpp)) and tolerant handling of missing/read-only `/etc/resolv.conf`.
+  - Split persistent vs. volatile storage (`--statedir`, `--rundir`, `--socket`, `--state=mem:`) with `fsync` + atomic `rename` writes and status/config deduplication ([State.cpp](../src/platform/linux/State.cpp), [StatusWriter.cpp](../src/platform/linux/StatusWriter.cpp)).
+  - Added foreground daemon supervision (`tailgate daemon`, `up --foreground`), Unix domain socket HTTP `LocalApiServer` (`/localapi/v0/{status,health,down,reload}`), `NOTIFY_SOCKET` readiness signaling ([Lifecycle.cpp](../src/platform/linux/Lifecycle.cpp)), and init templates under [contrib/init/](../contrib/init/).
+  - Added CA trust store overrides (`--ca-bundle`, `TAILGATE_CA_BUNDLE`, `SSL_CERT_FILE`) and compile-time embedded root CA fallback (`TAILGATE_EMBED_CA_BUNDLE`, `TAILGATE_CA_BUNDLE_FILE` in [CaBundle.cpp](../src/platform/linux/impl/CaBundle.cpp), [EmbeddedCaBundle.h](../src/platform/linux/impl/EmbeddedCaBundle.h)).
+  - Preserved C++20 language/library features while hardening GCC 13 + `libstdc++` + static `musl` compatibility: removed `_LIBCPP_ENABLE_EXPERIMENTAL` / `<syncstream>`, removed static glibc NSS calls (`getaddrinfo`, `getpwuid`), added `386`/`arm`/`mipsle`/`mips64le` arch mapping ([HostInfoProvider.cpp](../src/platform/linux/impl/HostInfoProvider.cpp)), and added [cmake/toolchains/embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake).
+  - Decoupled `Boost::algorithm` ([Strings.h](../include/tailgate/base/Strings.h)) and `tailgate_core_net` from `lwIP` (`<arpa/inet.h>` `inet_pton`/`inet_ntop` in [IpAddress.cpp](../src/core/net/IpAddress.cpp)), and added CMake pruning/memory switches (`TAILGATE_EMBEDDED_MINIMAL`, `TAILGATE_ENABLE_{QR,TAILDRIVE,FUNNEL,HOSTED}`, `TAILGATE_OPTIMIZE_SIZE`, `TAILGATE_STATIC_LINKING`, `TAILGATE_DEFAULT_UDP_BUFFER_KB`, `TAILGATE_MAX_PENDING_DNS`, `TAILGATE_MAX_PENDING_PEER_BYTES`, `--udp-buffer-kb`).
+  - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF`):**
+    - Full build: **1122/1122** `ctest` passing (`12.77 s`); `tailgate` binary is **7.2 MB** unstripped / **6.2 MB** stripped (`text=6,373,967 B`, `data=66,376 B`, `bss=9,274,832 B`).
+    - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`): **566/566** `ctest` passing (`8.48 s`), excluding `Boost`, `Expat`, and `Zint`; `tailgate` binary is **2.9 MB** unstripped / **2.2 MB** stripped (`text=2,162,738 B`, `data=38,960 B`, `bss=13,264 B`). *(Static `musl` builds via `embedded-linux.cmake` will include static libc/`libstdc++`.)*
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
-| **Phase 1** | Embedded-ready minimal production client | **Not Started** |
+| **Phase 1** | Embedded-ready minimal production client | **In Progress** *(Workstream 1.1 Completed; 1.2–1.3 Pending)* |
 | **Phase 2** | Embedded router & edge gateway capabilities | **Not Started** |
 | **Phase 3** | Optional edge operations extensions | **Not Started (Optional)** |
 
@@ -46,34 +56,26 @@ Based on the current repository implementation, the Linux client already provide
 
 These gaps directly prevent reliable deployment on real embedded devices and must be addressed first:
 
-1. **Local DNS Port Conflict & `/etc/resolv.conf` Overwrite**
-   - `OpenLocalDnsSocket()` in [Network.cpp](../src/platform/linux/Network.cpp#L335-L356) binds `127.0.0.1:53`, which collides immediately with `dnsmasq`, `unbound`, or `systemd-resolved` on routers and gateways.
-   - `WriteResolver()` in [Network.cpp](../src/platform/linux/Network.cpp#L223-L238) and [ResolverConfig.cpp](../src/core/net/dns/ResolverConfig.cpp) directly truncate and rewrite `/etc/resolv.conf`, which DHCP clients (`udhcpc`) and network managers routinely overwrite.
-   - **Target State:** Intercept `100.100.100.100:53` directly inside the TUN packet path (avoiding host port 53 contention), add `--accept-dns=false`, and integrate cleanly with `dnsmasq` and `systemd-resolved`.
+1. **Local DNS Port Conflict & `/etc/resolv.conf` Overwrite — *Resolved (Workstream 1.1)***
+   - Removed `OpenLocalDnsSocket()` (`127.0.0.1:53` bind); non-Tailnet DNS queries targeting `100.100.100.100:53` are now intercepted inside the TUN path via `NodeRuntime::HandleHostPacket` (`HostDnsQuery`) and forwarded by `NodeHost`, preventing collisions with `dnsmasq`, `unbound`, or `systemd-resolved`.
+   - `RestoreResolverConfiguration()` now skips writes when `/etc/resolv.conf` is unchanged or read-only. Native `dnsmasq`/`systemd-resolved` integration hooks remain scoped in Phase 3.
 
-2. **Flash Wear, Read-Only Rootfs & Power-Loss Safety**
-   - [State.cpp](../src/platform/linux/State.cpp#L28-L129) hardcodes `$HOME/.tailgate` and stores long-lived node keys (`identity.json`) alongside high-frequency runtime status (`state.json`, persisted asynchronously by [StatusWriter.cpp](../src/platform/linux/StatusWriter.cpp)) without `fsync` + atomic `rename`.
-   - Embedded boards often lack `$HOME`, mount `/` as read-only SquashFS, and use SPI NOR/NAND flash susceptible to wear and corruption on sudden power loss.
-   - **Target State:** Separate `--statedir` (persistent flash for identity/keys), `--rundir`/`--socket` (`tmpfs` under `/run` or `/tmp` for ephemeral status and IPC), `--state=mem:` stateless mode, and `fsync`-backed atomic file writes.
+2. **Flash Wear, Read-Only Rootfs & Power-Loss Safety — *Resolved (Workstream 1.1)***
+   - Separated persistent `--statedir` from volatile `--rundir` and `--socket`, added stateless `--state=mem:`, implemented `fsync` + atomic `rename` writes (`WriteFileAtomic`) with read-before-write deduplication, and deduplicated unchanged `DaemonStatus` writes in [StatusWriter.cpp](../src/platform/linux/StatusWriter.cpp). Ephemeral `PingIpc` sockets use `RuntimeDirectory()`.
 
-3. **Daemon Architecture & Init System Integration**
-   - Control relies on signal handlers and file polling rather than a dedicated foreground daemon (`tailscaled`-equivalent) exposing a Unix domain socket LocalAPI.
-   - **Target State:** Foreground daemon mode with clean `procd` (OpenWrt), BusyBox `init`, `runit`, and `systemd` supervision, structured stderr/syslog logging, and a Unix socket LocalAPI.
+3. **Daemon Architecture & Init System Integration — *Resolved (Workstream 1.1)***
+   - Added `tailgate daemon`, `up --foreground`, Unix domain socket `LocalApiServer` ([LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp), supporting `/localapi/v0/{status,health,down,reload}`), `NOTIFY_SOCKET` notifications ([Lifecycle.cpp](../src/platform/linux/Lifecycle.cpp)), and service templates in [contrib/init/](../contrib/init/) (`systemd`, OpenWrt `procd`, BusyBox/Buildroot `S99tailgate`).
 
-4. **CA Trust Store Resilience**
-   - `SystemCaBundle()` in [TcpSocketFactory.cpp](../src/platform/linux/impl/TcpSocketFactory.cpp#L43-L75) checks 5 hardcoded filesystem paths and throws `CaBundleNotFound` if none exist. Minimal Buildroot/Yocto rootfs images frequently omit `ca-certificates`.
-   - **Target State:** Respect `SSL_CERT_FILE` / `--ca-bundle` and provide an optional compile-time embedded root CA bundle (e.g., ISRG / Tailscale roots).
+4. **CA Trust Store Resilience — *Resolved (Workstream 1.1)***
+   - Added `--ca-bundle`, `TAILGATE_CA_BUNDLE`, and `SSL_CERT_FILE` overrides plus an optional compile-time embedded root CA bundle (`TAILGATE_EMBED_CA_BUNDLE` default `ON`, overridable via `TAILGATE_CA_BUNDLE_FILE` in [CaBundle.cpp](../src/platform/linux/impl/CaBundle.cpp) and [EmbeddedCaBundle.h](../src/platform/linux/impl/EmbeddedCaBundle.h)).
 
-5. **Cross-Compilation Toolchain & Static Libc Pitfalls**
-   - CI currently targets Clang/LLVM 22 + `libc++` (including `_LIBCPP_ENABLE_EXPERIMENTAL` for `<syncstream>` in [Frontend.cpp](../src/platform/linux/Frontend.cpp#L1-L25) and C++20 `<format>`/`std::jthread`), whereas embedded SDKs predominantly ship GCC 9–13 + `libstdc++` + `musl`/`uClibc-ng`.
-   - [Targets.cmake](../cmake/Targets.cmake#L35-L38) forces `-static`, while [Network.cpp](../src/platform/linux/Network.cpp#L424) calls `getaddrinfo()` and [State.cpp](../src/platform/linux/State.cpp#L123) calls `getpwuid()`—which trigger static glibc NSS lookup issues.
-   - **Target State:** Treat `musl` as a first-class target, drop experimental `libc++` dependencies, ensure GCC 12/13 `libstdc++` compatibility (including 32-bit ARM/MIPS atomics and endianness), and route DNS resolution consistently through `c-ares`.
+5. **Cross-Compilation Toolchain & Static Libc Pitfalls — *Resolved (Workstream 1.1)***
+   - Preserved C++20 features (`std::format`, `std::jthread`, `<ranges>`, `<span>`, `<=>`) under GCC 13.3.0 + `libstdc++`; dropped `_LIBCPP_ENABLE_EXPERIMENTAL` and `<syncstream>`.
+   - Replaced static glibc NSS calls (`getaddrinfo`, `getpwuid`), gated `-static` behind `TAILGATE_STATIC_LINKING`, expanded arch mappings (`386`, `arm`, `mipsle`, `mips64le`), and added [cmake/toolchains/embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake).
 
-6. **Unprunable Dependency Bloat & Desktop Buffer Defaults**
-   - [src/core/net/CMakeLists.txt](../src/core/net/CMakeLists.txt#L9) links `tailgate_core_wgengine_netstack_lwip` into `tailgate_core_net` solely because [IpAddress.cpp](../src/core/net/IpAddress.cpp#L7-L36) calls `ip6addr_aton`, pulling `lwIP` into nearly every module.
-   - `Zint`, `Expat`, `Boost::url`, `hosted`, and `serve/acme` cannot currently be disabled at configure time.
-   - [Network.cpp](../src/platform/linux/Network.cpp#L255-L262) hardcodes 4 MB `SO_RCVBUF` and 4 MB `SO_SNDBUF` UDP socket buffers, and [TunDevice.cpp](../src/platform/linux/impl/TunDevice.cpp#L96) allocates a new `std::vector` per packet on the TUN read path.
-   - **Target State:** Make optional subsystems compile-time toggleable, decouple `lwIP` from `tailgate_core_net`, make socket buffers configurable, and pool packet buffers on the hot path.
+6. **Unprunable Dependency Bloat & Desktop Buffer Defaults — *Resolved (Workstream 1.1)***
+   - Decoupled `tailgate_core_net` from `lwIP` via `<arpa/inet.h>` `inet_pton`/`inet_ntop` and replaced `Boost::algorithm` with [Strings.h](../include/tailgate/base/Strings.h).
+   - Added CMake pruning switches (`TAILGATE_EMBEDDED_MINIMAL`, `TAILGATE_ENABLE_{QR,TAILDRIVE,FUNNEL,HOSTED}`, `TAILGATE_OPTIMIZE_SIZE`) and configurable UDP/DNS/peer queue defaults (`--udp-buffer-kb`, `TAILGATE_DEFAULT_UDP_BUFFER_KB=256`, `TAILGATE_MAX_PENDING_DNS=256`, `TAILGATE_MAX_PENDING_PEER_BYTES=524288` under minimal builds). Fixed packet-buffer pooling in `TunDevice` remains in Workstream 2.3.
 
 ### 3.2 Functional & Security Gaps vs. Official Tailscale Linux Client
 
@@ -105,13 +107,13 @@ Because Linux release binaries are statically linked (`-static` in [Targets.cmak
 
 | Existing Dependency | Current Coupling | Optimization Plan |
 | :--- | :--- | :--- |
-| **`lwIP`** | Forced into `tailgate_core_net` ([IpAddress.cpp](../src/core/net/IpAddress.cpp#L7-L36)) and `tailgate_wireguard_crypto` ([ThirdParty.cmake](../cmake/ThirdParty.cmake#L239-L243)). | Replace `ip6addr_aton` with POSIX `inet_pton` and remove unused lwIP header coupling in `wireguard-lwip`; build `lwIP` only when `TAILGATE_ENABLE_TAILDRIVE` or `TAILGATE_ENABLE_USERSPACE_NET` is `ON`. |
-| **`Expat` & `Boost::url`** | Used only by Taildrive WebDAV (`compositedav`, `dirfs`) and `hosted`. | Guard behind `TAILGATE_ENABLE_TAILDRIVE=OFF` and `TAILGATE_ENABLE_HOSTED=OFF`. |
-| **`Zint`** | Used only by `tailgate_core_qr` for terminal QR rendering. | Guard behind `TAILGATE_ENABLE_QR=OFF` (headless embedded devices typically use auth keys or URL logs). |
-| **`Boost::algorithm`** | Used for minor helpers (`to_lower`, `split`, `hex`). | Replace with small C++20 standard library helpers to **eliminate Boost entirely** from minimal embedded builds. |
-| **`c-ares`** | Linux-only async DNS resolver. | **Retain** (MIT): avoids glibc static NSS failures and `/etc/resolv.conf` resolution loops. |
+| **`lwIP`** | `tailgate_core_net` decoupled via POSIX `inet_pton`/`inet_ntop` ([IpAddress.cpp](../src/core/net/IpAddress.cpp)); `tailgate_wireguard_crypto` (`wireguard-lwip`) still links `tailgate_core_wgengine_netstack_lwip`. | `netstack` is disabled cleanly when `TAILGATE_ENABLE_TAILDRIVE=OFF`; removing the remaining `wireguard-lwip` header coupling can further drop `lwIP` in minimal builds. |
+| **`Expat` & `Boost::url`** | Used only by Taildrive WebDAV (`compositedav`, `dirfs`) and `hosted`. | **Done:** Guarded behind `TAILGATE_ENABLE_TAILDRIVE=OFF` and `TAILGATE_ENABLE_HOSTED=OFF`. |
+| **`Zint`** | Used only by `tailgate_core_qr` for terminal QR rendering. | **Done:** Guarded behind `TAILGATE_ENABLE_QR=OFF` (embedded devices use auth keys or URL logs). |
+| **`Boost::algorithm`** | Replaced across Core and Linux (`to_lower`, `split`, `trim`, `join`, `hex`). | **Done:** Replaced with C++20 helpers in [Strings.h](../include/tailgate/base/Strings.h); **Boost is completely eliminated** when `TAILGATE_EMBEDDED_MINIMAL=ON`. |
+| **`c-ares`** | Linux-only async DNS resolver. | **Retained** (MIT): avoids glibc static NSS failures and `/etc/resolv.conf` resolution loops. |
 
-With CMake feature pruning plus `-Os -flto -ffunction-sections -fdata-sections -Wl,--gc-sections` and stripping, the minimal embedded static binary target is **2–4 MB**.
+With `-DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_STATIC_LINKING=OFF` on GCC 13.3.0 (`x86_64`, `-Os -ffunction-sections -fdata-sections -Wl,--gc-sections`), the stripped `tailgate` binary is **2.2 MB** (`2.9 MB` unstripped). Static `musl` cross-builds (`cmake/toolchains/embedded-linux.cmake`) will add static libc/`libstdc++`.
 
 ---
 
@@ -123,13 +125,13 @@ With CMake feature pruning plus `-Os -flto -ffunction-sections -fdata-sections -
 
 **Goal:** Deliver a small, secure, flash-safe, musl-compatible Linux client ready for headless edge devices.
 
-1. **Workstream 1.1 — Build Pruning, GCC/musl Cross-Compilation & Embedded Hardening (4–5 weeks)**
-   - Add CMake feature flags (`TAILGATE_ENABLE_QR`, `TAILGATE_ENABLE_TAILDRIVE`, `TAILGATE_ENABLE_HOSTED`, `TAILGATE_ENABLE_FUNNEL`, `TAILGATE_ENABLE_USERSPACE_NET`).
-   - Decouple `lwIP` from `tailgate_core_net` and replace `Boost::algorithm` helpers.
-   - Fix GCC 12/13 + `libstdc++` + `musl` compatibility (remove `_LIBCPP_ENABLE_EXPERIMENTAL` / `<syncstream>`, route host lookups through `c-ares`, handle `HOME` absence cleanly).
-   - Split `--statedir` vs. `--rundir`/`--socket` and add `--state=mem:` with `fsync` + atomic `rename`.
-   - Move DNS interception into the TUN data path (`100.100.100.100:53`), add `--accept-dns=false`, support `SSL_CERT_FILE` and optional embedded root CAs.
-   - Add foreground daemon mode + Unix domain socket LocalAPI.
+1. **Workstream 1.1 — Build Pruning, GCC/musl Cross-Compilation & Embedded Hardening — *Completed***
+   - Added CMake feature flags (`TAILGATE_EMBEDDED_MINIMAL`, `TAILGATE_ENABLE_{QR,TAILDRIVE,FUNNEL,HOSTED}`, `TAILGATE_OPTIMIZE_SIZE`, `TAILGATE_STATIC_LINKING`).
+   - Decoupled `lwIP` from `tailgate_core_net` and replaced `Boost::algorithm` helpers with `tailgate::base::Strings`.
+   - Verified GCC 13.3.0 + `libstdc++` compilation with C++20 preserved (removed `_LIBCPP_ENABLE_EXPERIMENTAL`/`<syncstream>` and static glibc NSS `getaddrinfo`/`getpwuid` calls) and added [embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake).
+   - Split `--statedir`, `--rundir`, and `--socket` and added `--state=mem:` with `fsync` + atomic `rename` writes and status deduplication.
+   - Moved `100.100.100.100:53` DNS interception into the TUN data path (`HostDnsQuery`), added `--ca-bundle`/`TAILGATE_CA_BUNDLE`/`SSL_CERT_FILE`, and embedded a compile-time root CA fallback.
+   - Added `tailgate daemon`, `up --foreground`, Unix domain socket `LocalApiServer`, `NOTIFY_SOCKET` support, and init templates in [contrib/init/](../contrib/init/).
 2. **Workstream 1.2 — Inbound ACL Packet Filter & `--shields-up` (2.5–3.5 weeks)**
    - Parse full `PacketFilter` rules in `CapabilityFilters` and implement stateful L3/L4 packet filtering on ingress before TUN/local-service delivery.
 3. **Workstream 1.3 — Control Plane Interop & Diagnostics (1.5–2.5 weeks)**

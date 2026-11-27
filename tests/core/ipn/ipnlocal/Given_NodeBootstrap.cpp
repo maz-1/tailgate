@@ -40,6 +40,7 @@ protected:
         throw tailgate::net::EndpointParseError();
     }
 
+#if TAILGATE_ENABLE_FUNNEL
     std::optional<tailgate::serve::acme::CertificateState> ReadCertificate() override
     {
         return Cached;
@@ -50,6 +51,7 @@ protected:
         Cached = state;
         ++CertificateWrites;
     }
+#endif
 
     void Registered(const tailgate::types::netmap::NetworkConfig&) override
     {
@@ -69,8 +71,10 @@ protected:
     std::unique_ptr<tailgate::ipn::ipnlocal::NodeBootstrap> Bootstrap;
     const tailgate::net::Endpoint Local = tailgate::net::Endpoint::Parse("192.0.2.1:12345");
     int Registrations = 0;
+#if TAILGATE_ENABLE_FUNNEL
     int CertificateWrites = 0;
     std::optional<tailgate::serve::acme::CertificateState> Cached;
+#endif
 };
 
 } // namespace
@@ -79,7 +83,11 @@ TEST_F(Given_NodeBootstrap, When_StunDiscoveryFails_Then_ControlStillStartsWithH
 {
     State->Registration.NetworkMapStreaming = true;
 
+#if TAILGATE_ENABLE_FUNNEL
     const auto result = Bootstrap->Start("", {}, Local, {}, "");
+#else
+    const auto result = Bootstrap->Start("", {}, Local, "");
+#endif
 
     EXPECT_EQ(result.DerpRegion, 1);
     EXPECT_EQ(result.DerpHost, "derp.example.com");
@@ -102,7 +110,11 @@ TEST_F(Given_NodeBootstrap, When_ExitNodeIsSelected_Then_ItsDerpBecomesHome)
     Network.Peers({peer});
     State->Registration.Network = Network;
 
+#if TAILGATE_ENABLE_FUNNEL
     const auto result = Bootstrap->Start("", {}, Local, {}, "exit.example.ts.net");
+#else
+    const auto result = Bootstrap->Start("", {}, Local, "exit.example.ts.net");
+#endif
 
     EXPECT_EQ(result.DerpRegion, 2);
     EXPECT_EQ(result.DerpHost, "exit-derp.example.com");
@@ -114,7 +126,11 @@ TEST_F(Given_NodeBootstrap, When_RegistrationHasNoMap_Then_StreamingDoesNotStart
     State->Registration.Network.reset();
     const auto start = [&]()
     {
+#if TAILGATE_ENABLE_FUNNEL
         (void)Bootstrap->Start("", {}, Local, {}, "");
+#else
+        (void)Bootstrap->Start("", {}, Local, "");
+#endif
     };
 
     EXPECT_THROW(start(), tailgate::ipn::ipnlocal::NodeError);
@@ -126,13 +142,18 @@ TEST_F(Given_NodeBootstrap, When_SelectedExitNodeIsMissing_Then_BootstrapFails)
 {
     const auto start = [&]()
     {
+#if TAILGATE_ENABLE_FUNNEL
         (void)Bootstrap->Start("", {}, Local, {}, "missing.example.ts.net");
+#else
+        (void)Bootstrap->Start("", {}, Local, "missing.example.ts.net");
+#endif
     };
 
     EXPECT_THROW(start(), tailgate::ipn::ipnlocal::NodeError);
     EXPECT_FALSE(State->NonBlocking);
 }
 
+#if TAILGATE_ENABLE_FUNNEL
 TEST_F(Given_NodeBootstrap, When_FunnelCertificateIsReusable_Then_IssuanceAndStorageAreSkipped)
 {
     Network.SelfName("node.example.ts.net.");
@@ -169,3 +190,4 @@ TEST_F(Given_NodeBootstrap, When_FunnelCertificateDomainIsUnauthorized_Then_NoCe
     EXPECT_TRUE(Http.Requests.empty());
     EXPECT_FALSE(State->NonBlocking);
 }
+#endif

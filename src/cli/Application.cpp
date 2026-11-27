@@ -221,6 +221,10 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
         }
 
         const cli::Arguments arguments = cli::Arguments::Parse(rawArguments);
+        if (arguments.SelectedCommand != cli::Command::Help)
+        {
+            frontend.Configure(arguments.Global);
+        }
         switch (arguments.SelectedCommand)
         {
         case cli::Command::Up:
@@ -232,6 +236,8 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             }
             return 0;
         }
+        case cli::Command::Daemon:
+            return frontend.Daemon(arguments.Up);
         case cli::Command::Down:
             return frontend.Down();
         case cli::Command::Logout:

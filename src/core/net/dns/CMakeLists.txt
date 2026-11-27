@@ -11,7 +11,7 @@ target_link_libraries(
     PUBLIC
         tailgate_core_types_netmap
     PRIVATE
-        Boost::algorithm
+        tailgate_core_base
         tailgate_core_crypto
         tailgate_core_net_packet
 )

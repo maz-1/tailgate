@@ -1,11 +1,6 @@
-tailgate_add_library(
-    tailgate_core_ipn_ipnlocal
-    STATIC
-    DelegatedNode.cpp
-    DelegationLease.cpp
+set(TAILGATE_IPNLOCAL_SOURCES
     DerpConnections.cpp
     DnsForwarder.cpp
-    HostedNode.cpp
     LocalServices.cpp
     NativeNode.cpp
     NetworkPolicy.cpp
@@ -15,22 +10,37 @@ tailgate_add_library(
     NodeStatus.cpp
     PacketDispatch.cpp
     PeerTable.cpp
-    SwitchingNode.cpp
-    TransitionCoordinator.cpp
     UnderlayResolver.cpp
     UnderlaySelection.cpp
+)
+if(TAILGATE_ENABLE_HOSTED)
+    list(
+        APPEND
+        TAILGATE_IPNLOCAL_SOURCES
+        DelegatedNode.cpp
+        DelegationLease.cpp
+        HostedNode.cpp
+        SwitchingNode.cpp
+        TransitionCoordinator.cpp
+    )
+endif()
+
+tailgate_add_library(
+    tailgate_core_ipn_ipnlocal
+    STATIC
+    ${TAILGATE_IPNLOCAL_SOURCES}
 )
 target_link_libraries(
     tailgate_core_ipn_ipnlocal
     PUBLIC
         tailgate_core_base
         tailgate_core_crypto
-        tailgate_core_hosted
+        $<$<BOOL:${TAILGATE_ENABLE_HOSTED}>:tailgate_core_hosted>
         tailgate_core_net_dns
         tailgate_core_net_http
         tailgate_core_net_packet
-        tailgate_core_serve
-        tailgate_core_serve_acme
+        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve>
+        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve_acme>
         tailgate_core_types_netmap
         tailgate_core_wgengine
         tailgate_core_wgengine_router

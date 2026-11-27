@@ -144,7 +144,8 @@ TEST_F(Given_LwipRuntime, When_RuntimeStopsWithBoundPcb_Then_PortCanBeReused)
     runtime.Start();
     auto* replacement = tcp_new();
     const bool tracked = replacement && runtime.Track(replacement);
-    const auto bound = tracked ? tcp_bind(replacement, IP_ANY_TYPE, port) : ERR_MEM;
+    const auto bound =
+        tracked ? tcp_bind(replacement, IP_ANY_TYPE, port) : static_cast<err_t>(ERR_MEM);
     if (replacement && !tracked)
     {
         tcp_abort(replacement);
@@ -171,7 +172,8 @@ TEST_F(Given_LwipRuntime, When_ListenerIsTrackedAfterConversion_Then_StopRelease
     runtime.Start();
     auto* replacement = tcp_new();
     const bool tracked = replacement && runtime.Track(replacement);
-    const auto bound = tracked ? tcp_bind(replacement, IP_ANY_TYPE, port) : ERR_MEM;
+    const auto bound =
+        tracked ? tcp_bind(replacement, IP_ANY_TYPE, port) : static_cast<err_t>(ERR_MEM);
     if (replacement && !tracked)
     {
         tcp_abort(replacement);

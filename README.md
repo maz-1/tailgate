@@ -16,6 +16,23 @@ available.
 Tailgate currently focuses on:
 - Linux (including Embedded Linux targets; see [docs/EMBEDDED_LINUX_ROADMAP.md](docs/EMBEDDED_LINUX_ROADMAP.md)).
 
+### Embedded Linux Build & Daemon Usage
+
+Minimal embedded build (prunes QR rendering, Taildrive/netstack, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`):
+
+```sh
+cmake -S . -B build-minimal -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DTAILGATE_EMBEDDED_MINIMAL=ON \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake
+cmake --build build-minimal
+```
+
+Key Linux daemon, storage, and resilience flags:
+- **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,down,reload}`), and report readiness via `$NOTIFY_SOCKET`. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
+- **Flash-Safe Split Storage:** `--statedir=<dir>` (persistent keys/settings), `--rundir=<dir>` & `--socket=<path>` (`tmpfs` runtime status and LocalAPI IPC), and `--state=mem:` (ephemeral RAM-only state).
+- **In-TUN DNS & Read-Only Rootfs:** `100.100.100.100:53` is handled directly inside the TUN packet path without binding host port 53.
+- **CA & Buffer Tuning:** `--ca-bundle=<pem>` / `TAILGATE_CA_BUNDLE` / `SSL_CERT_FILE` with compile-time embedded CA fallback (`TAILGATE_EMBED_CA_BUNDLE=ON`, custom `TAILGATE_CA_BUNDLE_FILE`), and `--udp-buffer-kb=<kb>`.
+
 ## Features
 
 1. Authentication

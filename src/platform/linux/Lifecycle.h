@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <string_view>
 
 namespace tailgate::linux_frontend
 {
@@ -26,6 +27,7 @@ public:
     static void EndStartup() noexcept;
     static void InterruptStartup() noexcept;
     [[nodiscard]] static bool StartupInterrupted() noexcept;
+    static void NotifyServiceManager(std::string_view state) noexcept;
 
 private:
     static std::atomic<std::sig_atomic_t> m_stopRequested;

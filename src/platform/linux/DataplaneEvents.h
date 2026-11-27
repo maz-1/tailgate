@@ -13,10 +13,10 @@ public:
     enum class Kind : std::uint32_t
     {
         Tun = 1,
-        LocalDns,
         Derp,
         UpstreamDns,
         Ping,
+        LocalApi,
         AdvertisedUdp,
         Control,
         RelayControl,

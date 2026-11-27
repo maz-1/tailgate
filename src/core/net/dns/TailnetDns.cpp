@@ -8,9 +8,7 @@
 #include <string>
 #include <vector>
 
-#include <boost/algorithm/hex.hpp>
-#include <boost/algorithm/string/case_conv.hpp>
-
+#include <tailgate/base/Strings.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/dns/Dns.h>
 #include <tailgate/net/packet/Ipv4.h>
@@ -80,7 +78,7 @@ std::string NormalizeName(std::string value)
     {
         value.pop_back();
     }
-    boost::algorithm::to_lower(value);
+    tailgate::base::ToLowerInPlace(value);
     return value;
 }
 
@@ -172,17 +170,13 @@ std::optional<std::array<std::uint8_t, 16>> ParseIpv6(const std::string& text)
             {
                 wordText.insert(wordText.begin(), '0');
             }
-            std::vector<std::uint8_t> bytes;
-            try
-            {
-                boost::algorithm::unhex(wordText, std::back_inserter(bytes));
-            }
-            catch (const boost::algorithm::hex_decode_error&)
+            const auto bytes = tailgate::base::HexDecode(wordText);
+            if (!bytes)
             {
                 return std::nullopt;
             }
             std::uint16_t word = 0;
-            for (const std::uint8_t byte : bytes)
+            for (const std::uint8_t byte : *bytes)
             {
                 word = static_cast<std::uint16_t>((word << 8U) | byte);
             }

@@ -20,6 +20,8 @@ struct PeerStatus
     bool ExitNodeOption = false;
     std::uint64_t TxBytes = 0;
     std::uint64_t RxBytes = 0;
+
+    bool operator==(const PeerStatus&) const = default;
 };
 
 struct Status
@@ -41,6 +43,8 @@ struct Status
     unsigned ModeFailure = 0;
     std::uint64_t ConfigurationRevision = 0;
     std::vector<PeerStatus> Peers;
+
+    bool operator==(const Status&) const = default;
 };
 
 } // namespace tailgate

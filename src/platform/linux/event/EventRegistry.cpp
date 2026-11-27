@@ -227,7 +227,8 @@ tailgate::base::EventWaitResult EventRegistry::Wait(std::optional<int> timerDesc
         if (native.data.u64 == TimerToken)
         {
             std::uint64_t expirations = 0;
-            (void)read(*timerDescriptor, &expirations, sizeof(expirations));
+            const ssize_t drained = read(*timerDescriptor, &expirations, sizeof(expirations));
+            (void)drained;
             deadlineReached = true;
             continue;
         }

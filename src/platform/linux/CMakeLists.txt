@@ -1,9 +1,7 @@
 add_subdirectory(event)
 add_subdirectory(impl)
 
-tailgate_add_library(
-    tailgate_linux
-    STATIC
+set(TAILGATE_LINUX_SOURCES
     BootstrapPlatform.cpp
     DataplaneEvents.cpp
     DerpTransports.cpp
@@ -13,31 +11,46 @@ tailgate_add_library(
     FileChangeWaiter.cpp
     Files.cpp
     Frontend.cpp
-    HostedClient.cpp
-    HostedConnectionRegistry.cpp
-    HostedServer.cpp
     Lifecycle.cpp
+    LocalApiServer.cpp
     ModeControl.cpp
     Network.cpp
     NetworkMonitor.cpp
     NodeHost.cpp
-    PacketDescriptorProvider.cpp
-    PeerApiServer.cpp
     PingIpc.cpp
     ProcessWait.cpp
-    QrCode.cpp
     Registration.cpp
-    RelayServer.cpp
     State.cpp
     StatusWriter.cpp
     UnderlayResolver.cpp
+)
+if(TAILGATE_ENABLE_QR)
+    list(APPEND TAILGATE_LINUX_SOURCES QrCode.cpp)
+endif()
+if(TAILGATE_ENABLE_FUNNEL)
+    list(APPEND TAILGATE_LINUX_SOURCES PeerApiServer.cpp)
+endif()
+if(TAILGATE_ENABLE_HOSTED)
+    list(
+        APPEND
+        TAILGATE_LINUX_SOURCES
+        HostedClient.cpp
+        HostedConnectionRegistry.cpp
+        HostedServer.cpp
+        RelayServer.cpp
+    )
+endif()
+
+tailgate_add_library(
+    tailgate_linux
+    STATIC
+    ${TAILGATE_LINUX_SOURCES}
 )
 target_link_libraries(
     tailgate_linux
     PUBLIC
         tailgate_core
     PRIVATE
-        Boost::algorithm
         nlohmann_json::nlohmann_json
         tailgate_linux_impl
 )

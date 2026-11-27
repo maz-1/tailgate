@@ -6,7 +6,6 @@ tailgate_add_library(
     IpRange.cpp
     Ipv4Address.cpp
 )
-target_link_libraries(tailgate_core_net PRIVATE tailgate_core_wgengine_netstack_lwip)
 
 add_subdirectory(dns)
 add_subdirectory(http)

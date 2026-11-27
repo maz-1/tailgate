@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <poll.h>
@@ -65,22 +66,25 @@ std::optional<nlohmann::json> ParseMessage(std::string_view encoded)
 
 } // namespace
 
-const std::string& PingSocketPath()
+std::string PingSocketPath()
 {
-    static const std::string path = StateDirectory() + "/ping.sock";
-    return path;
+    return RuntimeDirectory() + "/ping.sock";
 }
 
 UniqueFd OpenPingServer()
 {
-    UniqueFd fd(socket(AF_UNIX, SOCK_DGRAM, 0));
+    std::filesystem::create_directories(RuntimeDirectory());
+    std::filesystem::permissions(
+        RuntimeDirectory(), std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    UniqueFd fd(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
     if (fd.Fd < 0)
     {
         throw std::runtime_error("failed to create ping control socket");
     }
+    const std::string socketPath = PingSocketPath();
     sockaddr_un address{};
-    SetPath(address, PingSocketPath());
-    unlink(PingSocketPath().c_str());
+    SetPath(address, socketPath);
+    unlink(socketPath.c_str());
     if (bind(fd.Fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
     {
         throw std::runtime_error("failed to bind ping control socket: " +
@@ -134,7 +138,8 @@ platform::PingResult RequestDaemonPing(const std::string& target, int timeoutSec
     {
         throw std::runtime_error("failed to create ping client socket");
     }
-    const std::string clientPath = std::format("{}/ping-{}.sock", StateDirectory(), getpid());
+    std::filesystem::create_directories(RuntimeDirectory());
+    const std::string clientPath = std::format("{}/ping-{}.sock", RuntimeDirectory(), getpid());
     sockaddr_un client{};
     SetPath(client, clientPath);
     unlink(clientPath.c_str());

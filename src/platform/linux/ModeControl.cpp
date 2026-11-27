@@ -2,11 +2,14 @@
 
 #include <format>
 
+#if TAILGATE_ENABLE_HOSTED
 #include <tailgate/hosted/RelayEndpoint.h>
+#endif
 
 namespace tailgate::linux_frontend
 {
 
+#if TAILGATE_ENABLE_HOSTED
 ModeControl::ModeControl(ipn::ipnlocal::SwitchingNode& node, hosted::ConnectionOptions options)
     : m_node(node), m_options(std::move(options)), m_settings(ReadSettings())
 {
@@ -90,5 +93,68 @@ bool ModeControl::TransportReady() const
 {
     return m_node.TransportReady();
 }
+#else
+ModeControl::ModeControl(ipn::ipnlocal::NativeNode& node)
+    : m_node(node), m_settings(ReadSettings())
+{
+}
+
+bool ModeControl::Reload()
+{
+    const auto next = ReadSettings();
+    if (!next || !m_settings || next->Hostname != m_settings->Hostname ||
+        next->ExitNode != m_settings->ExitNode || next->AcceptDns != m_settings->AcceptDns ||
+        next->FunnelPort != m_settings->FunnelPort ||
+        next->FunnelLocalPort != m_settings->FunnelLocalPort ||
+        next->ExposePort != m_settings->ExposePort ||
+        next->TailgateUrl != m_settings->TailgateUrl)
+    {
+        return false;
+    }
+    m_settings = next;
+    return true;
+}
+
+bool ModeControl::UpdateStatus(DaemonStatus& status)
+{
+    if (m_reported)
+    {
+        return false;
+    }
+    m_reported = true;
+    status.DesiredMode = "native";
+    status.EffectiveMode = "native";
+    status.ModeTransition = 0;
+    status.ModeFailure = 0;
+    if (m_settings)
+    {
+        status.ConfigurationRevision = m_settings->Revision;
+    }
+    status.Error.clear();
+    return true;
+}
+
+void ModeControl::ChangeNetwork(std::optional<std::string> networkInterface)
+{
+    m_node.SetDerpEnabled(false);
+    m_node.SuspendNetwork();
+    if (!networkInterface)
+    {
+        return;
+    }
+    m_node.ChangeNetwork(*networkInterface, std::nullopt);
+    m_node.SetDerpEnabled(true);
+}
+
+void ModeControl::SetStunServer(std::optional<net::Endpoint> endpoint)
+{
+    m_node.SetStunServer(endpoint);
+}
+
+bool ModeControl::TransportReady() const
+{
+    return m_node.Connected();
+}
+#endif
 
 } // namespace tailgate::linux_frontend

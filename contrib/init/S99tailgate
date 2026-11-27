@@ -1,0 +1,30 @@
+#!/bin/sh
+
+DAEMON=/usr/bin/tailgate
+STATEDIR=/var/lib/tailgate
+RUNDIR=/var/run/tailgate
+PIDFILE=/var/run/tailgate/tailgate.pid
+
+case "$1" in
+    start)
+        mkdir -p "$STATEDIR" "$RUNDIR"
+        printf "Starting tailgate: "
+        start-stop-daemon -S -b -m -p "$PIDFILE" \
+            -x "$DAEMON" -- --statedir "$STATEDIR" --rundir "$RUNDIR" daemon
+        echo "OK"
+        ;;
+    stop)
+        printf "Stopping tailgate: "
+        start-stop-daemon -K -p "$PIDFILE" -s TERM
+        rm -f "$PIDFILE"
+        echo "OK"
+        ;;
+    restart|reload)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|reload}"
+        exit 1
+        ;;
+esac

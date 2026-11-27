@@ -277,7 +277,7 @@ crypto::Bytes32 SequenceSecret{};
 void AppendAddress(std::span<std::uint8_t> target, const ip_addr_t& address, std::uint16_t port)
 {
     target[0] = IP_GET_TYPE(&address);
-    if (IP_IS_V6(&address))
+    if (IP_IS_V6_VAL(address))
     {
         std::memcpy(target.data() + 1, ip_2_ip6(&address)->addr, AddressBytes);
     }

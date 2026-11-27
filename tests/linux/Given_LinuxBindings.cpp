@@ -7,7 +7,9 @@
 #include <tailgate/base/EventLoop.h>
 #include <tailgate/base/TimeProvider.h>
 #include <tailgate/derp/Connection.h>
+#if TAILGATE_ENABLE_HOSTED
 #include <tailgate/hosted/Connection.h>
+#endif
 #include <tailgate/types/nettype/TcpSocket.h>
 #include <tailgate/types/nettype/UdpSocket.h>
 #include <tailgate/wgengine/Engine.h>
@@ -41,8 +43,11 @@ TEST(Given_LinuxBindings, When_CreatingNetworkSession_Then_EventAndSocketPrimiti
         injector.create<tailgate::types::nettype::UdpSocketFactory&>();
     tailgate::types::nettype::TcpSocketFactory& tcpSocketFactory =
         injector.create<tailgate::types::nettype::TcpSocketFactory&>();
+#if TAILGATE_ENABLE_HOSTED
     tailgate::hosted::Connection& hostedConnection =
         injector.create<tailgate::hosted::Connection&>();
+    (void)hostedConnection;
+#endif
     tailgate::derp::ConnectionFactory& derpConnectionFactory =
         injector.create<tailgate::derp::ConnectionFactory&>();
     tailgate::wgengine::Engine& engine = injector.create<tailgate::wgengine::Engine&>();
@@ -62,7 +67,6 @@ TEST(Given_LinuxBindings, When_CreatingNetworkSession_Then_EventAndSocketPrimiti
         std::is_abstract_v<tailgate::wgengine::magicsock::Connection>;
     (void)engine;
     (void)connection;
-    (void)hostedConnection;
     (void)derpConnectionFactory;
 
     EXPECT_TRUE(eventLoopIsLinux);

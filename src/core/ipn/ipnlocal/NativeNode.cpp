@@ -312,7 +312,7 @@ NodeEvents NativeNode::Wait(std::size_t maximumEvents,
     const auto delivery = Delivery();
     for (const auto& packet : result.Transport.Packets)
     {
-        m_runtime.HandleHostPacket(packet, delivery);
+        m_runtime.HandleHostPacket(packet, delivery, &result.HostDnsQueries);
     }
     for (auto& event : result.Transport.WireGuardEvents)
     {
@@ -374,6 +374,11 @@ NodeEvents NativeNode::Wait(std::size_t maximumEvents,
 const types::netmap::NetworkConfig& NativeNode::Network() const noexcept
 {
     return m_network;
+}
+
+bool NativeNode::WriteHostPacket(std::vector<std::uint8_t> packet)
+{
+    return Delivery().Host(std::move(packet));
 }
 
 void NativeNode::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept

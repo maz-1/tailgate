@@ -15,7 +15,7 @@ namespace
 {
 
 constexpr auto PendingTimeout = std::chrono::seconds(10);
-constexpr std::size_t MaximumPending = 4096;
+constexpr std::size_t MaximumPending = TAILGATE_MAX_PENDING_DNS;
 constexpr std::size_t IdSize = 2;
 
 std::uint16_t Id(const std::vector<std::uint8_t>& payload)
@@ -50,7 +50,13 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         network.DnsDefaultResolvers().empty() ? originalResolvers : network.DnsDefaultResolvers();
     const auto selected =
         net::dns::SelectResolver(payload, network.DnsResolver(), network.DnsRoutes(), defaults);
-    const auto resolver = selected ? net::Ipv4Address::TryParse(selected->Address) : std::nullopt;
+    if (!selected)
+    {
+        DnsForward result;
+        result.Status = DnsForwardStatus::UnsupportedResolver;
+        return result;
+    }
+    const auto resolver = net::Ipv4Address::TryParse(selected->Address);
     const auto self = net::Ipv4Address::TryParse(network.SelfAddress());
     if (!resolver || !self)
     {
@@ -58,6 +64,8 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         result.Status = DnsForwardStatus::UnsupportedResolver;
         return result;
     }
+    const net::Ipv4Address resolverAddress = *resolver;
+    const net::Ipv4Address selfAddress = *self;
     const auto originalId = Id(payload);
     Expire(now);
     std::erase_if(m_pending,
@@ -86,23 +94,23 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         ++wireId;
     }
     SetId(payload, wireId);
-    const bool tunneled = resolver->HostOrder() == net::dns::MagicDnsIpv4Address ||
-                          network.FindRoute(resolver->HostOrder(), policy.ExitPeer()).has_value();
+    const bool tunneled = resolverAddress.HostOrder() == net::dns::MagicDnsIpv4Address ||
+                          network.FindRoute(resolverAddress.HostOrder(), policy.ExitPeer()).has_value();
     DnsForward result;
     result.Status = DnsForwardStatus::Ready;
-    result.Resolver = net::Endpoint(*resolver, net::dns::DnsPort);
+    result.Resolver = net::Endpoint(resolverAddress, net::dns::DnsPort);
     result.Payload = std::move(payload);
     if (tunneled)
     {
-        result.TunnelPacket = net::packet::Ipv4UdpDatagram::Build(self->HostOrder(),
-                                                                  resolver->HostOrder(),
+        result.TunnelPacket = net::packet::Ipv4UdpDatagram::Build(selfAddress.HostOrder(),
+                                                                  resolverAddress.HostOrder(),
                                                                   client.Port(),
                                                                   net::dns::DnsPort,
                                                                   result.Payload);
     }
     m_pending.push_back(Pending{.Client = client,
-                                .Self = *self,
-                                .Resolver = *resolver,
+                                .Self = selfAddress,
+                                .Resolver = resolverAddress,
                                 .OriginalId = originalId,
                                 .WireId = wireId,
                                 .Tunneled = tunneled,

@@ -1,11 +1,6 @@
-tailgate_add_test_library(
-    tailgate_tests_core_ipn_ipnlocal
-    Given_DelegatedNode.cpp
-    Given_DelegationLease.cpp
+set(TAILGATE_TEST_IPNLOCAL_SOURCES
     Given_DerpConnections.cpp
     Given_DnsForwarder.cpp
-    Given_HostedNode.cpp
-    Given_LocalServices.cpp
     Given_NativeNode.cpp
     Given_NetworkPolicy.cpp
     Given_NodeBootstrap.cpp
@@ -13,10 +8,27 @@ tailgate_add_test_library(
     Given_NodeStatus.cpp
     Given_PacketDispatch.cpp
     Given_PeerTable.cpp
-    Given_SwitchingNode.cpp
-    Given_TransitionCoordinator.cpp
     Given_UnderlayResolver.cpp
     Given_UnderlaySelection.cpp
+)
+if(TAILGATE_ENABLE_TAILDRIVE)
+    list(APPEND TAILGATE_TEST_IPNLOCAL_SOURCES Given_LocalServices.cpp)
+endif()
+if(TAILGATE_ENABLE_HOSTED)
+    list(
+        APPEND
+        TAILGATE_TEST_IPNLOCAL_SOURCES
+        Given_DelegatedNode.cpp
+        Given_DelegationLease.cpp
+        Given_HostedNode.cpp
+        Given_SwitchingNode.cpp
+        Given_TransitionCoordinator.cpp
+    )
+endif()
+
+tailgate_add_test_library(
+    tailgate_tests_core_ipn_ipnlocal
+    ${TAILGATE_TEST_IPNLOCAL_SOURCES}
 )
 target_link_libraries(
     tailgate_tests_core_ipn_ipnlocal

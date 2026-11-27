@@ -5,8 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include <boost/algorithm/string/case_conv.hpp>
-
+#include <tailgate/base/Strings.h>
 #include <tailgate/crypto/Crypto.h>
 
 namespace tailgate::net::dns
@@ -103,7 +102,7 @@ std::string NormalizeName(std::string value)
     {
         value.pop_back();
     }
-    boost::algorithm::to_lower(value);
+    tailgate::base::ToLowerInPlace(value);
     return value;
 }
 
@@ -166,7 +165,7 @@ std::optional<std::string> DnsQuery::Name(const std::vector<std::uint8_t>& messa
     {
         return std::nullopt;
     }
-    boost::algorithm::to_lower(result);
+    tailgate::base::ToLowerInPlace(result);
     return result;
 }
 

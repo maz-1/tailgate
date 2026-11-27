@@ -18,6 +18,68 @@ endif()
 option(TAILGATE_BUILD_LINUX
        "Build the Tailgate Linux frontend"
        ${TAILGATE_BUILD_LINUX_DEFAULT})
+
+option(TAILGATE_EMBEDDED_MINIMAL
+       "Enable minimal embedded Linux defaults (prunes optional subsystems and lowers RAM usage)"
+       OFF)
+if(TAILGATE_EMBEDDED_MINIMAL)
+    set(TAILGATE_OPTIONAL_FEATURE_DEFAULT OFF)
+    set(TAILGATE_DEFAULT_UDP_BUFFER_KB_VALUE 256)
+    set(TAILGATE_MAX_PENDING_DNS_VALUE 256)
+    set(TAILGATE_MAX_PENDING_PEER_BYTES_VALUE 524288)
+else()
+    set(TAILGATE_OPTIONAL_FEATURE_DEFAULT ON)
+    set(TAILGATE_DEFAULT_UDP_BUFFER_KB_VALUE 4096)
+    set(TAILGATE_MAX_PENDING_DNS_VALUE 4096)
+    set(TAILGATE_MAX_PENDING_PEER_BYTES_VALUE 4194304)
+endif()
+
+option(TAILGATE_ENABLE_QR "Enable QR code generation via Zint" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_ENABLE_TAILDRIVE
+       "Enable Taildrive WebDAV client and lwIP netstack"
+       ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_ENABLE_FUNNEL "Enable Funnel ingress and ACME" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_ENABLE_HOSTED "Enable Tailgate hosted relay mode" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_STATIC_LINKING "Link executables statically on Clang/GNU" ON)
+option(TAILGATE_OPTIMIZE_SIZE
+       "Optimize binary size (-Os, -ffunction-sections, -fdata-sections, --gc-sections)"
+       ${TAILGATE_EMBEDDED_MINIMAL})
+option(TAILGATE_EMBED_CA_BUNDLE
+       "Embed fallback root CA certificates when no system CA bundle is found"
+       ON)
+set(TAILGATE_CA_BUNDLE_FILE "" CACHE FILEPATH "Optional custom PEM bundle file to embed at build time")
+set(TAILGATE_DEFAULT_UDP_BUFFER_KB
+    "${TAILGATE_DEFAULT_UDP_BUFFER_KB_VALUE}"
+    CACHE STRING
+    "Default UDP socket receive/send buffer size in KiB")
+set(TAILGATE_MAX_PENDING_DNS
+    "${TAILGATE_MAX_PENDING_DNS_VALUE}"
+    CACHE STRING
+    "Maximum pending forwarded DNS queries")
+set(TAILGATE_MAX_PENDING_PEER_BYTES
+    "${TAILGATE_MAX_PENDING_PEER_BYTES_VALUE}"
+    CACHE STRING
+    "Maximum queued plaintext bytes per WireGuard peer before session establishment")
+
+function(_tailgate_bool_macro option_name)
+    if(${option_name})
+        add_compile_definitions(${option_name}=1)
+    else()
+        add_compile_definitions(${option_name}=0)
+    endif()
+endfunction()
+
+_tailgate_bool_macro(TAILGATE_ENABLE_QR)
+_tailgate_bool_macro(TAILGATE_ENABLE_TAILDRIVE)
+_tailgate_bool_macro(TAILGATE_ENABLE_FUNNEL)
+_tailgate_bool_macro(TAILGATE_ENABLE_HOSTED)
+_tailgate_bool_macro(TAILGATE_EMBED_CA_BUNDLE)
+add_compile_definitions(
+    TAILGATE_DEFAULT_UDP_BUFFER_KB=${TAILGATE_DEFAULT_UDP_BUFFER_KB}
+    TAILGATE_MAX_PENDING_DNS=${TAILGATE_MAX_PENDING_DNS}
+    TAILGATE_MAX_PENDING_PEER_BYTES=${TAILGATE_MAX_PENDING_PEER_BYTES}
+)
+
 include(cmake/Architecture.cmake)
 include(cmake/Sanitizers.cmake)
 include(cmake/Targets.cmake)

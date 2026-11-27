@@ -1,6 +1,6 @@
 #pragma once
 
-// Tailgate supplies packet devices and scheduling; lwIP must not own host sockets or threads.
+/* Tailgate supplies packet devices and scheduling; lwIP must not own host sockets or threads. */
 #define NO_SYS 1
 #define SYS_LIGHTWEIGHT_PROT 0
 #define LWIP_SOCKET 0
@@ -22,14 +22,14 @@
 #define LWIP_IPV6_AUTOCONFIG 0
 #define LWIP_IPV6_SEND_ROUTER_SOLICIT 0
 #define LWIP_IPV6_DUP_DETECT_ATTEMPTS 0
-// Reassembly metadata contains a pointer and does not fit an IPv6 fragment header on 64-bit.
+/* Reassembly metadata contains a pointer and does not fit an IPv6 fragment header on 64-bit. */
 #define IPV6_FRAG_COPYHEADER 1
 #define IP_FORWARD 0
 #define LWIP_IPV6_FORWARD 0
 #define LWIP_NETIF_LOOPBACK 0
 #define LWIP_HAVE_LOOPIF 0
 
-// Bound each stack's storage while allowing several independently backpressured transfers.
+/* Bound each stack's storage while allowing several independently backpressured transfers. */
 #define MEM_ALIGNMENT 8
 #define MEM_SIZE (8U * 1024U * 1024U)
 #define MEMP_NUM_TCP_PCB 128
@@ -49,8 +49,8 @@
 #define LWIP_TCP_KEEPALIVE 1
 #define LWIP_TCP_SACK_OUT 1
 
-// Pool occupancy exposes pending reassembly without duplicating upstream queues.
-// Other statistics are unnecessary for deciding whether cyclic timers need a wakeup.
+/* Pool occupancy exposes pending reassembly without duplicating upstream queues.
+   Other statistics are unnecessary for deciding whether cyclic timers need a wakeup. */
 #define LWIP_STATS 1
 #define MEMP_STATS 1
 #define LINK_STATS 0

@@ -21,6 +21,7 @@
 #include <tailgate/base/ByteStream.h>
 #include <tailgate/net/tls/TlsStream.h>
 
+#include "CaBundle.h"
 #include "CancellableWait.h"
 #include "SocketIo.h"
 #include "TcpResolver.h"
@@ -31,48 +32,6 @@ namespace tailgate::linux_frontend::impl
 {
 namespace
 {
-
-class CaBundleNotFound final : public std::runtime_error
-{
-public:
-    CaBundleNotFound() : std::runtime_error("no system CA bundle was found")
-    {
-    }
-};
-
-std::vector<std::uint8_t> SystemCaBundle()
-{
-    static constexpr std::array<const char*, 5> Candidates = {
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/ca-bundle.pem",
-        "/etc/pki/tls/cacert.pem",
-        "/etc/ssl/cert.pem",
-    };
-    std::filesystem::path path;
-    for (const char* candidate : Candidates)
-    {
-        if (std::filesystem::is_regular_file(candidate))
-        {
-            path = candidate;
-            break;
-        }
-    }
-    if (path.empty())
-    {
-        throw CaBundleNotFound();
-    }
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream)
-    {
-        throw std::filesystem::filesystem_error(
-            "failed to open system CA bundle", path, std::make_error_code(std::errc::io_error));
-    }
-    return {
-        std::istreambuf_iterator<char>(stream),
-        std::istreambuf_iterator<char>(),
-    };
-}
 
 class TcpSocket final : public tailgate::types::nettype::TcpSocket
 {
@@ -99,7 +58,7 @@ public:
         if (options.TlsServerName)
         {
             m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
-                *m_transport, *options.TlsServerName, SystemCaBundle(), options.AllowTls13);
+                *m_transport, *options.TlsServerName, LoadCaBundle(), options.AllowTls13);
         }
         if (options.NonBlockingAfterConnect)
         {

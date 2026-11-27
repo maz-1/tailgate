@@ -9,14 +9,13 @@
 #include <utility>
 #include <vector>
 
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 
+#include <tailgate/base/Strings.h>
 #include <tailgate/serve/FunnelConfig.h>
 
 #include "crypto/PsaCryptoContext.h"
@@ -47,13 +46,13 @@ std::vector<std::uint8_t> Bytes(std::string_view text)
 
 std::string Lower(std::string value)
 {
-    boost::algorithm::to_lower(value);
+    tailgate::base::ToLowerInPlace(value);
     return value;
 }
 
 std::string Trim(std::string value)
 {
-    return boost::algorithm::trim_copy(std::move(value));
+    return std::string(tailgate::base::Trim(value));
 }
 
 bool ParseHeaders(const std::string& request,

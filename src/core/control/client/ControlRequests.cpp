@@ -5,8 +5,9 @@
 #include <iterator>
 #include <utility>
 
-#include <boost/algorithm/string/case_conv.hpp>
 #include <nlohmann/json.hpp>
+
+#include <tailgate/base/Strings.h>
 
 namespace tailgate::control::client
 {
@@ -349,8 +350,7 @@ bool IsValidAuthorizationUrl(std::string_view url)
             return false;
         }
     }
-    std::string normalizedHost(host);
-    boost::algorithm::to_lower(normalizedHost);
+    std::string normalizedHost = tailgate::base::ToLower(host);
     constexpr std::string_view RootDomain = "tailscale.com";
     if (normalizedHost == RootDomain)
     {

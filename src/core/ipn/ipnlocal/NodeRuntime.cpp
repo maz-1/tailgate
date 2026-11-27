@@ -26,7 +26,8 @@ void NodeRuntime::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept
 }
 
 void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
-                                   const PacketDelivery& delivery)
+                                   const PacketDelivery& delivery,
+                                   std::vector<HostDnsQuery>* forwardedDns)
 {
     if (const auto query = net::packet::Ipv4UdpDatagram::Parse(packet);
         query && query->Destination() == net::dns::MagicDnsIpv4Address &&
@@ -37,6 +38,21 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
         {
             if (auto response = net::dns::TailnetDnsResponse::Build(m_network, packet))
             {
+                if (forwardedDns != nullptr)
+                {
+                    constexpr std::uint8_t DnsResponseCodeRefused = 5;
+                    const auto parsedResponse = net::packet::Ipv4UdpDatagram::Parse(*response);
+                    if (parsedResponse && parsedResponse->Payload().size() >= 4 &&
+                        (parsedResponse->Payload()[3] & 0x0fU) == DnsResponseCodeRefused)
+                    {
+                        forwardedDns->push_back(HostDnsQuery{
+                            .Client = net::Endpoint(*self, query->SourcePort()),
+                            .Payload = std::vector<std::uint8_t>(query->Payload().begin(),
+                                                                query->Payload().end()),
+                        });
+                        return;
+                    }
+                }
                 (void)delivery.Host(std::move(*response));
             }
         }

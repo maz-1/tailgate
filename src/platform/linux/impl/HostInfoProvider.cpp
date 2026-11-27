@@ -60,6 +60,18 @@ tailgate::control::client::HostInfo HostInfoProvider::GetHostInfo()
     {
         architecture = "arm64";
     }
+    else if (architecture == "i686" || architecture == "i386")
+    {
+        architecture = "386";
+    }
+    else if (architecture.starts_with("armv") || architecture == "arm")
+    {
+        architecture = "arm";
+    }
+    else if (architecture == "mipsel" || architecture == "mips64el")
+    {
+        architecture = architecture == "mipsel" ? "mipsle" : "mips64le";
+    }
     std::string operatingSystem = system.sysname;
     std::ranges::transform(operatingSystem,
                            operatingSystem.begin(),

@@ -1,97 +1,65 @@
-// libc++ 22 implements C++20 syncstream behind this opt-in. It must be enabled before
-// any standard-library header includes libc++'s configuration.
-#define _LIBCPP_ENABLE_EXPERIMENTAL
-
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstring>
-#include <deque>
 #include <exception>
 #include <filesystem>
 #include <format>
 #include <functional>
 #include <iostream>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <syncstream>
+#include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <linux/if.h>
-#include <linux/if_tun.h>
-#include <net/route.h>
-#include <netdb.h>
 #include <poll.h>
-#include <sys/eventfd.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <boost/algorithm/string/join.hpp>
 #include <boost/di.hpp>
 
 #include <tailgate/PlatformFrontend.h>
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/Strings.h>
 #include <tailgate/cli/Arguments.h>
 #include <tailgate/control/client/Connection.h>
 #include <tailgate/control/client/RetryBackoff.h>
 #include <tailgate/crypto/Crypto.h>
-#include <tailgate/derp/Client.h>
-#include <tailgate/derp/Connection.h>
-#include <tailgate/disco/Disco.h>
-#include <tailgate/hosted/Client.h>
-#include <tailgate/hosted/Connection.h>
-#include <tailgate/hosted/DiscoProbes.h>
-#include <tailgate/hosted/Protocol.h>
-#include <tailgate/hosted/ServerSession.h>
-#include <tailgate/net/dns/Dns.h>
-#include <tailgate/net/dns/TailnetDns.h>
-#include <tailgate/net/packet/Ipv4.h>
-#include <tailgate/net/packet/Tsmp.h>
+#include <tailgate/net/Ipv4Address.h>
+#if TAILGATE_ENABLE_QR
 #include <tailgate/qr/QrCode.h>
-#include <tailgate/serve/FunnelConfig.h>
-#include <tailgate/serve/acme/Client.h>
-#include <tailgate/types/nettype/TcpSocket.h>
-#include <tailgate/wgengine/Engine.h>
-#include <tailgate/wgengine/Session.h>
-#include <tailgate/wgengine/magicsock/Connection.h>
-#include <tailgate/wgengine/magicsock/PeerPathState.h>
-#include <tailgate/wgengine/router/Config.h>
-#include <tailgate/wgengine/wireguard/Router.h>
+#endif
 
 #include "DI.h"
-#include "DataplaneEvents.h"
 #include "DirectConnection.h"
 #include "FileChangeWaiter.h"
 #include "Files.h"
+#if TAILGATE_ENABLE_HOSTED
 #include "HostedClient.h"
-#include "HostedConnectionRegistry.h"
+#endif
 #include "Lifecycle.h"
+#include "LocalApiServer.h"
 #include "Network.h"
-#include "PeerApiServer.h"
 #include "PingIpc.h"
 #include "ProcessWait.h"
+#if TAILGATE_ENABLE_QR
 #include "QrCode.h"
+#endif
 #include "Registration.h"
-#include "RelayServer.h"
 #include "State.h"
-#include "StatusWriter.h"
-#include "UniqueFd.h"
+#include "impl/CaBundle.h"
+#include "impl/TcpResolver.h"
 
 namespace
 {
@@ -115,10 +83,13 @@ void HandleStartupSignal(int)
 
 using tailgate::linux_frontend::DefaultRouteInterface;
 
+#if TAILGATE_ENABLE_HOSTED
 constexpr int ExposeLocalPort = 41113;
+#endif
 constexpr std::chrono::minutes ReloadWaitTimeout{2};
 constexpr std::chrono::minutes ProcessExitTimeout{1};
 
+#if TAILGATE_ENABLE_FUNNEL
 void PrintFunnelAvailability(const tailgate::linux_frontend::DaemonStatus& status,
                              const tailgate::cli::FunnelOptions& options,
                              bool background)
@@ -141,9 +112,14 @@ void PrintFunnelAvailability(const tailgate::linux_frontend::DaemonStatus& statu
         std::cout << "Press Ctrl+C to exit.\n";
     }
 }
+#endif
 
 tailgate::linux_frontend::DaemonStatus RequireRunningDaemon()
 {
+    if (const auto apiStatus = tailgate::linux_frontend::TryReadLocalApiStatus())
+    {
+        return *apiStatus;
+    }
     const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
     if (!existing || !tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
     {
@@ -154,6 +130,10 @@ tailgate::linux_frontend::DaemonStatus RequireRunningDaemon()
 
 void ReloadDaemon(pid_t pid)
 {
+    if (tailgate::linux_frontend::TryRequestLocalApiReload())
+    {
+        return;
+    }
     if (kill(pid, SIGUSR1) != 0)
     {
         throw std::runtime_error("failed to reload Tailgate settings");
@@ -166,7 +146,7 @@ WaitForDaemonReload(pid_t pid, const std::string& ignoredError = {}, bool interr
     const std::uint64_t targetRevision = tailgate::linux_frontend::ReadSettings()
                                              .value_or(tailgate::linux_frontend::SettingsState{})
                                              .Revision;
-    tailgate::linux_frontend::FileChangeWaiter changes(tailgate::linux_frontend::StateDirectory());
+    tailgate::linux_frontend::FileChangeWaiter changes(tailgate::linux_frontend::RuntimeDirectory());
     const auto deadline = std::chrono::steady_clock::now() + ReloadWaitTimeout;
     tailgate::linux_frontend::DaemonStatus latest;
     while (true)
@@ -284,6 +264,7 @@ std::string ResolveAuthKey(const std::string& value)
     return value;
 }
 
+#if TAILGATE_ENABLE_QR
 std::string CurrentLocale()
 {
     for (const char* name : {"LC_ALL", "LC_CTYPE", "LANG"})
@@ -295,6 +276,7 @@ std::string CurrentLocale()
     }
     return "C";
 }
+#endif
 
 void PrintAuthorizationPrompt(const std::string& authorizationUrl,
                               const std::string& backendState,
@@ -313,22 +295,36 @@ void PrintAuthorizationPrompt(const std::string& authorizationUrl,
     {
         return;
     }
+#if TAILGATE_ENABLE_QR
     const tailgate::qr::QrCode code = tailgate::qr::QrCode::Encode(authorizationUrl);
     const tailgate::linux_frontend::QrTextFormat format =
         tailgate::linux_frontend::ResolveQrTextFormat(options.QrFormat, CurrentLocale());
     std::cerr << tailgate::linux_frontend::RenderQrCode(code, format) << '\n';
+#else
+    std::cerr << "(QR code rendering is disabled in this embedded build.)\n";
+#endif
 }
 
 int RunDown()
 {
-    const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
-    if (existing && tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
+    const auto apiStatus = tailgate::linux_frontend::TryReadLocalApiStatus();
+    const auto fileStatus = tailgate::linux_frontend::ReadDaemonStatus();
+    const pid_t pid = apiStatus ? static_cast<pid_t>(apiStatus->ProcessId)
+                                : (fileStatus ? static_cast<pid_t>(fileStatus->ProcessId) : 0);
+    if (tailgate::linux_frontend::TryRequestLocalApiDown())
     {
-        if (kill(existing->ProcessId, SIGTERM) != 0)
+        if (pid > 0 && !tailgate::linux_frontend::WaitForProcessExit(pid, ProcessExitTimeout))
+        {
+            throw std::runtime_error("Tailgate did not stop after LocalAPI down request");
+        }
+    }
+    else if (pid > 0 && tailgate::linux_frontend::IsProcessRunning(pid))
+    {
+        if (kill(pid, SIGTERM) != 0)
         {
             throw std::runtime_error("failed to signal the Tailgate daemon");
         }
-        if (!tailgate::linux_frontend::WaitForProcessExit(existing->ProcessId, ProcessExitTimeout))
+        if (!tailgate::linux_frontend::WaitForProcessExit(pid, ProcessExitTimeout))
         {
             throw std::runtime_error("Tailgate did not stop after SIGTERM");
         }
@@ -373,219 +369,9 @@ int RunLogout()
     return 0;
 }
 
-tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
+void InstallStderrLogger()
 {
-    tailgate::linux_frontend::RemoveLegacyHostedProfiles();
-    const tailgate::linux_frontend::SettingsState currentSettings =
-        tailgate::linux_frontend::ReadSettings().value_or(
-            tailgate::linux_frontend::SettingsState{});
-    tailgate::linux_frontend::SettingsState requestedSettings =
-        ApplyUpOptions(currentSettings, options);
-    if (!requestedSettings.TailgateUrl.empty() && requestedSettings.ExposePort != 0)
-    {
-        throw std::runtime_error(
-            "this node is running expose; stop expose before enabling --tailgate");
-    }
-    const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
-    if (existing && tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
-    {
-        const bool restartWithAuth =
-            !options.AuthKey.empty() &&
-            (!existing->Error.empty() || !existing->AuthorizationUrl.empty() ||
-             requestedSettings.TailgateUrl != currentSettings.TailgateUrl);
-        tailgate::linux_frontend::WriteSettings(requestedSettings);
-        if (restartWithAuth)
-        {
-            tailgate::base::Log(tailgate::base::LogLevel::Info,
-                                "daemon",
-                                "restarting failed connection with a supplied auth key");
-            if (kill(existing->ProcessId, SIGTERM) != 0)
-            {
-                throw std::runtime_error("failed to restart the Tailgate daemon");
-            }
-            if (!tailgate::linux_frontend::WaitForProcessExit(existing->ProcessId,
-                                                              ProcessExitTimeout))
-            {
-                throw std::runtime_error("Tailgate did not stop for relay recovery");
-            }
-            tailgate::linux_frontend::RemoveDaemonStatus();
-        }
-        else
-        {
-            if (!existing->AuthorizationUrl.empty())
-            {
-                PrintAuthorizationPrompt(
-                    existing->AuthorizationUrl, existing->BackendState, options);
-            }
-            if (kill(existing->ProcessId, SIGUSR1) == 0)
-            {
-                (void)WaitForDaemonReload(static_cast<pid_t>(existing->ProcessId), existing->Error);
-                return tailgate::platform::UpResult{.Ready = true};
-            }
-            tailgate::base::Log(tailgate::base::LogLevel::Warning,
-                                "daemon",
-                                "stale Tailgate status; starting a new daemon");
-            tailgate::linux_frontend::RemoveDaemonStatus();
-        }
-    }
-
-    tailgate::linux_frontend::RestoreResolverConfiguration();
-    tailgate::linux_frontend::SaveResolverConfiguration();
-
-    tailgate::control::client::HostInfo host;
-    if (!requestedSettings.Hostname.empty())
-    {
-        host.SetHostname(requestedSettings.Hostname);
-    }
-    const std::string authKey = ResolveAuthKey(options.AuthKey);
-    std::optional<tailgate::linux_frontend::IdentityState> identity =
-        tailgate::linux_frontend::ReadIdentity();
-    if (identity && requestedSettings.Hostname.empty() && !identity->Hostname.empty())
-    {
-        host.SetHostname(identity->Hostname);
-    }
-    if (!identity)
-    {
-        identity = tailgate::linux_frontend::IdentityState{
-            .MachinePrivateKey = tailgate::crypto::GeneratePrivateKey(),
-            .NodePrivateKey = tailgate::crypto::GeneratePrivateKey(),
-            .DiscoPrivateKey = tailgate::crypto::GeneratePrivateKey(),
-            .Hostname = host.Hostname()};
-        tailgate::linux_frontend::WriteIdentity(*identity);
-    }
-    else
-    {
-        bool identityChanged = false;
-        if (std::all_of(identity->DiscoPrivateKey.begin(),
-                        identity->DiscoPrivateKey.end(),
-                        [](std::uint8_t byte)
-                        {
-                            return byte == 0;
-                        }))
-        {
-            identity->DiscoPrivateKey = tailgate::crypto::GeneratePrivateKey();
-            identityChanged = true;
-        }
-        if (!requestedSettings.Hostname.empty() && identity->Hostname != host.Hostname())
-        {
-            identity->Hostname = host.Hostname();
-            identityChanged = true;
-        }
-        if (identityChanged)
-        {
-            tailgate::linux_frontend::WriteIdentity(*identity);
-        }
-    }
-    requestedSettings.Hostname = host.Hostname();
-    tailgate::linux_frontend::WriteSettings(requestedSettings);
-
-    int readyPipe[2]{};
-    if (pipe(readyPipe) != 0)
-    {
-        throw std::runtime_error("failed to create daemon readiness pipe");
-    }
-
-    const pid_t pid = fork();
-    if (pid < 0)
-    {
-        close(readyPipe[0]);
-        close(readyPipe[1]);
-        throw std::runtime_error("failed to fork Tailgate daemon");
-    }
-    if (pid > 0)
-    {
-        close(readyPipe[1]);
-        struct sigaction action{};
-        action.sa_handler = HandleStartupSignal;
-        sigemptyset(&action.sa_mask);
-        struct sigaction previousInterrupt{};
-        struct sigaction previousTerminate{};
-        sigaction(SIGINT, &action, &previousInterrupt);
-        sigaction(SIGTERM, &action, &previousTerminate);
-        Lifecycle::BeginStartup(pid);
-        char ready = 0;
-        ssize_t bytesRead = -1;
-        std::string displayedAuthorizationUrl;
-        tailgate::linux_frontend::FileChangeWaiter statusChanges(
-            tailgate::linux_frontend::StateDirectory());
-        const auto displayAuthorization = [&]()
-        {
-            const auto currentStatus = tailgate::linux_frontend::ReadDaemonStatus();
-            if (currentStatus && !currentStatus->AuthorizationUrl.empty() &&
-                currentStatus->AuthorizationUrl != displayedAuthorizationUrl)
-            {
-                displayedAuthorizationUrl = currentStatus->AuthorizationUrl;
-                PrintAuthorizationPrompt(
-                    displayedAuthorizationUrl, currentStatus->BackendState, options);
-            }
-        };
-        displayAuthorization();
-        while (!Lifecycle::StartupInterrupted() && bytesRead < 0)
-        {
-            std::array<pollfd, 2> readiness{
-                pollfd{.fd = readyPipe[0], .events = POLLIN, .revents = 0},
-                pollfd{.fd = statusChanges.Descriptor(), .events = POLLIN, .revents = 0},
-            };
-            const int pollResult = poll(readiness.data(), readiness.size(), -1);
-            if (pollResult > 0 && (readiness[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0)
-            {
-                bytesRead = read(readyPipe[0], &ready, 1);
-            }
-            else if (pollResult < 0 && errno != EINTR)
-            {
-                break;
-            }
-            if (pollResult > 0 && (readiness[1].revents & POLLIN) != 0 &&
-                statusChanges.TakeChange(tailgate::linux_frontend::DaemonStatusFileName))
-            {
-                displayAuthorization();
-            }
-        }
-        Lifecycle::EndStartup();
-        sigaction(SIGINT, &previousInterrupt, nullptr);
-        sigaction(SIGTERM, &previousTerminate, nullptr);
-        if (bytesRead != 1)
-        {
-            ready = 0;
-        }
-        close(readyPipe[0]);
-        if (Lifecycle::StartupInterrupted())
-        {
-            (void)waitpid(pid, nullptr, 0);
-            throw std::runtime_error("up interrupted; Tailgate daemon stopped");
-        }
-        if (ready == '1')
-        {
-            return tailgate::platform::UpResult{.Ready = true};
-        }
-        else
-        {
-            return tailgate::platform::UpResult{.Ready = false};
-        }
-    }
-
-    close(readyPipe[0]);
-    if (setsid() < 0)
-    {
-        _exit(1);
-    }
-    umask(0077);
-    std::filesystem::create_directories(tailgate::linux_frontend::StateDirectory());
-    const std::string logPath = tailgate::linux_frontend::StateDirectory() + "/tailgate.log";
-    const int logFd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    const int nullFd = open("/dev/null", O_RDONLY);
-    if (logFd >= 0)
-    {
-        (void)dup2(logFd, STDOUT_FILENO);
-        (void)dup2(logFd, STDERR_FILENO);
-        close(logFd);
-    }
-    if (nullFd >= 0)
-    {
-        (void)dup2(nullFd, STDIN_FILENO);
-        close(nullFd);
-    }
-
+    static std::mutex logMutex;
     tailgate::base::SetLogSink(
         [](tailgate::base::LogLevel level, const std::string& component, const std::string& message)
         {
@@ -593,21 +379,34 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
             const auto seconds = std::chrono::time_point_cast<std::chrono::seconds>(now);
             const auto milliseconds =
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - seconds).count();
-            std::osyncstream(std::cerr) << std::format("{:%Y-%m-%dT%H:%M:%S}.{:03}Z [{}] {}: {}\n",
-                                                       seconds,
-                                                       milliseconds,
-                                                       tailgate::base::LogLevelName(level),
-                                                       component,
-                                                       message)
-                                        << std::flush;
+            const std::string line = std::format("{:%Y-%m-%dT%H:%M:%S}.{:03}Z [{}] {}: {}\n",
+                                                 seconds,
+                                                 milliseconds,
+                                                 tailgate::base::LogLevelName(level),
+                                                 component,
+                                                 message);
+            std::lock_guard lock(logMutex);
+            std::cerr << line << std::flush;
         });
+}
+
+void RunDaemonLoop(const tailgate::cli::UpOptions& options,
+                   tailgate::control::client::HostInfo host,
+                   tailgate::linux_frontend::IdentityState identity,
+                   const std::string& authKey,
+                   int& readyFd)
+{
+    InstallStderrLogger();
 
     tailgate::base::Log(tailgate::base::LogLevel::Info,
                         "daemon",
-                        std::format("started pid={} hostname={} state={}",
+                        std::format("started pid={} hostname={} state={} run={} mem={}",
                                     getpid(),
                                     host.Hostname(),
-                                    tailgate::linux_frontend::StateDirectory()));
+                                    tailgate::linux_frontend::StateDirectory(),
+                                    tailgate::linux_frontend::RuntimeDirectory(),
+                                    tailgate::linux_frontend::IsMemoryStateEnabled() ? "true"
+                                                                                     : "false"));
 
     std::signal(SIGTERM, HandleStopSignal);
     std::signal(SIGINT, HandleStopSignal);
@@ -626,13 +425,14 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
 
     tailgate::control::client::RetryBackoff retryBackoff(std::chrono::seconds(1),
                                                          std::chrono::seconds(30));
+#if TAILGATE_ENABLE_HOSTED
     std::size_t relayAddressAttempt = 0;
-    int readyFd = readyPipe[1];
-    tailgate::crypto::Bytes32 machineKey = identity->MachinePrivateKey;
-    tailgate::crypto::Bytes32 nodePrivateKey = identity->NodePrivateKey;
-    tailgate::crypto::Bytes32 discoPrivateKey = identity->DiscoPrivateKey;
-    std::string pendingAuthKey = identity->RegistrationComplete ? std::string{} : authKey;
-    std::string fallbackAuthKey = identity->RegistrationComplete ? authKey : std::string{};
+#endif
+    tailgate::crypto::Bytes32 machineKey = identity.MachinePrivateKey;
+    tailgate::crypto::Bytes32 nodePrivateKey = identity.NodePrivateKey;
+    tailgate::crypto::Bytes32 discoPrivateKey = identity.DiscoPrivateKey;
+    std::string pendingAuthKey = identity.RegistrationComplete ? std::string{} : authKey;
+    std::string fallbackAuthKey = identity.RegistrationComplete ? authKey : std::string{};
     std::string pendingAuthorizationUrl;
     tailgate::linux_frontend::Registration registration(
         pendingAuthKey, fallbackAuthKey, pendingAuthorizationUrl, status);
@@ -688,6 +488,7 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
             const std::string tailgateUrl = settings ? settings->TailgateUrl : options.TailgateUrl;
             if (!tailgateUrl.empty())
             {
+#if TAILGATE_ENABLE_HOSTED
                 tailgate::linux_frontend::RunHostedClient(
                     tailgateUrl,
                     pendingAuthKey,
@@ -703,6 +504,9 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
                     relayAddressAttempt++,
                     registration,
                     fallbackAuthKey);
+#else
+                throw std::runtime_error("hosted relay mode is disabled in this embedded build");
+#endif
             }
             else
             {
@@ -739,14 +543,278 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
 
     tailgate::base::Log(tailgate::base::LogLevel::Info, "daemon", "shutdown requested");
     tailgate::linux_frontend::RestoreResolverConfiguration();
-
+    tailgate::linux_frontend::RemoveResolverBackup();
+    tailgate::linux_frontend::RemoveDaemonStatus();
     if (readyFd >= 0)
     {
         close(readyFd);
+        readyFd = -1;
     }
-    tailgate::linux_frontend::RemoveResolverBackup();
     tailgate::base::Log(tailgate::base::LogLevel::Info, "daemon", "shutdown complete");
+}
+
+tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
+{
+    tailgate::linux_frontend::RemoveLegacyHostedProfiles();
+    const tailgate::linux_frontend::SettingsState currentSettings =
+        tailgate::linux_frontend::ReadSettings().value_or(
+            tailgate::linux_frontend::SettingsState{});
+    tailgate::linux_frontend::SettingsState requestedSettings =
+        ApplyUpOptions(currentSettings, options);
+#if !TAILGATE_ENABLE_HOSTED
+    if (!requestedSettings.TailgateUrl.empty())
+    {
+        throw std::runtime_error("hosted relay mode (--tailgate) is disabled in this embedded build");
+    }
+#endif
+    if (!requestedSettings.TailgateUrl.empty() && requestedSettings.ExposePort != 0)
+    {
+        throw std::runtime_error(
+            "this node is running expose; stop expose before enabling --tailgate");
+    }
+    const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
+    if (existing && tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
+    {
+        if (options.Foreground)
+        {
+            throw std::runtime_error("Tailgate daemon is already running");
+        }
+        const bool restartWithAuth =
+            !options.AuthKey.empty() &&
+            (!existing->Error.empty() || !existing->AuthorizationUrl.empty() ||
+             requestedSettings.TailgateUrl != currentSettings.TailgateUrl);
+        tailgate::linux_frontend::WriteSettings(requestedSettings);
+        if (restartWithAuth)
+        {
+            tailgate::base::Log(tailgate::base::LogLevel::Info,
+                                "daemon",
+                                "restarting failed connection with a supplied auth key");
+            if (kill(existing->ProcessId, SIGTERM) != 0)
+            {
+                throw std::runtime_error("failed to restart the Tailgate daemon");
+            }
+            if (!tailgate::linux_frontend::WaitForProcessExit(existing->ProcessId,
+                                                              ProcessExitTimeout))
+            {
+                throw std::runtime_error("Tailgate did not stop for relay recovery");
+            }
+            tailgate::linux_frontend::RemoveDaemonStatus();
+        }
+        else
+        {
+            if (!existing->AuthorizationUrl.empty())
+            {
+                PrintAuthorizationPrompt(
+                    existing->AuthorizationUrl, existing->BackendState, options);
+            }
+            ReloadDaemon(static_cast<pid_t>(existing->ProcessId));
+            (void)WaitForDaemonReload(static_cast<pid_t>(existing->ProcessId), existing->Error);
+            return tailgate::platform::UpResult{.Ready = true};
+        }
+    }
+
+    tailgate::linux_frontend::RestoreResolverConfiguration();
+    tailgate::linux_frontend::SaveResolverConfiguration();
+
+    tailgate::control::client::HostInfo host;
+    if (!requestedSettings.Hostname.empty())
+    {
+        host.SetHostname(requestedSettings.Hostname);
+    }
+    const std::string authKey = ResolveAuthKey(options.AuthKey);
+    std::optional<tailgate::linux_frontend::IdentityState> identity =
+        tailgate::linux_frontend::ReadIdentity();
+    if (identity && requestedSettings.Hostname.empty() && !identity->Hostname.empty())
+    {
+        host.SetHostname(identity->Hostname);
+    }
+    if (!identity)
+    {
+        identity = tailgate::linux_frontend::IdentityState{
+            .MachinePrivateKey = tailgate::crypto::GeneratePrivateKey(),
+            .NodePrivateKey = tailgate::crypto::GeneratePrivateKey(),
+            .DiscoPrivateKey = tailgate::crypto::GeneratePrivateKey(),
+            .Hostname = host.Hostname()};
+        tailgate::linux_frontend::WriteIdentity(*identity);
+    }
+    else
+    {
+        bool identityChanged = false;
+        if (std::all_of(identity->DiscoPrivateKey.begin(),
+                        identity->DiscoPrivateKey.end(),
+                        [](std::uint8_t byte)
+                        {
+                            return byte == 0;
+                        }))
+        {
+            identity->DiscoPrivateKey = tailgate::crypto::GeneratePrivateKey();
+            identityChanged = true;
+        }
+        if (!requestedSettings.Hostname.empty() && identity->Hostname != host.Hostname())
+        {
+            identity->Hostname = host.Hostname();
+            identityChanged = true;
+        }
+        if (identityChanged)
+        {
+            tailgate::linux_frontend::WriteIdentity(*identity);
+        }
+    }
+    requestedSettings.Hostname = host.Hostname();
+    tailgate::linux_frontend::WriteSettings(requestedSettings);
+
+    if (options.Foreground)
+    {
+        int readyFd = -1;
+        RunDaemonLoop(options, std::move(host), *identity, authKey, readyFd);
+        return tailgate::platform::UpResult{.Ready = true};
+    }
+
+    int readyPipe[2]{};
+    if (pipe(readyPipe) != 0)
+    {
+        throw std::runtime_error("failed to create daemon readiness pipe");
+    }
+
+    const pid_t pid = fork();
+    if (pid < 0)
+    {
+        close(readyPipe[0]);
+        close(readyPipe[1]);
+        throw std::runtime_error("failed to fork Tailgate daemon");
+    }
+    if (pid > 0)
+    {
+        close(readyPipe[1]);
+        struct sigaction action{};
+        action.sa_handler = HandleStartupSignal;
+        sigemptyset(&action.sa_mask);
+        struct sigaction previousInterrupt{};
+        struct sigaction previousTerminate{};
+        sigaction(SIGINT, &action, &previousInterrupt);
+        sigaction(SIGTERM, &action, &previousTerminate);
+        Lifecycle::BeginStartup(pid);
+        char ready = 0;
+        ssize_t bytesRead = -1;
+        std::string displayedAuthorizationUrl;
+        std::filesystem::create_directories(tailgate::linux_frontend::RuntimeDirectory());
+        tailgate::linux_frontend::FileChangeWaiter statusChanges(
+            tailgate::linux_frontend::RuntimeDirectory());
+        const auto displayAuthorization = [&]()
+        {
+            const auto currentStatus = tailgate::linux_frontend::ReadDaemonStatus();
+            if (currentStatus && !currentStatus->AuthorizationUrl.empty() &&
+                currentStatus->AuthorizationUrl != displayedAuthorizationUrl)
+            {
+                displayedAuthorizationUrl = currentStatus->AuthorizationUrl;
+                PrintAuthorizationPrompt(
+                    displayedAuthorizationUrl, currentStatus->BackendState, options);
+            }
+        };
+        displayAuthorization();
+        while (!Lifecycle::StartupInterrupted() && bytesRead < 0)
+        {
+            std::array<pollfd, 2> readiness{
+                pollfd{.fd = readyPipe[0], .events = POLLIN, .revents = 0},
+                pollfd{.fd = statusChanges.Descriptor(), .events = POLLIN, .revents = 0},
+            };
+            const int pollResult = poll(readiness.data(), readiness.size(), -1);
+            if (pollResult > 0 && (readiness[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+            {
+                bytesRead = read(readyPipe[0], &ready, 1);
+            }
+            else if (pollResult < 0 && errno != EINTR)
+            {
+                break;
+            }
+            if (pollResult > 0 && (readiness[1].revents & POLLIN) != 0 &&
+                statusChanges.TakeChange(tailgate::linux_frontend::DaemonStatusFileName))
+            {
+                displayAuthorization();
+            }
+        }
+        Lifecycle::EndStartup();
+        sigaction(SIGINT, &previousInterrupt, nullptr);
+        sigaction(SIGTERM, &previousTerminate, nullptr);
+        if (bytesRead != 1)
+        {
+            ready = 0;
+        }
+        close(readyPipe[0]);
+        if (Lifecycle::StartupInterrupted())
+        {
+            (void)waitpid(pid, nullptr, 0);
+            throw std::runtime_error("up interrupted; Tailgate daemon stopped");
+        }
+        return tailgate::platform::UpResult{.Ready = ready == '1'};
+    }
+
+    close(readyPipe[0]);
+    if (setsid() < 0)
+    {
+        _exit(1);
+    }
+    umask(0077);
+    std::filesystem::create_directories(tailgate::linux_frontend::RuntimeDirectory());
+    const std::string logPath = tailgate::linux_frontend::RuntimeDirectory() + "/tailgate.log";
+    const int logFd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    const int nullFd = open("/dev/null", O_RDONLY);
+    if (logFd >= 0)
+    {
+        (void)dup2(logFd, STDOUT_FILENO);
+        (void)dup2(logFd, STDERR_FILENO);
+        close(logFd);
+    }
+    if (nullFd >= 0)
+    {
+        (void)dup2(nullFd, STDIN_FILENO);
+        close(nullFd);
+    }
+
+    int readyFd = readyPipe[1];
+    RunDaemonLoop(options, std::move(host), *identity, authKey, readyFd);
     _exit(0);
+}
+
+std::optional<std::string> ResolveTailnetPeerAddress(const tailgate::Status& status,
+                                                     std::string_view target)
+{
+    const std::string normalizedTarget = tailgate::base::ToLower(
+        target.ends_with('.') ? target.substr(0, target.size() - 1) : target);
+    const auto matchesName = [&](std::string_view candidate)
+    {
+        if (candidate.empty())
+        {
+            return false;
+        }
+        const std::string normalized = tailgate::base::ToLower(
+            candidate.ends_with('.') ? candidate.substr(0, candidate.size() - 1) : candidate);
+        if (normalized == normalizedTarget)
+        {
+            return true;
+        }
+        if (!status.Domain.empty() &&
+            std::format("{}.{}", normalized, tailgate::base::ToLower(status.Domain)) ==
+                normalizedTarget)
+        {
+            return true;
+        }
+        const std::size_t dot = normalized.find('.');
+        return dot != std::string::npos && normalized.substr(0, dot) == normalizedTarget;
+    };
+
+    if (!status.Address.empty() && matchesName(status.Hostname))
+    {
+        return status.Address;
+    }
+    for (const tailgate::PeerStatus& peer : status.Peers)
+    {
+        if (!peer.Address.empty() && matchesName(peer.Hostname))
+        {
+            return peer.Address;
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -764,9 +832,43 @@ public:
         Lifecycle::Initialize();
     }
 
+    void Configure(const cli::GlobalOptions& options) override
+    {
+        if (!options.StateDir.empty() || !options.RunDir.empty() || !options.SocketPath.empty() ||
+            !options.State.empty())
+        {
+            if (!options.State.empty() && options.State != "mem:")
+            {
+                throw std::runtime_error("unsupported --state value: " + options.State);
+            }
+            tailgate::linux_frontend::ConfigureStorage(tailgate::linux_frontend::StorageConfig{
+                .StateDir = options.StateDir,
+                .RunDir = options.RunDir,
+                .SocketPath = options.SocketPath,
+                .MemoryState = options.State == "mem:",
+            });
+        }
+        if (!options.CaBundle.empty())
+        {
+            tailgate::linux_frontend::impl::SetCaBundlePath(options.CaBundle);
+        }
+        if (options.UdpBufferKb)
+        {
+            tailgate::linux_frontend::SetUdpSocketBufferKilobytes(*options.UdpBufferKb);
+        }
+    }
+
     UpResult Up(const cli::UpOptions& options) override
     {
         return RunUp(options);
+    }
+
+    int Daemon(const cli::UpOptions& options) override
+    {
+        cli::UpOptions foregroundOptions = options;
+        foregroundOptions.Foreground = true;
+        (void)RunUp(foregroundOptions);
+        return 0;
     }
 
     int Down() override
@@ -796,6 +898,13 @@ public:
         }
         if (options.TailgateUrl)
         {
+#if !TAILGATE_ENABLE_HOSTED
+            if (!options.TailgateUrl->empty())
+            {
+                throw std::runtime_error(
+                    "hosted relay mode (--tailgate) is disabled in this embedded build");
+            }
+#endif
             if (!options.TailgateUrl->empty() && settings.ExposePort != 0)
             {
                 throw std::runtime_error(
@@ -836,6 +945,10 @@ public:
 
     int Funnel(const cli::FunnelOptions& options) override
     {
+#if !TAILGATE_ENABLE_FUNNEL
+        (void)options;
+        throw std::runtime_error("Funnel support is disabled in this embedded build");
+#else
         tailgate::linux_frontend::DaemonStatus existing = RequireRunningDaemon();
         tailgate::linux_frontend::SettingsState settings =
             tailgate::linux_frontend::ReadSettings().value_or(
@@ -902,10 +1015,15 @@ public:
             ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
         }
         return 0;
+#endif
     }
 
     int Expose(const cli::ExposeOptions& options) override
     {
+#if !TAILGATE_ENABLE_HOSTED
+        (void)options;
+        throw std::runtime_error("hosted relay expose support is disabled in this embedded build");
+#else
         tailgate::linux_frontend::DaemonStatus existing = RequireRunningDaemon();
         tailgate::linux_frontend::SettingsState settings =
             tailgate::linux_frontend::ReadSettings().value_or(
@@ -969,10 +1087,15 @@ public:
             ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
         }
         return 0;
+#endif
     }
 
     tailgate::Status ReadStatus() override
     {
+        if (const auto apiStatus = tailgate::linux_frontend::TryReadLocalApiStatus())
+        {
+            return *apiStatus;
+        }
         std::optional<tailgate::linux_frontend::DaemonStatus> status =
             tailgate::linux_frontend::ReadDaemonStatus();
         if (!status)
@@ -994,36 +1117,38 @@ public:
                         bool tsmp) override
     {
         (void)sequence;
-        addrinfo hints{};
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_DGRAM;
-        addrinfo* addresses = nullptr;
-        const int result = getaddrinfo(target.c_str(), nullptr, &hints, &addresses);
-        if (result != 0)
-        {
-            throw std::runtime_error(
-                std::format("cannot resolve {}: {}", target, gai_strerror(result)));
-        }
+        const tailgate::Status status = ReadStatus();
         std::string resolved;
-        for (addrinfo* current = addresses; current != nullptr; current = current->ai_next)
+        if (const auto ipv4 = tailgate::net::Ipv4Address::TryParse(target))
         {
-            const auto* address = reinterpret_cast<const sockaddr_in*>(current->ai_addr);
-            std::vector<char> text(INET_ADDRSTRLEN);
-            if (inet_ntop(AF_INET,
-                          &address->sin_addr,
-                          text.data(),
-                          static_cast<socklen_t>(text.size())) != nullptr)
+            resolved = ipv4->ToString();
+        }
+        else if (const auto peerAddress = ResolveTailnetPeerAddress(status, target))
+        {
+            resolved = *peerAddress;
+        }
+        else
+        {
+            tailgate::linux_frontend::impl::TcpResolver resolver;
+            for (const auto& entry :
+                 resolver.Resolve(target, {}, std::chrono::seconds(std::max(1, timeoutSeconds)), {}))
             {
-                resolved = text.data();
-                break;
+                if (entry.Family == AF_INET)
+                {
+                    const auto& address = reinterpret_cast<const sockaddr_in&>(entry.Address);
+                    std::array<char, INET_ADDRSTRLEN> text{};
+                    if (inet_ntop(AF_INET, &address.sin_addr, text.data(), text.size()) != nullptr)
+                    {
+                        resolved = text.data();
+                        break;
+                    }
+                }
             }
         }
-        freeaddrinfo(addresses);
         if (resolved.empty())
         {
             throw std::runtime_error("cannot resolve " + target + " to an IPv4 address");
         }
-        const tailgate::Status status = ReadStatus();
         if (!status.Address.empty() && resolved == status.Address)
         {
             PingResult local;

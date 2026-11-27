@@ -5,16 +5,20 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <tailgate/control/client/Connection.h>
 #include <tailgate/crypto/Certificate.h>
 #include <tailgate/derp/Connection.h>
+#if TAILGATE_ENABLE_HOSTED
 #include <tailgate/hosted/ServerSession.h>
+#include <tailgate/ipn/ipnlocal/HostedNode.h>
+#include <tailgate/ipn/ipnlocal/SwitchingNode.h>
+#endif
 #include <tailgate/ipn/ipnlocal/NativeNode.h>
 #include <tailgate/ipn/ipnlocal/NodeBootstrap.h>
-#include <tailgate/ipn/ipnlocal/SwitchingNode.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/http/Client.h>
 #include <tailgate/wgengine/Engine.h>
@@ -28,12 +32,14 @@
 #include "DI.h"
 #include "DataplaneEvents.h"
 #include "DerpTransports.h"
+#if TAILGATE_ENABLE_HOSTED
 #include "HostedConnectionRegistry.h"
 #include "HostedServer.h"
+#include "RelayServer.h"
+#endif
 #include "ModeControl.h"
 #include "Network.h"
 #include "NodeHost.h"
-#include "RelayServer.h"
 #include "State.h"
 
 namespace tailgate::linux_frontend
@@ -42,10 +48,11 @@ namespace tailgate::linux_frontend
 using tailgate::linux_frontend::DataplaneEvent;
 using tailgate::linux_frontend::DefaultRouteInterface;
 using tailgate::linux_frontend::InterfaceIpv4Address;
-using tailgate::linux_frontend::ResolveIpv4UdpEndpoint;
 using tailgate::linux_frontend::event::EventRegistry;
 
+#if TAILGATE_ENABLE_HOSTED
 constexpr int ExposeLocalPort = 41113;
+#endif
 constexpr auto UdpBindTimeout = std::chrono::seconds(10);
 
 void RunDirectConnection(const std::string& authKey,
@@ -64,9 +71,14 @@ void RunDirectConnection(const std::string& authKey,
                          tailgate::linux_frontend::Registration& registrationHandler,
                          const std::string& reauthorizationKey)
 {
+#if TAILGATE_ENABLE_FUNNEL
     const tailgate::serve::FunnelConfig funnel =
         tailgate::serve::TlsTerminatedTcpFunnel(funnelPort, funnelLocalPort);
     tailgate::ipn::ipnlocal::NodeBootstrap::ConfigureHost(funnel, host);
+#else
+    (void)funnelPort;
+    (void)funnelLocalPort;
+#endif
     const std::string underlayInterface = DefaultRouteInterface();
     tailgate::di::Injector networkInjector;
     tailgate::linux_frontend::InstallBindings(networkInjector);
@@ -79,10 +91,12 @@ void RunDirectConnection(const std::string& authKey,
         networkInjector.create<tailgate::derp::ConnectionFactory&>();
     tailgate::control::client::ConnectionFactory& controlConnectionFactory =
         networkInjector.create<tailgate::control::client::ConnectionFactory&>();
+#if TAILGATE_ENABLE_HOSTED
     tailgate::hosted::ServerSessionFactory& hostedServerSessionFactory =
         networkInjector.create<tailgate::hosted::ServerSessionFactory&>();
     auto& hostedConnections =
         networkInjector.create<tailgate::linux_frontend::HostedConnectionRegistry&>();
+#endif
     std::unique_ptr<tailgate::control::client::Connection> ownedControl =
         controlConnectionFactory.CreateConnection(tailgate::control::client::SessionOptions{
             .Host = host,
@@ -104,7 +118,11 @@ void RunDirectConnection(const std::string& authKey,
         networkInjector.create<tailgate::base::EventLoop&>(),
         networkInjector.create<tailgate::base::TimeProvider&>(),
         UdpBindTimeout);
+#if TAILGATE_ENABLE_HOSTED
     tailgate::linux_frontend::BootstrapPlatform platform(registrationHandler, hostedConnections);
+#else
+    tailgate::linux_frontend::BootstrapPlatform platform(registrationHandler);
+#endif
     tailgate::ipn::ipnlocal::NodeBootstrap bootstrap(
         control,
         session,
@@ -119,9 +137,12 @@ void RunDirectConnection(const std::string& authKey,
         tailgate::net::Endpoint(
             tailgate::net::Ipv4Address::FromHostOrder(InterfaceIpv4Address(underlayInterface)),
             sharedEndpoint.Port()),
+#if TAILGATE_ENABLE_FUNNEL
         funnel,
+#endif
         exitNode);
     const auto& config = prepared.Network;
+#if TAILGATE_ENABLE_HOSTED
     hostedConnections.UpdateNetworkMap(config);
     std::unique_ptr<tailgate::linux_frontend::RelayServer> relayServer;
     if (exposePort != 0)
@@ -153,6 +174,9 @@ void RunDirectConnection(const std::string& authKey,
                                                           markIdentityVerified);
             });
     }
+#else
+    (void)exposePort;
+#endif
     session.SetControlConnection(std::move(ownedControl));
     tailgate::derp::ConnectionOptions derpOptions;
     derpOptions.NetworkInterface = underlayInterface;
@@ -186,6 +210,7 @@ void RunDirectConnection(const std::string& authKey,
          .NetworkInterface = underlayInterface,
          .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
         prepared.StunServer);
+#if TAILGATE_ENABLE_HOSTED
     tailgate::ipn::ipnlocal::HostedNode hostedNode(
         networkInjector.create<tailgate::hosted::Client&>(),
         session,
@@ -223,12 +248,18 @@ void RunDirectConnection(const std::string& authKey,
     ModeControl modes(switching, std::move(relayOptions));
     tailgate::linux_frontend::NodeHost hostSession(
         switching, session, eventRegistry, hostedConnections, time, status);
+#else
+    ModeControl modes(node);
+    tailgate::linux_frontend::NodeHost hostSession(node, session, eventRegistry, time, status);
+#endif
     hostSession.Run({.InterfaceName = "tailgate0",
                      .UnderlayInterface = underlayInterface,
                      .AcceptDns = acceptDns,
+#if TAILGATE_ENABLE_FUNNEL
                      .Funnel = funnel,
                      .CertificatePem = prepared.CertificatePem,
                      .PrivateKeyPem = prepared.PrivateKeyPem,
+#endif
                      .RelayName = {}},
                     readyFd,
                     modes,

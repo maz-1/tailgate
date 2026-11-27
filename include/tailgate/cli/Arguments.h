@@ -11,6 +11,7 @@ namespace tailgate::cli
 enum class Command
 {
     Up,
+    Daemon,
     Down,
     Logout,
     Status,
@@ -19,6 +20,16 @@ enum class Command
     Funnel,
     Expose,
     Help,
+};
+
+struct GlobalOptions
+{
+    std::string StateDir;
+    std::string RunDir;
+    std::string SocketPath;
+    std::string State;
+    std::string CaBundle;
+    std::optional<int> UdpBufferKb;
 };
 
 struct UpOptions
@@ -31,6 +42,7 @@ struct UpOptions
     std::string TailgateUrl;
     bool Reset = false;
     bool Qr = false;
+    bool Foreground = false;
     bool HostnameSet = false;
     bool AcceptDnsSet = false;
     bool ExitNodeSet = false;
@@ -79,6 +91,7 @@ struct ExposeOptions
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
+    GlobalOptions Global;
     UpOptions Up;
     StatusOptions Status;
     PingOptions Ping;

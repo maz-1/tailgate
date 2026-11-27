@@ -1,8 +1,8 @@
 tailgate_add_test_executable(
     tailgate_linux_tests
+    Given_CaBundle.cpp
     Given_DataplaneEvent.cpp
     Given_FdStream.cpp
-    Given_HostedConnectionRegistry.cpp
     Given_Lifecycle.cpp
     Given_LinuxBindings.cpp
     Given_LinuxEventLoop.cpp
@@ -13,15 +13,23 @@ tailgate_add_test_executable(
     Given_LinuxTcpSocketFactory.cpp
     Given_LinuxTcpStream.cpp
     Given_LinuxUdpSocketFactory.cpp
+    Given_LocalApi.cpp
     Given_Network.cpp
-    Given_PeerApiServer.cpp
     Given_PingIpc.cpp
-    Given_QrCode.cpp
     Given_Registration.cpp
     Given_SocketIo.cpp
     Given_State.cpp
     LinuxTestEnvironment.h
 )
+if(TAILGATE_ENABLE_HOSTED)
+    target_sources(tailgate_linux_tests PRIVATE Given_HostedConnectionRegistry.cpp)
+endif()
+if(TAILGATE_ENABLE_FUNNEL)
+    target_sources(tailgate_linux_tests PRIVATE Given_PeerApiServer.cpp)
+endif()
+if(TAILGATE_ENABLE_QR)
+    target_sources(tailgate_linux_tests PRIVATE Given_QrCode.cpp)
+endif()
 target_include_directories(
     tailgate_linux_tests
     PRIVATE

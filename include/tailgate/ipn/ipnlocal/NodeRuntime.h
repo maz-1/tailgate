@@ -1,13 +1,22 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 #include <tailgate/ipn/ipnlocal/DnsForwarder.h>
 #include <tailgate/ipn/ipnlocal/PacketDispatch.h>
+#include <tailgate/net/Endpoint.h>
 #include <tailgate/wgengine/ping/Tracker.h>
 
 namespace tailgate::ipn::ipnlocal
 {
+
+struct HostDnsQuery
+{
+    net::Endpoint Client;
+    std::vector<std::uint8_t> Payload;
+};
 
 struct NodeReceiveResult
 {
@@ -27,7 +36,9 @@ public:
 
     void SetNetworkConfig(const types::netmap::NetworkConfig& config);
     void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept;
-    void HandleHostPacket(const std::vector<std::uint8_t>& packet, const PacketDelivery& delivery);
+    void HandleHostPacket(const std::vector<std::uint8_t>& packet,
+                          const PacketDelivery& delivery,
+                          std::vector<HostDnsQuery>* forwardedDns = nullptr);
     // The caller supplies the peer authenticated by WireGuard, never a relay envelope key.
     [[nodiscard]] NodeReceiveResult HandlePeerPacket(const crypto::Bytes32& peer,
                                                      std::vector<std::uint8_t> packet,

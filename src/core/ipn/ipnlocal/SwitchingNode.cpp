@@ -251,6 +251,9 @@ void SwitchingNode::Merge(NodeEvents& destination, NodeEvents source)
     destination.Received.insert(destination.Received.end(),
                                 std::make_move_iterator(source.Received.begin()),
                                 std::make_move_iterator(source.Received.end()));
+    destination.HostDnsQueries.insert(destination.HostDnsQueries.end(),
+                                      std::make_move_iterator(source.HostDnsQueries.begin()),
+                                      std::make_move_iterator(source.HostDnsQueries.end()));
     destination.DelegationReplies.insert(destination.DelegationReplies.end(),
                                          source.DelegationReplies.begin(),
                                          source.DelegationReplies.end());
@@ -377,6 +380,11 @@ std::optional<DnsReply> SwitchingNode::CompleteDns(const net::Endpoint& source,
 const types::netmap::NetworkConfig& SwitchingNode::Network() const noexcept
 {
     return Active().Network();
+}
+
+bool SwitchingNode::WriteHostPacket(std::vector<std::uint8_t> packet)
+{
+    return Active().WriteHostPacket(std::move(packet));
 }
 
 const NetworkPolicy& SwitchingNode::Policy() const noexcept

@@ -18,6 +18,12 @@ public:
         return {};
     }
 
+    bool WriteHostPacket(std::vector<std::uint8_t> packet) override
+    {
+        HostPackets.push_back(std::move(packet));
+        return true;
+    }
+
     wgengine::ping::StartStatus StartPing(const wgengine::ping::Request& request) override
     {
         Requests.push_back(request);
@@ -72,6 +78,7 @@ public:
     ipn::ipnlocal::NetworkPolicy HostPolicy{""};
     wgengine::ping::StartStatus PingStatus = wgengine::ping::StartStatus::Ready;
     std::vector<wgengine::ping::Request> Requests;
+    std::vector<std::vector<std::uint8_t>> HostPackets;
 };
 
 } // namespace tailgate::tests::fakes
