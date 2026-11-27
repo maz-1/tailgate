@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <chrono>
+#include <span>
 #include <thread>
 
 #include <gtest/gtest.h>
 
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/net/Ipv4Address.h>
+#include <tailgate/net/packet/IpPrefix.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/wgengine/wireguard/Router.h>
 
@@ -207,6 +209,55 @@ TEST(Given_WireGuardRouter, When_TransportSourceIsUnknown_Then_PacketIsRejected)
 
     EXPECT_TRUE(received.Outbound.empty());
     EXPECT_TRUE(received.Plaintext.empty());
+}
+
+TEST(Given_WireGuardRouter, When_RoutingIpv6SubnetAndExitNodePackets_Then_MatchingPeerIsSelected)
+{
+    tailgate::crypto::Bytes32 privateKey{};
+    privateKey[1] = 1;
+    tailgate::crypto::Bytes32 subnetPrivate{};
+    subnetPrivate[1] = 2;
+    tailgate::crypto::Bytes32 exitPrivate{};
+    exitPrivate[1] = 3;
+
+    auto subnetPeer = Peer(subnetPrivate, "100.64.0.2", "subnet-peer");
+    subnetPeer.AllowedIpPrefixes({
+        tailgate::net::packet::IpPrefix::TryParse("100.64.0.2/32").value(),
+        tailgate::net::packet::IpPrefix::TryParse("2001:db8:42::/48").value(),
+    });
+    auto exitPeer = Peer(exitPrivate, "100.64.0.3", "exit-peer");
+    exitPeer.Online(true);
+    exitPeer.ExitNodeOption(true);
+    exitPeer.AllowedIpPrefixes({
+        tailgate::net::packet::IpPrefix::TryParse("100.64.0.3/32").value(),
+        tailgate::net::packet::IpPrefix::TryParse("::/0").value(),
+    });
+
+    tailgate::wgengine::wireguard::WireGuardRouter router(
+        privateKey, {subnetPeer, exitPeer}, "exit-peer");
+
+    const auto buildIpv6 = [](std::span<const std::uint8_t> dst)
+    {
+        std::vector<std::uint8_t> pkt(44, 0);
+        pkt[0] = 0x60;
+        pkt[4] = 0;
+        pkt[5] = 4; // 4-byte payload after 40-byte header
+        pkt[6] = 17; // UDP
+        pkt[7] = 64; // hop limit
+        std::copy(dst.begin(), dst.end(), pkt.begin() + 24);
+        return pkt;
+    };
+
+    const auto subnetIp = tailgate::net::IpAddress::TryParse("2001:db8:42::99").value();
+    const auto internetIp = tailgate::net::IpAddress::TryParse("2606:4700:4700::1111").value();
+
+    const auto toSubnet = router.Send(buildIpv6(subnetIp.Bytes()));
+    ASSERT_EQ(toSubnet.size(), 1U);
+    EXPECT_EQ(toSubnet.front().Peer, tailgate::crypto::X25519PublicFromPrivate(subnetPrivate));
+
+    const auto toExit = router.Send(buildIpv6(internetIp.Bytes()));
+    ASSERT_EQ(toExit.size(), 1U);
+    EXPECT_EQ(toExit.front().Peer, tailgate::crypto::X25519PublicFromPrivate(exitPrivate));
 }
 
 } // namespace

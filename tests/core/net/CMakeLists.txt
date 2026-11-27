@@ -4,6 +4,7 @@ tailgate_add_test_library(
     Given_IpAddress.cpp
     Given_IpRange.cpp
     Given_Ipv4Address.cpp
+    Given_PortMapper.cpp
 )
 target_link_libraries(tailgate_tests_core_net PRIVATE tailgate_core)
 

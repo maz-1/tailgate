@@ -61,6 +61,8 @@ struct SessionOptions
     int HomeDerpRegion = 0;
     std::vector<tailgate::types::netmap::PeerConfig> Peers;
     std::string ExitNode;
+    bool AcceptRoutes = true;
+    bool ExitNodeAllowLanAccess = false;
 };
 
 struct SessionPeerStats

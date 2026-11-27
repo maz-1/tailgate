@@ -224,6 +224,27 @@ std::string AccidentalUpMessage(const tailgate::linux_frontend::SettingsState& s
         command += std::format(" --advertise-tags={}",
                                tailgate::base::Join(settings.AdvertiseTags, ","));
     }
+    if (!settings.AdvertiseRoutes.empty())
+    {
+        command += std::format(" --advertise-routes={}",
+                               tailgate::base::Join(settings.AdvertiseRoutes, ","));
+    }
+    if (settings.AdvertiseExitNode)
+    {
+        command += " --advertise-exit-node";
+    }
+    if (settings.AcceptRoutes)
+    {
+        command += " --accept-routes";
+    }
+    if (!settings.SnatSubnetRoutes)
+    {
+        command += " --snat-subnet-routes=false";
+    }
+    if (settings.ExitNodeAllowLanAccess)
+    {
+        command += " --exit-node-allow-lan-access";
+    }
     if (!settings.TailgateUrl.empty())
     {
         command += std::format(" --tailgate={}", settings.TailgateUrl);
@@ -235,13 +256,33 @@ std::string AccidentalUpMessage(const tailgate::linux_frontend::SettingsState& s
                        command);
 }
 
+std::vector<std::string> BuildRoutableIps(const std::vector<std::string>& advertiseRoutes,
+                                          bool advertiseExitNode)
+{
+    std::vector<std::string> result = advertiseRoutes;
+    if (advertiseExitNode)
+    {
+        for (const char* def : {"0.0.0.0/0", "::/0"})
+        {
+            if (std::find(result.begin(), result.end(), def) == result.end())
+            {
+                result.emplace_back(def);
+            }
+        }
+    }
+    return result;
+}
+
 tailgate::linux_frontend::SettingsState
 ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
                const tailgate::cli::UpOptions& options)
 {
     const bool anyPreference = options.HostnameSet || options.AcceptDnsSet || options.ExitNodeSet ||
                                options.TailgateUrlSet || options.ShieldsUpSet ||
-                               options.LoginServerSet || options.AdvertiseTagsSet || options.Reset;
+                               options.LoginServerSet || options.AdvertiseTagsSet ||
+                               options.AdvertiseRoutesSet || options.AdvertiseExitNodeSet ||
+                               options.AcceptRoutesSet || options.SnatSubnetRoutesSet ||
+                               options.ExitNodeAllowLanAccessSet || options.Reset;
     if (!anyPreference)
     {
         return current;
@@ -251,6 +292,11 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
                            (!options.ShieldsUpSet && current.ShieldsUp) ||
                            (!options.LoginServerSet && !current.LoginServer.empty()) ||
                            (!options.AdvertiseTagsSet && !current.AdvertiseTags.empty()) ||
+                           (!options.AdvertiseRoutesSet && !current.AdvertiseRoutes.empty()) ||
+                           (!options.AdvertiseExitNodeSet && current.AdvertiseExitNode) ||
+                           (!options.AcceptRoutesSet && current.AcceptRoutes) ||
+                           (!options.SnatSubnetRoutesSet && !current.SnatSubnetRoutes) ||
+                           (!options.ExitNodeAllowLanAccessSet && current.ExitNodeAllowLanAccess) ||
                            (!options.TailgateUrlSet && !current.TailgateUrl.empty())))
     {
         throw std::runtime_error(AccidentalUpMessage(current));
@@ -265,6 +311,13 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
             : std::string{};
     result.AdvertiseTags =
         options.AdvertiseTagsSet ? options.AdvertiseTags : std::vector<std::string>{};
+    result.AdvertiseRoutes =
+        options.AdvertiseRoutesSet ? options.AdvertiseRoutes : std::vector<std::string>{};
+    result.AdvertiseExitNode = options.AdvertiseExitNodeSet ? options.AdvertiseExitNode : false;
+    result.AcceptRoutes = options.AcceptRoutesSet ? options.AcceptRoutes : false;
+    result.SnatSubnetRoutes = options.SnatSubnetRoutesSet ? options.SnatSubnetRoutes : true;
+    result.ExitNodeAllowLanAccess =
+        options.ExitNodeAllowLanAccessSet ? options.ExitNodeAllowLanAccess : false;
     result.TailgateUrl = options.TailgateUrlSet ? options.TailgateUrl : "";
     if (options.HostnameSet)
     {
@@ -500,7 +553,17 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                 host.SetHostname(settings->Hostname);
             }
             host.SetRequestTags(settings ? settings->AdvertiseTags : options.AdvertiseTags);
+            const bool advertiseExitNode =
+                settings ? settings->AdvertiseExitNode : options.AdvertiseExitNode;
+            const auto& advertiseRoutes =
+                settings ? settings->AdvertiseRoutes : options.AdvertiseRoutes;
+            host.SetRoutableIps(BuildRoutableIps(advertiseRoutes, advertiseExitNode));
             const bool shieldsUp = settings ? settings->ShieldsUp : options.ShieldsUp;
+            const bool acceptRoutes = settings ? settings->AcceptRoutes : options.AcceptRoutes;
+            const bool snatSubnetRoutes =
+                settings ? settings->SnatSubnetRoutes : options.SnatSubnetRoutes;
+            const bool allowLanAccess =
+                settings ? settings->ExitNodeAllowLanAccess : options.ExitNodeAllowLanAccess;
             const std::string loginServer =
                 settings ? settings->LoginServer
                          : (options.LoginServer.empty()
@@ -545,7 +608,11 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     registration,
                     fallbackAuthKey,
                     shieldsUp,
-                    loginServer);
+                    loginServer,
+                    acceptRoutes,
+                    allowLanAccess,
+                    advertiseExitNode,
+                    snatSubnetRoutes);
 #else
                 throw std::runtime_error("hosted relay mode is disabled in this embedded build");
 #endif
@@ -569,7 +636,11 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     registration,
                     fallbackAuthKey,
                     shieldsUp,
-                    loginServer);
+                    loginServer,
+                    acceptRoutes,
+                    allowLanAccess,
+                    advertiseExitNode,
+                    snatSubnetRoutes);
             }
             if (Lifecycle::Reloading())
             {
@@ -669,6 +740,11 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
     if (!requestedSettings.AdvertiseTags.empty())
     {
         host.SetRequestTags(requestedSettings.AdvertiseTags);
+    }
+    if (!requestedSettings.AdvertiseRoutes.empty() || requestedSettings.AdvertiseExitNode)
+    {
+        host.SetRoutableIps(BuildRoutableIps(requestedSettings.AdvertiseRoutes,
+                                             requestedSettings.AdvertiseExitNode));
     }
     const std::string authKey = ResolveAuthKey(options.AuthKey);
     std::optional<tailgate::linux_frontend::IdentityState> identity =
@@ -960,6 +1036,26 @@ public:
         if (options.AdvertiseTags)
         {
             settings.AdvertiseTags = *options.AdvertiseTags;
+        }
+        if (options.AdvertiseRoutes)
+        {
+            settings.AdvertiseRoutes = *options.AdvertiseRoutes;
+        }
+        if (options.AdvertiseExitNode)
+        {
+            settings.AdvertiseExitNode = *options.AdvertiseExitNode;
+        }
+        if (options.AcceptRoutes)
+        {
+            settings.AcceptRoutes = *options.AcceptRoutes;
+        }
+        if (options.SnatSubnetRoutes)
+        {
+            settings.SnatSubnetRoutes = *options.SnatSubnetRoutes;
+        }
+        if (options.ExitNodeAllowLanAccess)
+        {
+            settings.ExitNodeAllowLanAccess = *options.ExitNodeAllowLanAccess;
         }
         if (options.TailgateUrl)
         {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,12 @@ struct UdpReceiveResult
     UdpDatagram Datagram;
 };
 
+struct UdpOutboundDatagram
+{
+    tailgate::net::Endpoint Destination;
+    std::span<const std::uint8_t> Payload;
+};
+
 class UdpSocket
 {
 public:
@@ -41,6 +48,13 @@ public:
     [[nodiscard]] virtual SocketIoResult TrySendTo(const tailgate::net::Endpoint& destination,
                                                    const std::vector<std::uint8_t>& payload) = 0;
     [[nodiscard]] virtual UdpReceiveResult TryReceive(std::size_t maximumSize) = 0;
+    [[nodiscard]] virtual std::size_t
+    TryReceiveBatch(std::size_t maximumDatagrams,
+                    std::size_t maximumSize,
+                    std::vector<UdpDatagram>& datagrams,
+                    SocketIoResult& terminalResult);
+    [[nodiscard]] virtual std::size_t
+    TrySendBatch(std::span<const UdpOutboundDatagram> datagrams, SocketIoResult& lastResult);
     // Port zero means native binding is still pending. A completed bind has a
     // nonzero port and signals Writable; setup failure signals Error instead.
     [[nodiscard]] virtual tailgate::net::Endpoint LocalEndpoint() const = 0;

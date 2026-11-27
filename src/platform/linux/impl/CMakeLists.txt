@@ -5,6 +5,7 @@ tailgate_add_library(
     CancellableWait.cpp
     EventLoop.cpp
     HostInfoProvider.cpp
+    HttpProxy.cpp
     ../PacketDescriptorProvider.cpp
     TcpPortReservationFactory.cpp
     TcpResolver.cpp

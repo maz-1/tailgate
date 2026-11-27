@@ -4,6 +4,7 @@ tailgate_add_test_library(
     Given_EventLoop.cpp
     Given_FakeTimeProvider.cpp
     Given_Logging.cpp
+    Given_PacketPool.cpp
     Given_Strings.cpp
 )
 target_link_libraries(

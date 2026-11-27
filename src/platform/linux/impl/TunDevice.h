@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include <tailgate/base/PacketPool.h>
 #include <tailgate/wgengine/tstun/Device.h>
 
 #include "event/EventRegistry.h"
@@ -33,6 +34,7 @@ private:
     UniqueFd m_descriptor;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
     std::vector<std::uint8_t> m_readBuffer;
+    tailgate::base::PacketPool m_readPool;
     bool m_writeInterest = false;
     bool m_isSocket = false;
 };

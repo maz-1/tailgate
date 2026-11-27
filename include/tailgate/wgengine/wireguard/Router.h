@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,12 @@ public:
     [[nodiscard]] std::vector<TransportPacket> Start(const tailgate::crypto::Bytes32& peer);
     [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,
                                         const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,
+                                        const std::vector<std::uint8_t>& packet,
+                                        std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] ReceiveResult Receive(const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] ReceiveResult Receive(const std::vector<std::uint8_t>& packet,
+                                        std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::vector<TransportPacket> UpdateTimers();
     [[nodiscard]] bool HasSession(const tailgate::crypto::Bytes32& peer) const;
 

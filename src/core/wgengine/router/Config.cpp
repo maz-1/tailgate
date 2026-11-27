@@ -17,6 +17,20 @@ constexpr tailgate::net::packet::Ipv4Prefix
 constexpr tailgate::net::packet::Ipv4Prefix
     UpperDefaultRoute(tailgate::net::Ipv4Address::FromOctets(128, 0, 0, 0).HostOrder(), 1);
 
+const tailgate::net::packet::IpPrefix& TailnetV6Route() noexcept
+{
+    static const tailgate::net::packet::IpPrefix kPrefix =
+        *tailgate::net::packet::IpPrefix::TryParse("fd7a:115c:a1e0::/48");
+    return kPrefix;
+}
+
+const tailgate::net::packet::IpPrefix& DefaultV6Route() noexcept
+{
+    static const tailgate::net::packet::IpPrefix kPrefix =
+        *tailgate::net::packet::IpPrefix::TryParse("::/0");
+    return kPrefix;
+}
+
 void AppendAddress(std::vector<std::string>& addresses, const std::string& address)
 {
     if (!address.empty() &&
@@ -30,6 +44,16 @@ void AppendRoute(std::vector<tailgate::net::packet::Ipv4Prefix>& routes,
                  const tailgate::net::packet::Ipv4Prefix& route)
 {
     if (route.PrefixLength() <= 32 &&
+        std::find(routes.begin(), routes.end(), route) == routes.end())
+    {
+        routes.push_back(route);
+    }
+}
+
+void AppendRouteV6(std::vector<tailgate::net::packet::IpPrefix>& routes,
+                   const tailgate::net::packet::IpPrefix& route)
+{
+    if (route.Family() == tailgate::net::AddressFamily::Ipv6 && route.PrefixLength() <= 128 &&
         std::find(routes.begin(), routes.end(), route) == routes.end())
     {
         routes.push_back(route);
@@ -60,16 +84,20 @@ Config Config::Build(const tailgate::types::netmap::NetworkConfig& networkMap,
         AppendRoute(result.m_routes,
                     tailgate::net::packet::Ipv4Prefix(dnsResolver->HostOrder(), 32));
     }
-    for (const tailgate::types::netmap::PeerConfig& peer : networkMap.Peers())
+    if (options.AcceptRoutes)
     {
-        for (const tailgate::net::packet::Ipv4Prefix& route : peer.AllowedPrefixes())
+        for (const tailgate::types::netmap::PeerConfig& peer : networkMap.Peers())
         {
-            if (route.PrefixLength() == 0 || (route.PrefixLength() >= TailnetRoute.PrefixLength() &&
-                                              TailnetRoute.Contains(route.Network())))
+            for (const tailgate::net::packet::Ipv4Prefix& route : peer.AllowedPrefixes())
             {
-                continue;
+                if (route.PrefixLength() == 0 ||
+                    (route.PrefixLength() >= TailnetRoute.PrefixLength() &&
+                     TailnetRoute.Contains(route.Network())))
+                {
+                    continue;
+                }
+                AppendRoute(result.m_routes, route);
             }
-            AppendRoute(result.m_routes, route);
         }
     }
     for (const tailgate::net::packet::Ipv4Prefix& route : options.AdditionalRoutes)
@@ -84,6 +112,41 @@ Config Config::Build(const tailgate::types::netmap::NetworkConfig& networkMap,
                          (left.Network() == right.Network() &&
                           left.PrefixLength() < right.PrefixLength());
               });
+
+    const bool hasSelfV6 = std::any_of(result.m_localAddresses.begin(),
+                                       result.m_localAddresses.end(),
+                                       [](const std::string& addr)
+                                       {
+                                           return addr.find(':') != std::string::npos;
+                                       });
+    if (hasSelfV6)
+    {
+        AppendRouteV6(result.m_routesV6, TailnetV6Route());
+    }
+    if (options.RouteAllTraffic)
+    {
+        AppendRouteV6(result.m_routesV6, DefaultV6Route());
+    }
+    if (options.AcceptRoutes)
+    {
+        for (const tailgate::types::netmap::PeerConfig& peer : networkMap.Peers())
+        {
+            for (const tailgate::net::packet::IpPrefix& route : peer.AllowedIpPrefixes())
+            {
+                if (route.Family() != tailgate::net::AddressFamily::Ipv6 || route.IsDefault())
+                {
+                    continue;
+                }
+                if (route.PrefixLength() >= TailnetV6Route().PrefixLength() &&
+                    TailnetV6Route().Contains(route.Network()))
+                {
+                    continue;
+                }
+                AppendRouteV6(result.m_routesV6, route);
+            }
+        }
+    }
+    std::sort(result.m_routesV6.begin(), result.m_routesV6.end());
     return result;
 }
 
@@ -95,6 +158,11 @@ const std::vector<std::string>& Config::LocalAddresses() const noexcept
 const std::vector<tailgate::net::packet::Ipv4Prefix>& Config::Routes() const noexcept
 {
     return m_routes;
+}
+
+const std::vector<tailgate::net::packet::IpPrefix>& Config::RoutesV6() const noexcept
+{
+    return m_routesV6;
 }
 
 } // namespace tailgate::wgengine::router

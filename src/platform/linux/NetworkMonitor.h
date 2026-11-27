@@ -1,5 +1,10 @@
 #pragma once
 
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include <tailgate/net/netmon/Monitor.h>
 
 #include "UniqueFd.h"
@@ -7,6 +12,11 @@
 
 namespace tailgate::linux_frontend
 {
+
+[[nodiscard]] std::vector<net::netmon::Network> ParseLinuxRoutingTables(
+    std::string_view procRouteV4,
+    std::string_view procRouteV6,
+    const std::map<std::string, std::vector<std::string>>& addresses);
 
 class NetworkMonitor final : public net::netmon::Monitor
 {

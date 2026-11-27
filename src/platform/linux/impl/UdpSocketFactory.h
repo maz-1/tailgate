@@ -9,6 +9,8 @@
 namespace tailgate::linux_frontend::impl
 {
 
+[[nodiscard]] bool ProbeUdpGsoSupport(int fd) noexcept;
+
 class UdpSocketFactory final : public tailgate::types::nettype::UdpSocketFactory
 {
 public:

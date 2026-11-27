@@ -44,8 +44,13 @@ struct UpOptions
     std::string TailgateUrl;
     std::string LoginServer;
     std::vector<std::string> AdvertiseTags;
+    std::vector<std::string> AdvertiseRoutes;
     bool AcceptDns = true;
     bool ShieldsUp = false;
+    bool AdvertiseExitNode = false;
+    bool AcceptRoutes = false;
+    bool SnatSubnetRoutes = true;
+    bool ExitNodeAllowLanAccess = false;
     bool Reset = false;
     bool Qr = false;
     bool Foreground = false;
@@ -56,6 +61,11 @@ struct UpOptions
     bool ShieldsUpSet = false;
     bool LoginServerSet = false;
     bool AdvertiseTagsSet = false;
+    bool AdvertiseRoutesSet = false;
+    bool AdvertiseExitNodeSet = false;
+    bool AcceptRoutesSet = false;
+    bool SnatSubnetRoutesSet = false;
+    bool ExitNodeAllowLanAccessSet = false;
 };
 
 struct SetOptions
@@ -66,6 +76,11 @@ struct SetOptions
     std::optional<bool> ShieldsUp;
     std::optional<std::string> LoginServer;
     std::optional<std::vector<std::string>> AdvertiseTags;
+    std::optional<std::vector<std::string>> AdvertiseRoutes;
+    std::optional<bool> AdvertiseExitNode;
+    std::optional<bool> AcceptRoutes;
+    std::optional<bool> SnatSubnetRoutes;
+    std::optional<bool> ExitNodeAllowLanAccess;
 };
 
 struct StatusOptions

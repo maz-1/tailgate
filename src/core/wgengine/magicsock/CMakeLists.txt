@@ -2,6 +2,7 @@ tailgate_add_library(
     tailgate_core_wgengine_magicsock
     STATIC
     Bind.cpp
+    BirthdayProber.cpp
     Connection.cpp
     PeerPathState.cpp
 )

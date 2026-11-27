@@ -7,9 +7,19 @@
 
 #include <tailgate/crypto/Random.h>
 #include <tailgate/net/Endpoint.h>
+#include <tailgate/net/IpAddress.h>
 
 namespace tailgate::net::stun
 {
+
+struct MappedEndpoint
+{
+    tailgate::net::IpAddress Address;
+    std::uint16_t Port = 0;
+
+    [[nodiscard]] std::string ToString() const;
+    [[nodiscard]] bool operator==(const MappedEndpoint&) const noexcept = default;
+};
 
 class TransactionId final
 {
@@ -24,6 +34,8 @@ public:
 
     [[nodiscard]] static TransactionId Generate(tailgate::crypto::Random& random);
     [[nodiscard]] std::vector<std::uint8_t> BuildBindingRequest() const;
+    [[nodiscard]] std::optional<MappedEndpoint>
+    ParseMappedEndpoint(const std::vector<std::uint8_t>& response) const;
     [[nodiscard]] std::optional<tailgate::net::Endpoint>
     ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response) const;
 

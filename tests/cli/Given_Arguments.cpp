@@ -381,3 +381,35 @@ TEST(Given_Arguments, When_ParsingIpWhoIsAndNetcheck_Then_DiagnosticCommandsAreT
     EXPECT_TRUE(netcheckArgs.Netcheck.Verbose);
     EXPECT_TRUE(netcheckArgs.Netcheck.Json);
 }
+
+TEST(Given_Arguments, When_ParsingRouterAndGatewayFlags_Then_UpAndSetOptionsAreTyped)
+{
+    const auto upArgs = tailgate::cli::Arguments::Parse({"up",
+                                                         "--advertise-routes=10.0.0.0/24,fd00::/64",
+                                                         "--advertise-exit-node",
+                                                         "--accept-routes=false",
+                                                         "--snat-subnet-routes=false",
+                                                         "--exit-node-allow-lan-access"});
+    EXPECT_EQ(upArgs.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_EQ(upArgs.Up.AdvertiseRoutes, (std::vector<std::string>{"10.0.0.0/24", "fd00::/64"}));
+    EXPECT_TRUE(upArgs.Up.AdvertiseRoutesSet);
+    EXPECT_TRUE(upArgs.Up.AdvertiseExitNode);
+    EXPECT_TRUE(upArgs.Up.AdvertiseExitNodeSet);
+    EXPECT_FALSE(upArgs.Up.AcceptRoutes);
+    EXPECT_TRUE(upArgs.Up.AcceptRoutesSet);
+    EXPECT_FALSE(upArgs.Up.SnatSubnetRoutes);
+    EXPECT_TRUE(upArgs.Up.SnatSubnetRoutesSet);
+    EXPECT_TRUE(upArgs.Up.ExitNodeAllowLanAccess);
+    EXPECT_TRUE(upArgs.Up.ExitNodeAllowLanAccessSet);
+
+    const auto setArgs = tailgate::cli::Arguments::Parse(
+        {"set", "--advertise-routes=", "--advertise-exit-node=false", "--accept-routes"});
+    EXPECT_EQ(setArgs.SelectedCommand, tailgate::cli::Command::Set);
+    EXPECT_EQ(setArgs.Set.AdvertiseRoutes,
+              std::optional<std::vector<std::string>>(std::vector<std::string>{}));
+    EXPECT_EQ(setArgs.Set.AdvertiseExitNode, false);
+    EXPECT_EQ(setArgs.Set.AcceptRoutes, true);
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"up", "--advertise-routes=not-a-cidr"}),
+                 tailgate::cli::ArgumentError);
+}

@@ -44,13 +44,22 @@ public:
                    std::uint16_t keepalive = 10,
                    bool initiateAutomatically = false);
     void ActivatePeer(PeerId peer);
+    void SetUnderLoad(bool underLoad) noexcept;
+    [[nodiscard]] bool UnderLoad() const noexcept;
     [[nodiscard]] std::vector<std::uint8_t> CreateHandshake(PeerId peer);
     // Checks framing only. ProcessPacket must still authenticate the message.
     [[nodiscard]] static bool IsPacket(std::span<const std::uint8_t> packet) noexcept;
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(PeerId peer, const std::vector<std::uint8_t>& packet);
     [[nodiscard]] std::optional<ReceivedPacket>
+    ProcessPacket(PeerId peer,
+                  const std::vector<std::uint8_t>& packet,
+                  std::span<const std::uint8_t> sourceEndpoint);
+    [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] std::optional<ReceivedPacket>
+    ProcessPacket(const std::vector<std::uint8_t>& packet,
+                  std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::vector<std::uint8_t> Encrypt(PeerId peer,
                                                     const std::vector<std::uint8_t>& plaintext);
     [[nodiscard]] TimerAction UpdateTimers(PeerId peer);

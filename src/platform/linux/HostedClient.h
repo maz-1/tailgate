@@ -27,6 +27,10 @@ void RunHostedClient(const std::string& url,
                      Registration& registration,
                      const std::string& reauthorizationKey,
                      bool shieldsUp = false,
-                     const std::string& loginServer = {});
+                     const std::string& loginServer = {},
+                     bool acceptRoutes = false,
+                     bool exitNodeAllowLanAccess = false,
+                     bool advertiseExitNode = false,
+                     bool snatSubnetRoutes = true);
 
 } // namespace tailgate::linux_frontend

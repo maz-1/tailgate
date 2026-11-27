@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 
 #include <tailgate/net/Endpoint.h>
+#include <tailgate/net/packet/IpPrefix.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/wgengine/router/Config.h>
 

@@ -11,6 +11,7 @@
 
 #include <tailgate/net/Endpoint.h>
 #include <tailgate/net/Ipv4Address.h>
+#include <tailgate/net/packet/IpPrefix.h>
 
 #include "CapabilityFilters.h"
 #include "SelfAddresses.h"
@@ -474,8 +475,21 @@ PeerConfig Peer(const nlohmann::json& node,
     std::vector<std::string> allowed = StringArray(node, "AllowedIPs");
     allowed.insert(allowed.end(), addressTexts.begin(), addressTexts.end());
     std::vector<tailgate::net::packet::Ipv4Prefix> allowedPrefixes;
+    std::vector<tailgate::net::packet::IpPrefix> allowedIpPrefixes;
     for (const std::string& text : allowed)
     {
+        if (const auto ipPrefix = tailgate::net::packet::IpPrefix::TryParse(text))
+        {
+            if (ipPrefix->IsDefault())
+            {
+                peer.ExitNodeOption(true);
+            }
+            if (std::find(allowedIpPrefixes.begin(), allowedIpPrefixes.end(), *ipPrefix) ==
+                allowedIpPrefixes.end())
+            {
+                allowedIpPrefixes.push_back(*ipPrefix);
+            }
+        }
         const auto prefix = tailgate::net::packet::Ipv4Prefix::Parse(text);
         if (prefix && prefix->PrefixLength() == 0)
         {
@@ -487,6 +501,7 @@ PeerConfig Peer(const nlohmann::json& node,
         }
     }
     peer.AllowedPrefixes(std::move(allowedPrefixes));
+    peer.AllowedIpPrefixes(std::move(allowedIpPrefixes));
     return peer;
 }
 

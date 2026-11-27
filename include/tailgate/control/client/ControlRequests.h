@@ -32,6 +32,14 @@ public:
                            std::string backendLogId);
     void AddService(HostService service);
     void SetRequestTags(std::vector<std::string> requestTags);
+    void SetRoutableIps(std::vector<std::string> routableIps);
+    void SetNetInfo(bool mappingVariesByDestIp,
+                    bool workingIpv6,
+                    bool osHasIpv6,
+                    bool workingUdp,
+                    bool upnp,
+                    bool pmp,
+                    bool pcp) noexcept;
     void SetIngress(bool wireIngress, bool ingressEnabled) noexcept;
 
     [[nodiscard]] const std::string& Hostname() const noexcept;
@@ -43,6 +51,7 @@ public:
     [[nodiscard]] const std::string& BackendLogId() const noexcept;
     [[nodiscard]] const std::vector<HostService>& Services() const noexcept;
     [[nodiscard]] const std::vector<std::string>& RequestTags() const noexcept;
+    [[nodiscard]] const std::vector<std::string>& RoutableIps() const noexcept;
     [[nodiscard]] bool WireIngress() const noexcept;
     [[nodiscard]] bool IngressEnabled() const noexcept;
     [[nodiscard]] bool NetInfoMappingVariesByDestIp() const noexcept;
@@ -65,6 +74,7 @@ private:
     std::string m_backendLogId;
     std::vector<HostService> m_services;
     std::vector<std::string> m_requestTags;
+    std::vector<std::string> m_routableIps;
     bool m_wireIngress = false;
     bool m_ingressEnabled = false;
     bool m_netInfoMappingVariesByDestIp = false;

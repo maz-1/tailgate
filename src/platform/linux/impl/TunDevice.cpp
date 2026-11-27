@@ -19,7 +19,9 @@ namespace tailgate::linux_frontend::impl
 
 TunDevice::TunDevice(std::shared_ptr<PacketDescriptorProvider> descriptorProvider,
                      std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> eventRegistry)
-    : m_descriptorProvider(std::move(descriptorProvider)), m_eventRegistry(std::move(eventRegistry))
+    : m_descriptorProvider(std::move(descriptorProvider)),
+      m_eventRegistry(std::move(eventRegistry)),
+      m_readPool(TAILGATE_PACKET_POOL_SLOTS)
 {
 }
 
@@ -91,9 +93,11 @@ tailgate::wgengine::tstun::DeviceReadResult TunDevice::TryRead(std::size_t maxim
     {
         throw std::system_error(std::make_error_code(std::errc::message_size));
     }
+    std::vector<std::uint8_t> packet = m_readPool.Acquire(static_cast<std::size_t>(size));
+    std::copy_n(m_readBuffer.begin(), size, packet.begin());
     return tailgate::wgengine::tstun::DeviceReadResult{
         .Result = tailgate::wgengine::tstun::DeviceIoResult::Complete,
-        .Packet = std::vector<std::uint8_t>(m_readBuffer.begin(), m_readBuffer.begin() + size),
+        .Packet = std::move(packet),
     };
 }
 

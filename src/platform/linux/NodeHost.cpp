@@ -21,8 +21,10 @@
 
 #include "DataplaneEvents.h"
 #include "Files.h"
+#include "GatewayForwarding.h"
 #include "Lifecycle.h"
 #include "LocalApiServer.h"
+#include "NetlinkRouter.h"
 #include "Network.h"
 #include "NetworkMonitor.h"
 #if TAILGATE_ENABLE_FUNNEL
@@ -161,11 +163,24 @@ void NodeHost::Run(const NodeHostOptions& options,
         SetInterfaceMtu(options.InterfaceName, Mtu);
     };
     configureAddresses();
+    const bool enableIpv6Policy = !network.FirstIpv6Address().empty();
+    NetlinkRouter netlinkRouter;
+    netlinkRouter.EnsurePolicyRules(options.ExitNodeAllowLanAccess, enableIpv6Policy);
     auto routes = m_node.Policy().Routes();
     for (const auto& route : routes.Routes())
     {
         AddRoute(options.InterfaceName, route);
     }
+    for (const auto& routeV6 : routes.RoutesV6())
+    {
+        netlinkRouter.AddRoute(options.InterfaceName, routeV6);
+    }
+    GatewayForwarding gatewayForwarding;
+    gatewayForwarding.Apply(options.InterfaceName,
+                            underlayInterface,
+                            options.AdvertiseRoutes,
+                            options.AdvertiseExitNode,
+                            options.SnatSubnetRoutes);
     if (options.AcceptDns)
     {
         UpdateResolverFile(network.DnsDomains());
@@ -256,6 +271,11 @@ void NodeHost::Run(const NodeHostOptions& options,
                 upstreamDns = OpenUdpSocket(underlayInterface);
                 upstreamEvent = registerInput(upstreamDns.Fd, DataplaneEvent::Kind::UpstreamDns);
                 resolveStun();
+                gatewayForwarding.Apply(options.InterfaceName,
+                                        underlayInterface,
+                                        options.AdvertiseRoutes,
+                                        options.AdvertiseExitNode,
+                                        options.SnatSubnetRoutes);
             }
         }
         if (const auto resolved = resolver.Poll())
@@ -426,6 +446,8 @@ void NodeHost::Run(const NodeHostOptions& options,
             }
         }
     }
+    gatewayForwarding.Cleanup();
+    netlinkRouter.RemovePolicyRules(enableIpv6Policy);
     if (Lifecycle::Stopping())
     {
         Lifecycle::NotifyServiceManager("STOPPING=1\n");

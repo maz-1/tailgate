@@ -8,6 +8,8 @@
 
 #include <CLI/CLI.hpp>
 
+#include <tailgate/net/packet/IpPrefix.h>
+
 namespace tailgate::cli
 {
 namespace
@@ -168,9 +170,44 @@ std::vector<std::string> ParseAdvertiseTags(std::string_view raw)
     return tags;
 }
 
+std::vector<std::string> ParseAdvertiseRoutes(std::string_view raw)
+{
+    if (raw.empty())
+    {
+        return {};
+    }
+    std::vector<std::string> routes;
+    std::size_t cursor = 0;
+    while (cursor <= raw.size())
+    {
+        const std::size_t comma = raw.find(',', cursor);
+        const std::string_view piece =
+            comma == std::string_view::npos ? raw.substr(cursor) : raw.substr(cursor, comma - cursor);
+        if (piece.empty() || piece.find('/') == std::string_view::npos)
+        {
+            throw CLI::ValidationError(
+                "advertise-routes entries must be comma-separated CIDR prefixes (e.g. 192.168.1.0/24)");
+        }
+        const auto parsed = tailgate::net::packet::IpPrefix::TryParse(piece);
+        if (!parsed)
+        {
+            throw CLI::ValidationError(
+                std::format("invalid CIDR route in --advertise-routes: {}", piece));
+        }
+        routes.push_back(parsed->ToString());
+        if (comma == std::string_view::npos)
+        {
+            break;
+        }
+        cursor = comma + 1;
+    }
+    return routes;
+}
+
 struct SessionFlagsScratch
 {
     std::string AdvertiseTagsRaw;
+    std::string AdvertiseRoutesRaw;
 };
 
 void RegisterSessionFlags(CLI::App* command,
@@ -212,6 +249,30 @@ void RegisterSessionFlags(CLI::App* command,
         command->add_option("--advertise-tags",
                             scratch.AdvertiseTagsRaw,
                             "comma-separated ACL tags to request for this node (e.g. tag:edge)");
+    CLI::Option* advertiseRoutes = command->add_option(
+        "--advertise-routes",
+        scratch.AdvertiseRoutesRaw,
+        "comma-separated CIDR subnets to advertise to the tailnet (e.g. 192.168.1.0/24)");
+    CLI::Option* advertiseExitNode =
+        command->add_flag("--advertise-exit-node",
+                          target.AdvertiseExitNode,
+                          "offer to be an exit node for outbound internet traffic from the tailnet")
+            ->capture_default_str();
+    CLI::Option* acceptRoutes =
+        command->add_flag("--accept-routes",
+                          target.AcceptRoutes,
+                          "accept subnet routes advertised by other nodes")
+            ->capture_default_str();
+    CLI::Option* snatSubnetRoutes =
+        command->add_flag("--snat-subnet-routes",
+                          target.SnatSubnetRoutes,
+                          "source NAT traffic forwarded to advertised subnet routes")
+            ->capture_default_str();
+    CLI::Option* allowLanAccess =
+        command->add_flag("--exit-node-allow-lan-access",
+                          target.ExitNodeAllowLanAccess,
+                          "allow direct access to local LAN when routing traffic via an exit node")
+            ->capture_default_str();
     command->add_flag("--reset", target.Reset, "Reset unspecified settings to their defaults");
     command->callback(
         [&result,
@@ -224,6 +285,11 @@ void RegisterSessionFlags(CLI::App* command,
          shieldsUp,
          loginServer,
          advertiseTags,
+         advertiseRoutes,
+         advertiseExitNode,
+         acceptRoutes,
+         snatSubnetRoutes,
+         allowLanAccess,
          selectedCommand,
          foreground]()
         {
@@ -234,9 +300,18 @@ void RegisterSessionFlags(CLI::App* command,
             target.ShieldsUpSet = shieldsUp->count() != 0;
             target.LoginServerSet = loginServer->count() != 0;
             target.AdvertiseTagsSet = advertiseTags->count() != 0;
+            target.AdvertiseRoutesSet = advertiseRoutes->count() != 0;
+            target.AdvertiseExitNodeSet = advertiseExitNode->count() != 0;
+            target.AcceptRoutesSet = acceptRoutes->count() != 0;
+            target.SnatSubnetRoutesSet = snatSubnetRoutes->count() != 0;
+            target.ExitNodeAllowLanAccessSet = allowLanAccess->count() != 0;
             if (target.AdvertiseTagsSet)
             {
                 target.AdvertiseTags = ParseAdvertiseTags(scratch.AdvertiseTagsRaw);
+            }
+            if (target.AdvertiseRoutesSet)
+            {
+                target.AdvertiseRoutes = ParseAdvertiseRoutes(scratch.AdvertiseRoutesRaw);
             }
             if (foreground)
             {
@@ -252,6 +327,11 @@ struct ParserScratch
     SessionFlagsScratch DaemonScratch;
     bool SetShieldsUp = false;
     std::string SetAdvertiseTagsRaw;
+    std::string SetAdvertiseRoutesRaw;
+    bool SetAdvertiseExitNode = false;
+    bool SetAcceptRoutes = false;
+    bool SetSnatSubnetRoutes = true;
+    bool SetExitNodeAllowLanAccess = false;
 };
 
 void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
@@ -370,9 +450,37 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         "--advertise-tags",
         scratch.SetAdvertiseTagsRaw,
         "comma-separated ACL tags to request for this node (empty to clear)");
-    set->require_option(1, 6);
+    CLI::Option* setRoutesOpt = set->add_option(
+        "--advertise-routes",
+        scratch.SetAdvertiseRoutesRaw,
+        "comma-separated CIDR subnets to advertise (empty to clear)");
+    CLI::Option* setAdvertiseExitNodeOpt = set->add_flag(
+        "--advertise-exit-node",
+        scratch.SetAdvertiseExitNode,
+        "offer to be an exit node for outbound internet traffic from the tailnet");
+    CLI::Option* setAcceptRoutesOpt = set->add_flag(
+        "--accept-routes",
+        scratch.SetAcceptRoutes,
+        "accept subnet routes advertised by other nodes");
+    CLI::Option* setSnatSubnetRoutesOpt = set->add_flag(
+        "--snat-subnet-routes",
+        scratch.SetSnatSubnetRoutes,
+        "source NAT traffic forwarded to advertised subnet routes");
+    CLI::Option* setAllowLanOpt = set->add_flag(
+        "--exit-node-allow-lan-access",
+        scratch.SetExitNodeAllowLanAccess,
+        "allow direct access to local LAN when routing traffic via an exit node");
+    set->require_option(1, 11);
     set->callback(
-        [&result, &scratch, setShieldsUpOpt, setTagsOpt]()
+        [&result,
+         &scratch,
+         setShieldsUpOpt,
+         setTagsOpt,
+         setRoutesOpt,
+         setAdvertiseExitNodeOpt,
+         setAcceptRoutesOpt,
+         setSnatSubnetRoutesOpt,
+         setAllowLanOpt]()
         {
             if (setShieldsUpOpt->count() != 0)
             {
@@ -381,6 +489,26 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
             if (setTagsOpt->count() != 0)
             {
                 result.Set.AdvertiseTags = ParseAdvertiseTags(scratch.SetAdvertiseTagsRaw);
+            }
+            if (setRoutesOpt->count() != 0)
+            {
+                result.Set.AdvertiseRoutes = ParseAdvertiseRoutes(scratch.SetAdvertiseRoutesRaw);
+            }
+            if (setAdvertiseExitNodeOpt->count() != 0)
+            {
+                result.Set.AdvertiseExitNode = scratch.SetAdvertiseExitNode;
+            }
+            if (setAcceptRoutesOpt->count() != 0)
+            {
+                result.Set.AcceptRoutes = scratch.SetAcceptRoutes;
+            }
+            if (setSnatSubnetRoutesOpt->count() != 0)
+            {
+                result.Set.SnatSubnetRoutes = scratch.SetSnatSubnetRoutes;
+            }
+            if (setAllowLanOpt->count() != 0)
+            {
+                result.Set.ExitNodeAllowLanAccess = scratch.SetExitNodeAllowLanAccess;
             }
             result.SelectedCommand = Command::Set;
         });
@@ -470,7 +598,8 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments)
     for (const std::string& argument : arguments)
     {
         if (argument == "--exit-node=" || argument == "--tailgate=" ||
-            argument == "--login-server=" || argument == "--advertise-tags=")
+            argument == "--login-server=" || argument == "--advertise-tags=" ||
+            argument == "--advertise-routes=")
         {
             storage.emplace_back(argument.substr(0, argument.size() - 1));
             storage.emplace_back("");

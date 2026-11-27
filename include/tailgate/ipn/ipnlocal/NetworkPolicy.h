@@ -18,7 +18,9 @@ struct PolicyChange
 class NetworkPolicy final
 {
 public:
-    explicit NetworkPolicy(std::string exitNode);
+    explicit NetworkPolicy(std::string exitNode,
+                           bool acceptRoutes = true,
+                           bool exitNodeAllowLanAccess = false);
     [[nodiscard]] PolicyChange Apply(const types::netmap::NetworkConfig& config);
     [[nodiscard]] const types::netmap::NetworkConfig& Network() const noexcept;
     [[nodiscard]] const wgengine::router::Config& Routes() const noexcept;
@@ -26,6 +28,8 @@ public:
 
 private:
     std::string m_exitNode;
+    bool m_acceptRoutes = true;
+    bool m_exitNodeAllowLanAccess = false;
     types::netmap::NetworkConfig m_network;
     wgengine::router::Config m_routes;
     std::optional<std::size_t> m_exitPeer;

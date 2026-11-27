@@ -22,6 +22,11 @@ bool ModeControl::Reload()
         next->ExitNode != m_settings->ExitNode || next->AcceptDns != m_settings->AcceptDns ||
         next->ShieldsUp != m_settings->ShieldsUp || next->LoginServer != m_settings->LoginServer ||
         next->AdvertiseTags != m_settings->AdvertiseTags ||
+        next->AdvertiseRoutes != m_settings->AdvertiseRoutes ||
+        next->AdvertiseExitNode != m_settings->AdvertiseExitNode ||
+        next->AcceptRoutes != m_settings->AcceptRoutes ||
+        next->SnatSubnetRoutes != m_settings->SnatSubnetRoutes ||
+        next->ExitNodeAllowLanAccess != m_settings->ExitNodeAllowLanAccess ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
         next->ExposePort != m_settings->ExposePort ||
@@ -108,6 +113,11 @@ bool ModeControl::Reload()
         next->ExitNode != m_settings->ExitNode || next->AcceptDns != m_settings->AcceptDns ||
         next->ShieldsUp != m_settings->ShieldsUp || next->LoginServer != m_settings->LoginServer ||
         next->AdvertiseTags != m_settings->AdvertiseTags ||
+        next->AdvertiseRoutes != m_settings->AdvertiseRoutes ||
+        next->AdvertiseExitNode != m_settings->AdvertiseExitNode ||
+        next->AcceptRoutes != m_settings->AcceptRoutes ||
+        next->SnatSubnetRoutes != m_settings->SnatSubnetRoutes ||
+        next->ExitNodeAllowLanAccess != m_settings->ExitNodeAllowLanAccess ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
         next->ExposePort != m_settings->ExposePort ||

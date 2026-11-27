@@ -5,6 +5,7 @@ tailgate_add_library(
     IpAddress.cpp
     IpRange.cpp
     Ipv4Address.cpp
+    PortMapper.cpp
 )
 
 add_subdirectory(dns)

@@ -4,6 +4,7 @@
 #include <deque>
 #include <format>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -125,6 +126,8 @@ public:
         }
         tailgate::types::netmap::NetworkConfig network;
         network.Peers(std::move(configs));
+        const std::optional<std::size_t> exit =
+            ExitNode.empty() ? std::nullopt : network.FindExitNode(ExitNode, true);
         if (!destination)
         {
             const auto envelope = tailgate::net::packet::ParseIpEnvelope(packet);
@@ -132,13 +135,9 @@ public:
             {
                 return nullptr;
             }
-            // IPv6 node routing is shared by hosted and normal Core consumers.
-            // IPv6 subnet/default routes are not represented in this netmap yet.
-            const auto node = network.FindPeerAddress(envelope->Destination);
-            return node ? Routes[*node] : nullptr;
+            const auto route = network.FindRoute(envelope->Destination, exit);
+            return route ? Routes[*route] : nullptr;
         }
-        const std::optional<std::size_t> exit =
-            ExitNode.empty() ? std::nullopt : network.FindExitNode(ExitNode, true);
         const std::optional<std::size_t> route = network.FindRoute(*destination, exit);
         return route ? Routes[*route] : nullptr;
     }
@@ -329,6 +328,14 @@ std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::Start(const Bytes
 WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const Bytes32& source,
                                                         const std::vector<std::uint8_t>& packet)
 {
+    return Receive(source, packet, {});
+}
+
+WireGuardRouter::ReceiveResult
+WireGuardRouter::Receive(const Bytes32& source,
+                         const std::vector<std::uint8_t>& packet,
+                         std::span<const std::uint8_t> sourceEndpoint)
+{
     Impl::Peer* peer = m_impl->FindPeer(source);
     if (peer == nullptr)
     {
@@ -336,7 +343,7 @@ WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const Bytes32& source,
         return {};
     }
     std::optional<WireGuardTunnel::ReceivedPacket> received =
-        m_impl->Tunnel.ProcessPacket(peer->TunnelPeer, packet);
+        m_impl->Tunnel.ProcessPacket(peer->TunnelPeer, packet, sourceEndpoint);
     if (!received)
     {
         const unsigned type = packet.empty() ? 0U : packet.front();
@@ -359,7 +366,15 @@ WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const Bytes32& source,
 
 WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const std::vector<std::uint8_t>& packet)
 {
-    std::optional<WireGuardTunnel::ReceivedPacket> received = m_impl->Tunnel.ProcessPacket(packet);
+    return Receive(packet, {});
+}
+
+WireGuardRouter::ReceiveResult
+WireGuardRouter::Receive(const std::vector<std::uint8_t>& packet,
+                         std::span<const std::uint8_t> sourceEndpoint)
+{
+    std::optional<WireGuardTunnel::ReceivedPacket> received =
+        m_impl->Tunnel.ProcessPacket(packet, sourceEndpoint);
     if (!received)
     {
         return {};

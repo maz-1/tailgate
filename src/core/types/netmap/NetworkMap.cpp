@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <ranges>
 #include <string_view>
 
 #include <tailgate/base/Strings.h>
@@ -52,6 +53,87 @@ std::optional<std::size_t> NetworkConfig::FindRoute(std::uint32_t destination,
                 result = index;
                 bestPrefixLength = prefix.PrefixLength();
             }
+        }
+    }
+    if (result)
+    {
+        return result;
+    }
+    if (exitNode && *exitNode < m_peers.size() && m_peers[*exitNode].ExitNodeOption())
+    {
+        return exitNode;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> NetworkConfig::FindRoute(const tailgate::net::IpAddress& destination,
+                                                    std::optional<std::size_t> exitNode,
+                                                    bool acceptRoutes) const
+{
+    static const tailgate::net::packet::IpPrefix kTailnetV4 =
+        *tailgate::net::packet::IpPrefix::TryParse("100.64.0.0/10");
+    static const tailgate::net::packet::IpPrefix kTailnetV6 =
+        *tailgate::net::packet::IpPrefix::TryParse("fd7a:115c:a1e0::/48");
+
+    const auto isPeerHostAddress = [&](const PeerConfig& peer)
+    {
+        if (tailgate::net::IpAddress::TryParse(peer.Address()) == destination)
+        {
+            return true;
+        }
+        return std::ranges::any_of(peer.Addresses(),
+                                   [&](const std::string& addr)
+                                   {
+                                       return tailgate::net::IpAddress::TryParse(addr) == destination;
+                                   });
+    };
+    const auto isTailnetPrefix = [&](const tailgate::net::packet::IpPrefix& prefix)
+    {
+        if (prefix.Family() == tailgate::net::AddressFamily::Ipv4)
+        {
+            return !prefix.IsDefault() && prefix.PrefixLength() >= kTailnetV4.PrefixLength() &&
+                   kTailnetV4.Contains(prefix.Network());
+        }
+        return !prefix.IsDefault() && prefix.PrefixLength() >= kTailnetV6.PrefixLength() &&
+               kTailnetV6.Contains(prefix.Network());
+    };
+
+    std::optional<std::size_t> result;
+    int bestPrefixLength = -1;
+    for (std::size_t index = 0; index < m_peers.size(); ++index)
+    {
+        const PeerConfig& peer = m_peers[index];
+        const auto checkPrefix = [&](const tailgate::net::packet::IpPrefix& prefix)
+        {
+            if (prefix.IsDefault() && exitNode != index)
+            {
+                return;
+            }
+            if (!acceptRoutes && !prefix.IsDefault() && !isTailnetPrefix(prefix) &&
+                !isPeerHostAddress(peer))
+            {
+                return;
+            }
+            if (prefix.Contains(destination) &&
+                static_cast<int>(prefix.PrefixLength()) > bestPrefixLength)
+            {
+                result = index;
+                bestPrefixLength = static_cast<int>(prefix.PrefixLength());
+            }
+        };
+        for (const tailgate::net::packet::IpPrefix& prefix : peer.AllowedIpPrefixes())
+        {
+            checkPrefix(prefix);
+        }
+        for (const tailgate::net::packet::Ipv4Prefix& prefix : peer.AllowedPrefixes())
+        {
+            checkPrefix(tailgate::net::packet::IpPrefix::FromIpv4(prefix));
+        }
+        if (bestPrefixLength < 0 && isPeerHostAddress(peer))
+        {
+            result = index;
+            bestPrefixLength =
+                destination.Family() == tailgate::net::AddressFamily::Ipv4 ? 32 : 128;
         }
     }
     if (result)

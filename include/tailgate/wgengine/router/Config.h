@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include <tailgate/net/packet/IpPrefix.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/netmap/NetworkMap.h>
 
@@ -13,6 +14,8 @@ struct ConfigOptions
 {
     std::vector<tailgate::net::packet::Ipv4Prefix> AdditionalRoutes;
     bool RouteAllTraffic = false;
+    bool AcceptRoutes = true;
+    bool ExitNodeAllowLanAccess = false;
 };
 
 class Config final
@@ -25,10 +28,12 @@ public:
 
     [[nodiscard]] const std::vector<std::string>& LocalAddresses() const noexcept;
     [[nodiscard]] const std::vector<tailgate::net::packet::Ipv4Prefix>& Routes() const noexcept;
+    [[nodiscard]] const std::vector<tailgate::net::packet::IpPrefix>& RoutesV6() const noexcept;
 
 private:
     std::vector<std::string> m_localAddresses;
     std::vector<tailgate::net::packet::Ipv4Prefix> m_routes;
+    std::vector<tailgate::net::packet::IpPrefix> m_routesV6;
 };
 
 } // namespace tailgate::wgengine::router

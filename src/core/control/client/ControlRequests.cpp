@@ -40,6 +40,20 @@ void HostInfo::ApplySessionConfig(HostInfo config)
             m_requestTags.push_back(std::move(tag));
         }
     }
+    for (std::string& ip : config.m_routableIps)
+    {
+        if (std::find(m_routableIps.begin(), m_routableIps.end(), ip) == m_routableIps.end())
+        {
+            m_routableIps.push_back(std::move(ip));
+        }
+    }
+    m_netInfoMappingVariesByDestIp = config.m_netInfoMappingVariesByDestIp;
+    m_netInfoWorkingIpv6 = config.m_netInfoWorkingIpv6;
+    m_netInfoOsHasIpv6 = config.m_netInfoOsHasIpv6;
+    m_netInfoWorkingUdp = config.m_netInfoWorkingUdp;
+    m_netInfoUpnp = config.m_netInfoUpnp;
+    m_netInfoPmp = config.m_netInfoPmp;
+    m_netInfoPcp = config.m_netInfoPcp;
     m_wireIngress = m_wireIngress || config.m_wireIngress;
     m_ingressEnabled = m_ingressEnabled || config.m_ingressEnabled;
 }
@@ -66,6 +80,28 @@ void HostInfo::AddService(HostService service)
 void HostInfo::SetRequestTags(std::vector<std::string> requestTags)
 {
     m_requestTags = std::move(requestTags);
+}
+
+void HostInfo::SetRoutableIps(std::vector<std::string> routableIps)
+{
+    m_routableIps = std::move(routableIps);
+}
+
+void HostInfo::SetNetInfo(bool mappingVariesByDestIp,
+                          bool workingIpv6,
+                          bool osHasIpv6,
+                          bool workingUdp,
+                          bool upnp,
+                          bool pmp,
+                          bool pcp) noexcept
+{
+    m_netInfoMappingVariesByDestIp = mappingVariesByDestIp;
+    m_netInfoWorkingIpv6 = workingIpv6;
+    m_netInfoOsHasIpv6 = osHasIpv6;
+    m_netInfoWorkingUdp = workingUdp;
+    m_netInfoUpnp = upnp;
+    m_netInfoPmp = pmp;
+    m_netInfoPcp = pcp;
 }
 
 void HostInfo::SetIngress(bool wireIngress, bool ingressEnabled) noexcept
@@ -117,6 +153,11 @@ const std::vector<HostService>& HostInfo::Services() const noexcept
 const std::vector<std::string>& HostInfo::RequestTags() const noexcept
 {
     return m_requestTags;
+}
+
+const std::vector<std::string>& HostInfo::RoutableIps() const noexcept
+{
+    return m_routableIps;
 }
 
 bool HostInfo::WireIngress() const noexcept
@@ -237,6 +278,10 @@ nlohmann::json EncodeHost(const HostInfo& host, int preferredDerp)
     if (!host.RequestTags().empty())
     {
         result["RequestTags"] = host.RequestTags();
+    }
+    if (!host.RoutableIps().empty())
+    {
+        result["RoutableIPs"] = host.RoutableIps();
     }
     return result;
 }

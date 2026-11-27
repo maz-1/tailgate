@@ -198,3 +198,46 @@ TEST(Given_LinuxUdpSocketFactory, When_DestinationIsUnavailable_Then_TypedResult
 
     EXPECT_EQ(result, tailgate::types::nettype::SocketIoResult::Unavailable);
 }
+
+TEST(Given_LinuxUdpSocketFactory, When_SendingAndReceivingBatches_Then_AllDatagramsRoundTrip)
+{
+    auto registry = std::make_shared<tailgate::linux_frontend::event::EventRegistry>();
+    tailgate::linux_frontend::impl::UdpSocketFactory factory(registry);
+    const std::unique_ptr<tailgate::types::nettype::UdpSocket> receiver =
+        factory.OpenUdpSocket(tailgate::types::nettype::UdpSocketOptions{
+            .BindEndpoint = tailgate::net::Endpoint(Loopback, 0),
+            .NetworkInterface = std::nullopt,
+            .ReadinessToken = {},
+        });
+    const std::unique_ptr<tailgate::types::nettype::UdpSocket> sender =
+        factory.OpenUdpSocket(tailgate::types::nettype::UdpSocketOptions{
+            .BindEndpoint = tailgate::net::Endpoint(Loopback, 0),
+            .NetworkInterface = std::nullopt,
+            .ReadinessToken = {},
+        });
+    ASSERT_NE(receiver, nullptr);
+    ASSERT_NE(sender, nullptr);
+
+    const std::vector<std::uint8_t> first{10, 20, 30};
+    const std::vector<std::uint8_t> second{40, 50, 60, 70};
+    const std::vector<tailgate::types::nettype::UdpOutboundDatagram> outbound{
+        {.Destination = receiver->LocalEndpoint(), .Payload = first},
+        {.Destination = receiver->LocalEndpoint(), .Payload = second},
+    };
+    tailgate::types::nettype::SocketIoResult sendStatus =
+        tailgate::types::nettype::SocketIoResult::Closed;
+    EXPECT_EQ(sender->TrySendBatch(outbound, sendStatus), 2U);
+    EXPECT_EQ(sendStatus, tailgate::types::nettype::SocketIoResult::Complete);
+
+    std::vector<tailgate::types::nettype::UdpDatagram> received;
+    tailgate::types::nettype::SocketIoResult recvStatus =
+        tailgate::types::nettype::SocketIoResult::Closed;
+    const std::size_t receivedCount =
+        receiver->TryReceiveBatch(8, MaximumDatagramSize, received, recvStatus);
+    ASSERT_EQ(receivedCount, 2U);
+    ASSERT_EQ(received.size(), 2U);
+    EXPECT_EQ(received[0].Payload, first);
+    EXPECT_EQ(received[1].Payload, second);
+    EXPECT_EQ(recvStatus, tailgate::types::nettype::SocketIoResult::WouldBlock);
+    EXPECT_FALSE(tailgate::linux_frontend::impl::ProbeUdpGsoSupport(-1));
+}

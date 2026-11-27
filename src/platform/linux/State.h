@@ -46,6 +46,11 @@ struct SettingsState
     bool ShieldsUp = false;
     std::string LoginServer;
     std::vector<std::string> AdvertiseTags;
+    std::vector<std::string> AdvertiseRoutes;
+    bool AdvertiseExitNode = false;
+    bool AcceptRoutes = false;
+    bool SnatSubnetRoutes = true;
+    bool ExitNodeAllowLanAccess = false;
     int FunnelPort = 0;
     int FunnelLocalPort = 0;
     int ExposePort = 0;

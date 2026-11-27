@@ -14,9 +14,11 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "NetlinkRouter.h"
 #include "UniqueFd.h"
 
 #include "CancellableWait.h"
+#include "HttpProxy.h"
 #include "TcpResolver.h"
 #include "TcpSocketBinder.h"
 
@@ -45,8 +47,12 @@ TcpStream::TcpStream(TcpResolver& resolver,
     }
 
     ThrowIfCancelled(cancellation);
-    const auto results =
-        resolver.Resolve(host, service, std::chrono::seconds(connectTimeoutSeconds), cancellation);
+    const std::optional<HttpProxyEndpoint> proxy =
+        ResolveHttpProxyFromEnv(host, service == "443" || service == "8443");
+    const std::string& connectHost = proxy ? proxy->Host : host;
+    const std::string& connectService = proxy ? proxy->Port : service;
+    const auto results = resolver.Resolve(
+        connectHost, connectService, std::chrono::seconds(connectTimeoutSeconds), cancellation);
     UniqueFd connected;
     for (const auto& entry : results)
     {
@@ -57,6 +63,7 @@ TcpStream::TcpStream(TcpResolver& resolver,
         {
             continue;
         }
+        tailgate::linux_frontend::ApplySocketFwMark(candidate.Fd);
         if (!interfaceName.empty())
         {
             binder.BindToInterface(candidate.Fd, interfaceName);
@@ -104,6 +111,98 @@ TcpStream::TcpStream(TcpResolver& resolver,
     {
         throw std::runtime_error("failed to enable TCP_NODELAY: " +
                                  std::string(std::strerror(errno)));
+    }
+
+    if (proxy)
+    {
+        const std::string connectReq =
+            BuildConnectRequest(host, service, proxy->BasicAuthorization);
+        std::size_t sentOffset = 0;
+        while (sentOffset < connectReq.size())
+        {
+            ThrowIfCancelled(cancellation);
+            const ssize_t n = send(m_fd,
+                                   connectReq.data() + sentOffset,
+                                   connectReq.size() - sentOffset,
+                                   MSG_NOSIGNAL);
+            if (n > 0)
+            {
+                sentOffset += static_cast<std::size_t>(n);
+                continue;
+            }
+            if (n < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            {
+                WaitForSocket(
+                    m_fd, POLLOUT, std::chrono::seconds(connectTimeoutSeconds), cancellation);
+                continue;
+            }
+            throw std::runtime_error("HTTP CONNECT send failed");
+        }
+
+        std::string headers;
+        std::array<char, 2048> peekBuf{};
+        std::size_t headerEnd = std::string::npos;
+        while (headers.size() < 8192)
+        {
+            ThrowIfCancelled(cancellation);
+            const ssize_t peeked = recv(m_fd, peekBuf.data(), peekBuf.size(), MSG_PEEK);
+            if (peeked < 0)
+            {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                {
+                    WaitForSocket(
+                        m_fd, POLLIN, std::chrono::seconds(connectTimeoutSeconds), cancellation);
+                    continue;
+                }
+                throw std::runtime_error("HTTP CONNECT response read failed");
+            }
+            if (peeked == 0)
+            {
+                throw std::runtime_error("HTTP CONNECT proxy closed connection");
+            }
+            const std::size_t searchStart = headers.size();
+            const std::string_view peekView(peekBuf.data(), static_cast<std::size_t>(peeked));
+            std::string combined = headers;
+            combined.append(peekView);
+            headerEnd = combined.find("\r\n\r\n");
+            const std::size_t toConsume =
+                headerEnd == std::string::npos
+                    ? static_cast<std::size_t>(peeked)
+                    : (headerEnd + 4 - searchStart);
+            std::vector<char> drain(toConsume);
+            std::size_t drained = 0;
+            while (drained < toConsume)
+            {
+                const ssize_t r = recv(m_fd, drain.data() + drained, toConsume - drained, 0);
+                if (r <= 0)
+                {
+                    throw std::runtime_error("HTTP CONNECT drain failed");
+                }
+                drained += static_cast<std::size_t>(r);
+            }
+            headers.append(drain.data(), drained);
+            if (headerEnd != std::string::npos)
+            {
+                break;
+            }
+        }
+        if (headerEnd == std::string::npos || ParseConnectStatusCode(headers) != 200)
+        {
+            throw std::runtime_error(
+                std::format("HTTP CONNECT proxy {}:{} rejected tunnel to {}:{}",
+                            proxy->Host,
+                            proxy->Port,
+                            host,
+                            service));
+        }
     }
 
     (void)connected.Release();

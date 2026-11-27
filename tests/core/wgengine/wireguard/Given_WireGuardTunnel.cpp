@@ -329,3 +329,48 @@ TEST(Given_WireGuardTunnel,
     EXPECT_EQ(received->Peer, secondPeer);
     EXPECT_TRUE(received->SessionEstablished);
 }
+
+TEST(Given_WireGuardTunnel, When_ResponderIsUnderLoad_Then_CookieReplyCompletesHandshake)
+{
+    WireGuardTunnel::Key initiatorPrivateKey{};
+    initiatorPrivateKey[1] = 1;
+    WireGuardTunnel::Key responderPrivateKey{};
+    responderPrivateKey[1] = 2;
+
+    WireGuardTunnel initiator(initiatorPrivateKey);
+    WireGuardTunnel responder(responderPrivateKey);
+    const WireGuardTunnel::PeerId initiatorPeer =
+        initiator.AddPeer(tailgate::crypto::X25519PublicFromPrivate(responderPrivateKey));
+    const WireGuardTunnel::PeerId responderPeer =
+        responder.AddPeer(tailgate::crypto::X25519PublicFromPrivate(initiatorPrivateKey));
+
+    responder.SetUnderLoad(true);
+    EXPECT_TRUE(responder.UnderLoad());
+
+    const std::array<std::uint8_t, 6> endpoint{192, 0, 2, 10, 0xA2, 0xA9};
+    const std::vector<std::uint8_t> init1 = initiator.CreateHandshake(initiatorPeer);
+
+    // Corrupted mac1 under load is rejected immediately
+    std::vector<std::uint8_t> badMac1 = init1;
+    badMac1[badMac1.size() - 20] ^= 0xFF;
+    EXPECT_FALSE(responder.ProcessPacket(responderPeer, badMac1, endpoint).has_value());
+
+    // Valid mac1 without mac2 triggers a 64-byte cookie reply (type 3)
+    const auto cookieReply = responder.ProcessPacket(responderPeer, init1, endpoint);
+    ASSERT_TRUE(cookieReply.has_value());
+    EXPECT_FALSE(cookieReply->SessionEstablished);
+    ASSERT_EQ(cookieReply->Reply.size(), 64U);
+    EXPECT_EQ(cookieReply->Reply[0], 3U);
+
+    // Initiator consumes cookie reply and re-initiates with valid mac2
+    ASSERT_TRUE(initiator.ProcessPacket(initiatorPeer, cookieReply->Reply).has_value());
+    const std::vector<std::uint8_t> init2 = initiator.CreateHandshake(initiatorPeer);
+    const auto response = responder.ProcessPacket(responderPeer, init2, endpoint);
+    ASSERT_TRUE(response.has_value());
+    EXPECT_TRUE(response->SessionEstablished);
+    ASSERT_FALSE(response->Reply.empty());
+
+    const auto completion = initiator.ProcessPacket(initiatorPeer, response->Reply);
+    ASSERT_TRUE(completion.has_value());
+    EXPECT_TRUE(responder.ProcessPacket(responderPeer, completion->Reply).has_value());
+}

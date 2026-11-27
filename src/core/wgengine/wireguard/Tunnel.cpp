@@ -1,8 +1,10 @@
 #include "tailgate/wgengine/wireguard/Tunnel.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <stdexcept>
 
 #include <sodium.h>
@@ -33,6 +35,8 @@ namespace
 
 constexpr std::size_t WireGuardCounterSize = 8;
 constexpr std::size_t WireGuardPaddingAlignment = 16;
+constexpr std::uint32_t HandshakeLoadWindowMs = 1000U;
+constexpr std::uint32_t HandshakeRateThresholdPerSecond = 32U;
 constexpr std::uint8_t Ipv4Version = 4;
 constexpr std::uint8_t Ipv6Version = 6;
 constexpr std::size_t Ipv4MinimumHeaderSize = 4;
@@ -257,9 +261,73 @@ public:
         return Peers[id];
     }
 
+    [[nodiscard]] bool RecordHandshakeAndIsUnderLoad() noexcept
+    {
+        const std::uint32_t now = wireguard_sys_now();
+        if (HandshakeWindowStartMs == 0 || (now - HandshakeWindowStartMs) >= HandshakeLoadWindowMs)
+        {
+            HandshakeWindowStartMs = now;
+            HandshakeWindowCount = 1;
+        }
+        else
+        {
+            ++HandshakeWindowCount;
+        }
+        return ManualUnderLoad || HandshakeWindowCount > HandshakeRateThresholdPerSecond;
+    }
+
+    [[nodiscard]] std::optional<std::vector<std::uint8_t>>
+    CheckUnderLoadAndBuildCookieReply(wireguard_device* device,
+                                      const std::vector<std::uint8_t>& packet,
+                                      const message_handshake_initiation& initiation,
+                                      std::span<const std::uint8_t> sourceEndpoint,
+                                      bool& mac1Valid) const
+    {
+        constexpr std::size_t Mac1CoveredLength =
+            sizeof(message_handshake_initiation) - (2 * WIREGUARD_COOKIE_LEN);
+        constexpr std::size_t Mac2CoveredLength =
+            sizeof(message_handshake_initiation) - WIREGUARD_COOKIE_LEN;
+        mac1Valid = wireguard_check_mac1(
+            device, packet.data(), Mac1CoveredLength, initiation.mac1);
+        if (!mac1Valid)
+        {
+            return std::nullopt;
+        }
+        std::array<std::uint8_t, 18> sourceStorage{};
+        std::size_t sourceLength = 6;
+        if (!sourceEndpoint.empty())
+        {
+            sourceLength = std::min(sourceEndpoint.size(), sourceStorage.size());
+            std::copy_n(sourceEndpoint.begin(), sourceLength, sourceStorage.begin());
+        }
+        if (wireguard_check_mac2(device,
+                                 packet.data(),
+                                 Mac2CoveredLength,
+                                 sourceStorage.data(),
+                                 sourceLength,
+                                 initiation.mac2))
+        {
+            return std::vector<std::uint8_t>{};
+        }
+        message_cookie_reply reply{};
+        wireguard_create_cookie_reply(device,
+                                      &reply,
+                                      initiation.mac1,
+                                      initiation.sender,
+                                      sourceStorage.data(),
+                                      sourceLength);
+        return std::vector<std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(&reply),
+            reinterpret_cast<const std::uint8_t*>(&reply) + sizeof(reply));
+    }
+
     Key PrivateKey;
     std::vector<std::unique_ptr<wireguard_device>> Devices;
     std::vector<PeerReference> Peers;
+    bool ManualUnderLoad = false;
+    std::uint32_t HandshakeWindowStartMs = 0;
+    std::uint32_t HandshakeWindowCount = 0;
+    std::vector<std::uint8_t> EncryptScratch;
 };
 
 WireGuardTunnel::WireGuardTunnel(const Key& privateKey)
@@ -299,6 +367,17 @@ void WireGuardTunnel::ActivatePeer(PeerId peerId)
     Implementation->GetPeer(peerId).Peer()->active = true;
 }
 
+void WireGuardTunnel::SetUnderLoad(bool underLoad) noexcept
+{
+    Implementation->ManualUnderLoad = underLoad;
+}
+
+bool WireGuardTunnel::UnderLoad() const noexcept
+{
+    return Implementation->ManualUnderLoad ||
+           Implementation->HandshakeWindowCount > HandshakeRateThresholdPerSecond;
+}
+
 std::vector<std::uint8_t> WireGuardTunnel::CreateHandshake(PeerId peerId)
 {
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
@@ -308,6 +387,8 @@ std::vector<std::uint8_t> WireGuardTunnel::CreateHandshake(PeerId peerId)
     {
         throw std::runtime_error("Failed to create WireGuard handshake.");
     }
+    std::memcpy(peer.handshake_mac1, message.mac1, WIREGUARD_COOKIE_LEN);
+    peer.handshake_mac1_valid = true;
     peer.send_handshake = false;
     peer.last_initiation_tx = wireguard_sys_now();
     return {reinterpret_cast<const std::uint8_t*>(&message),
@@ -322,6 +403,14 @@ bool WireGuardTunnel::IsPacket(std::span<const std::uint8_t> packet) noexcept
 std::optional<WireGuardTunnel::ReceivedPacket>
 WireGuardTunnel::ProcessPacket(PeerId peerId, const std::vector<std::uint8_t>& packet)
 {
+    return ProcessPacket(peerId, packet, {});
+}
+
+std::optional<WireGuardTunnel::ReceivedPacket>
+WireGuardTunnel::ProcessPacket(PeerId peerId,
+                               const std::vector<std::uint8_t>& packet,
+                               std::span<const std::uint8_t> sourceEndpoint)
+{
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
     wireguard_peer& peer = *reference.Peer();
     const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
@@ -330,6 +419,26 @@ WireGuardTunnel::ProcessPacket(PeerId peerId, const std::vector<std::uint8_t>& p
     {
         message_handshake_initiation initiation{};
         std::memcpy(&initiation, packet.data(), sizeof(initiation));
+        if (Implementation->RecordHandshakeAndIsUnderLoad())
+        {
+            bool mac1Valid = false;
+            std::optional<std::vector<std::uint8_t>> cookieReply =
+                Implementation->CheckUnderLoadAndBuildCookieReply(
+                    reference.Device(), packet, initiation, sourceEndpoint, mac1Valid);
+            if (!mac1Valid || !cookieReply)
+            {
+                return std::nullopt;
+            }
+            if (!cookieReply->empty())
+            {
+                return ReceivedPacket{
+                    .Peer = peerId,
+                    .Plaintext = {},
+                    .Reply = std::move(*cookieReply),
+                    .SessionEstablished = false,
+                };
+            }
+        }
         wireguard_peer* initiatingPeer =
             wireguard_process_initiation_message(reference.Device(), &initiation);
         if (initiatingPeer != &peer)
@@ -369,11 +478,17 @@ WireGuardTunnel::ProcessPacket(PeerId peerId, const std::vector<std::uint8_t>& p
     {
         message_cookie_reply reply{};
         std::memcpy(&reply, packet.data(), sizeof(reply));
-        if (wireguard_process_cookie_message(reference.Device(), &peer, &reply))
+        if (!wireguard_process_cookie_message(reference.Device(), &peer, &reply))
         {
-            peer.send_handshake = true;
+            return std::nullopt;
         }
-        return std::nullopt;
+        peer.send_handshake = true;
+        return ReceivedPacket{
+            .Peer = peerId,
+            .Plaintext = {},
+            .Reply = {},
+            .SessionEstablished = false,
+        };
     }
     if (type != MESSAGE_TRANSPORT_DATA ||
         packet.size() < sizeof(message_transport_data) + WIREGUARD_AUTHTAG_LEN)
@@ -441,12 +556,42 @@ WireGuardTunnel::ProcessPacket(PeerId peerId, const std::vector<std::uint8_t>& p
 std::optional<WireGuardTunnel::ReceivedPacket>
 WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet)
 {
+    return ProcessPacket(packet, {});
+}
+
+std::optional<WireGuardTunnel::ReceivedPacket>
+WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet,
+                               std::span<const std::uint8_t> sourceEndpoint)
+{
     const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
     if (type == MESSAGE_HANDSHAKE_INITIATION &&
         packet.size() == sizeof(message_handshake_initiation))
     {
         message_handshake_initiation initiation{};
         std::memcpy(&initiation, packet.data(), sizeof(initiation));
+        if (Implementation->RecordHandshakeAndIsUnderLoad() && !Implementation->Devices.empty())
+        {
+            bool mac1Valid = false;
+            std::optional<std::vector<std::uint8_t>> cookieReply =
+                Implementation->CheckUnderLoadAndBuildCookieReply(Implementation->Devices.front().get(),
+                                                                  packet,
+                                                                  initiation,
+                                                                  sourceEndpoint,
+                                                                  mac1Valid);
+            if (!mac1Valid || !cookieReply)
+            {
+                return std::nullopt;
+            }
+            if (!cookieReply->empty())
+            {
+                return ReceivedPacket{
+                    .Peer = std::numeric_limits<PeerId>::max(),
+                    .Plaintext = {},
+                    .Reply = std::move(*cookieReply),
+                    .SessionEstablished = false,
+                };
+            }
+        }
         for (const std::unique_ptr<wireguard_device>& device : Implementation->Devices)
         {
             wireguard_peer* peer = wireguard_process_initiation_message(device.get(), &initiation);
@@ -482,7 +627,7 @@ WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet)
     }
     for (PeerId peer = 0; peer < Implementation->Peers.size(); ++peer)
     {
-        if (std::optional<ReceivedPacket> received = ProcessPacket(peer, packet))
+        if (std::optional<ReceivedPacket> received = ProcessPacket(peer, packet, sourceEndpoint))
         {
             return received;
         }
@@ -508,9 +653,10 @@ std::vector<std::uint8_t> WireGuardTunnel::Encrypt(PeerId peerId,
     header->type = MESSAGE_TRANSPORT_DATA;
     header->receiver = keypair->remote_index;
     WriteCounter(header->counter, keypair->sending_counter);
-    std::vector<std::uint8_t> padded(paddedLength, 0);
-    std::copy(plaintext.begin(), plaintext.end(), padded.begin());
-    EncryptTransport(header->enc_packet, padded.data(), padded.size(), *keypair);
+    Implementation->EncryptScratch.assign(paddedLength, 0);
+    std::copy(plaintext.begin(), plaintext.end(), Implementation->EncryptScratch.begin());
+    EncryptTransport(
+        header->enc_packet, Implementation->EncryptScratch.data(), paddedLength, *keypair);
 
     const std::uint32_t now = wireguard_sys_now();
     keypair->last_tx = now;

@@ -17,6 +17,7 @@ struct StunProbeObservation
     std::string RegionCode;
     std::optional<net::Endpoint> Mapped;
     int LatencyMs = 0;
+    std::optional<std::string> MappedV6 = std::nullopt;
 };
 
 [[nodiscard]] std::optional<bool>

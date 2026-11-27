@@ -25,6 +25,10 @@ struct NodeHostOptions
     std::string UnderlayInterface;
     bool AcceptDns = true;
     bool ShieldsUp = false;
+    bool AdvertiseRoutes = false;
+    bool AdvertiseExitNode = false;
+    bool SnatSubnetRoutes = true;
+    bool ExitNodeAllowLanAccess = false;
 #if TAILGATE_ENABLE_FUNNEL
     serve::FunnelConfig Funnel;
     std::string CertificatePem;

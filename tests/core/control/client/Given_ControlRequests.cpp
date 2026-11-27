@@ -356,3 +356,21 @@ TEST(Given_ControlRequests, When_CustomControlServerUrlUsed_Then_AuthAndApproval
                   "100.64.0.7", "https://headscale.example.com:8443"),
               "https://headscale.example.com:8443");
 }
+
+TEST(Given_ControlRequests, When_RoutableIpsAndNetInfoSet_Then_MapRequestIncludesThem)
+{
+    tailgate::control::client::HostInfo host = Host();
+    host.SetRoutableIps({"10.20.0.0/16", "0.0.0.0/0", "::/0"});
+    host.SetNetInfo(true, true, true, true, false, true, false);
+
+    const auto bytes = tailgate::control::client::ControlRequest::BuildMap(
+        "nodekey:test", "discokey:test", host, 1, false, false, {});
+    const std::string request(bytes.begin(), bytes.end());
+
+    EXPECT_NE(request.find("\"RoutableIPs\":[\"10.20.0.0/16\",\"0.0.0.0/0\",\"::/0\"]"),
+              std::string::npos);
+    EXPECT_NE(request.find("\"MappingVariesByDestIP\":true"), std::string::npos);
+    EXPECT_NE(request.find("\"WorkingIPv6\":true"), std::string::npos);
+    EXPECT_NE(request.find("\"PMP\":true"), std::string::npos);
+    EXPECT_NE(request.find("\"PreferredDERP\":1"), std::string::npos);
+}

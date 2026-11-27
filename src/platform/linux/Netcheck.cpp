@@ -20,6 +20,7 @@
 #include <tailgate/crypto/Random.h>
 #include <tailgate/net/stun/Stun.h>
 
+#include "NetlinkRouter.h"
 #include "UniqueFd.h"
 #include "impl/TcpResolver.h"
 
@@ -99,7 +100,8 @@ void DetectLocalAddressFamilies(bool& ipv4Available, bool& ipv6Available) noexce
         {
             const auto& v6 = reinterpret_cast<const sockaddr_in6&>(*entry->ifa_addr);
             const auto& b = v6.sin6_addr.s6_addr;
-            const bool isAllZero = std::all_of(std::begin(b), std::end(b), [](std::uint8_t byte) { return byte == 0; });
+            const bool isAllZero =
+                std::all_of(std::begin(b), std::end(b), [](std::uint8_t byte) { return byte == 0; });
             const bool isLinkLocal = b[0] == 0xFE && (b[1] & 0xC0U) == 0x80U;
             if (!isAllZero && !isLinkLocal && !IN6_IS_ADDR_LOOPBACK(&v6.sin6_addr))
             {
@@ -109,82 +111,22 @@ void DetectLocalAddressFamilies(bool& ipv4Available, bool& ipv6Available) noexce
     }
 }
 
-[[nodiscard]] std::optional<net::Endpoint>
-ProbeStunOnce(const impl::TcpAddress& target, int& latencyMs) noexcept
+struct PendingProbe
 {
-    UniqueFd fd(socket(target.Family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-    if (fd.Fd < 0)
+    enum class Kind
     {
-        return std::nullopt;
-    }
-    StunRandom random;
-    const net::stun::TransactionId txId = net::stun::TransactionId::Generate(random);
-    const std::vector<std::uint8_t> request = txId.BuildBindingRequest();
+        StunV4,
+        StunV6,
+        DerpTcp,
+    };
 
-    const auto start = std::chrono::steady_clock::now();
-    const ssize_t sent = sendto(fd.Fd,
-                                request.data(),
-                                request.size(),
-                                0,
-                                reinterpret_cast<const sockaddr*>(&target.Address),
-                                target.Length);
-    if (sent < 0 || static_cast<std::size_t>(sent) != request.size())
-    {
-        return std::nullopt;
-    }
-
-    pollfd descriptor{.fd = fd.Fd, .events = POLLIN, .revents = 0};
-    const int ready = poll(&descriptor, 1, ProbeTimeoutMs);
-    if (ready <= 0 || (descriptor.revents & POLLIN) == 0)
-    {
-        return std::nullopt;
-    }
-    std::vector<std::uint8_t> buffer(1024);
-    const ssize_t received = recvfrom(fd.Fd, buffer.data(), buffer.size(), 0, nullptr, nullptr);
-    if (received <= 0)
-    {
-        return std::nullopt;
-    }
-    buffer.resize(static_cast<std::size_t>(received));
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    latencyMs = static_cast<int>(std::max<std::int64_t>(1, elapsed.count()));
-    return txId.ParseMappedIpv4Endpoint(buffer);
-}
-
-[[nodiscard]] bool ProbeTcp443Latency(const impl::TcpAddress& target, int& latencyMs) noexcept
-{
-    UniqueFd fd(socket(target.Family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-    if (fd.Fd < 0)
-    {
-        return false;
-    }
-    const auto start = std::chrono::steady_clock::now();
-    const int rc =
-        connect(fd.Fd, reinterpret_cast<const sockaddr*>(&target.Address), target.Length);
-    if (rc != 0 && errno != EINPROGRESS)
-    {
-        return false;
-    }
-    if (rc != 0)
-    {
-        pollfd descriptor{.fd = fd.Fd, .events = POLLOUT, .revents = 0};
-        if (poll(&descriptor, 1, ProbeTimeoutMs) <= 0 || (descriptor.revents & POLLOUT) == 0)
-        {
-            return false;
-        }
-        int soError = 0;
-        socklen_t len = sizeof(soError);
-        if (getsockopt(fd.Fd, SOL_SOCKET, SO_ERROR, &soError, &len) != 0 || soError != 0)
-        {
-            return false;
-        }
-    }
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    latencyMs = static_cast<int>(std::max<std::int64_t>(1, elapsed.count()));
-    return true;
-}
+    Kind ProbeKind = Kind::StunV4;
+    std::size_t TargetIndex = 0;
+    UniqueFd Socket;
+    net::stun::TransactionId TxId;
+    std::chrono::steady_clock::time_point StartedAt{};
+    bool Done = false;
+};
 
 } // namespace
 
@@ -237,6 +179,15 @@ platform::NetcheckReport BuildNetcheckReport(
             if (report.GlobalV4.empty())
             {
                 report.GlobalV4 = obs.Mapped->ToString();
+            }
+        }
+        if (obs.MappedV6 && !obs.MappedV6->empty())
+        {
+            report.Udp = true;
+            report.Ipv6 = true;
+            if (report.GlobalV6.empty())
+            {
+                report.GlobalV6 = *obs.MappedV6;
             }
         }
     }
@@ -306,51 +257,110 @@ platform::NetcheckReport RunNetcheckProbe(const Status& status, bool verbose)
     }
 
     impl::TcpResolver resolver;
-    std::vector<StunProbeObservation> stunObservations;
-    std::vector<platform::DerpLatencyReport> derpLatencies;
+    StunRandom random;
+    std::vector<StunProbeObservation> stunObservations(targets.size());
+    std::vector<platform::DerpLatencyReport> derpLatencies(targets.size());
+    std::vector<PendingProbe> probes;
 
-    for (const StunTarget& target : targets)
+    for (std::size_t idx = 0; idx < targets.size(); ++idx)
     {
-        StunProbeObservation obs;
-        obs.Host = target.Host;
-        obs.RegionId = target.RegionId;
-        obs.RegionCode = target.RegionCode;
-        try
-        {
-            const std::vector<impl::TcpAddress> udpAddrs =
-                resolver.Resolve(target.Host, std::to_string(target.Port), ResolveTimeout, {});
-            for (const impl::TcpAddress& addr : udpAddrs)
-            {
-                if (addr.Family == AF_INET)
-                {
-                    int latencyMs = 0;
-                    obs.Mapped = ProbeStunOnce(addr, latencyMs);
-                    obs.LatencyMs = latencyMs;
-                    break;
-                }
-            }
-        }
-        catch (...)
-        {
-        }
-        stunObservations.push_back(std::move(obs));
+        const StunTarget& target = targets[idx];
+        stunObservations[idx].Host = target.Host;
+        stunObservations[idx].RegionId = target.RegionId;
+        stunObservations[idx].RegionCode = target.RegionCode;
 
-        platform::DerpLatencyReport derp;
-        derp.RegionId = target.RegionId;
-        derp.RegionCode = target.RegionCode;
-        derp.RegionName = target.RegionName;
-        derp.Host = target.Host;
+        derpLatencies[idx].RegionId = target.RegionId;
+        derpLatencies[idx].RegionCode = target.RegionCode;
+        derpLatencies[idx].RegionName = target.RegionName;
+        derpLatencies[idx].Host = target.Host;
+
         try
         {
-            const std::vector<impl::TcpAddress> tcpAddrs =
-                resolver.Resolve(target.Host, "443", ResolveTimeout, {});
-            for (const impl::TcpAddress& addr : tcpAddrs)
+            bool sentV4 = false;
+            bool sentV6 = false;
+            for (const impl::TcpAddress& addr :
+                 resolver.Resolve(target.Host, std::to_string(target.Port), ResolveTimeout, {}))
             {
-                int latencyMs = 0;
-                if (ProbeTcp443Latency(addr, latencyMs))
+                if ((addr.Family == AF_INET && sentV4) || (addr.Family == AF_INET6 && sentV6))
                 {
-                    derp.Reachable = true;
-                    derp.LatencyMs = latencyMs;
+                    continue;
+                }
+                if (addr.Family != AF_INET && addr.Family != AF_INET6)
+                {
+                    continue;
+                }
+                UniqueFd fd(socket(addr.Family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+                if (fd.Fd < 0)
+                {
+                    continue;
+                }
+                ApplySocketFwMark(fd.Fd);
+                const net::stun::TransactionId txId = net::stun::TransactionId::Generate(random);
+                const std::vector<std::uint8_t> req = txId.BuildBindingRequest();
+                const auto started = std::chrono::steady_clock::now();
+                const ssize_t sent = sendto(fd.Fd,
+                                            req.data(),
+                                            req.size(),
+                                            0,
+                                            reinterpret_cast<const sockaddr*>(&addr.Address),
+                                            addr.Length);
+                if (sent == static_cast<ssize_t>(req.size()))
+                {
+                    PendingProbe probe;
+                    probe.ProbeKind = addr.Family == AF_INET ? PendingProbe::Kind::StunV4
+                                                             : PendingProbe::Kind::StunV6;
+                    probe.TargetIndex = idx;
+                    probe.Socket = std::move(fd);
+                    probe.TxId = txId;
+                    probe.StartedAt = started;
+                    probes.push_back(std::move(probe));
+                    if (addr.Family == AF_INET)
+                    {
+                        sentV4 = true;
+                    }
+                    else
+                    {
+                        sentV6 = true;
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+
+        try
+        {
+            for (const impl::TcpAddress& addr :
+                 resolver.Resolve(target.Host, "443", ResolveTimeout, {}))
+            {
+                if (addr.Family != AF_INET && addr.Family != AF_INET6)
+                {
+                    continue;
+                }
+                UniqueFd fd(socket(addr.Family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+                if (fd.Fd < 0)
+                {
+                    continue;
+                }
+                ApplySocketFwMark(fd.Fd);
+                const auto started = std::chrono::steady_clock::now();
+                const int rc =
+                    connect(fd.Fd, reinterpret_cast<const sockaddr*>(&addr.Address), addr.Length);
+                if (rc == 0)
+                {
+                    derpLatencies[idx].Reachable = true;
+                    derpLatencies[idx].LatencyMs = 1;
+                    break;
+                }
+                if (errno == EINPROGRESS)
+                {
+                    PendingProbe probe;
+                    probe.ProbeKind = PendingProbe::Kind::DerpTcp;
+                    probe.TargetIndex = idx;
+                    probe.Socket = std::move(fd);
+                    probe.StartedAt = started;
+                    probes.push_back(std::move(probe));
                     break;
                 }
             }
@@ -358,9 +368,109 @@ platform::NetcheckReport RunNetcheckProbe(const Status& status, bool verbose)
         catch (...)
         {
         }
-        derpLatencies.push_back(std::move(derp));
     }
 
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(ProbeTimeoutMs);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        std::vector<pollfd> fds;
+        std::vector<std::size_t> probeIndices;
+        fds.reserve(probes.size());
+        probeIndices.reserve(probes.size());
+        for (std::size_t i = 0; i < probes.size(); ++i)
+        {
+            if (probes[i].Done || probes[i].Socket.Fd < 0)
+            {
+                continue;
+            }
+            const short events =
+                probes[i].ProbeKind == PendingProbe::Kind::DerpTcp ? POLLOUT : POLLIN;
+            fds.push_back(pollfd{.fd = probes[i].Socket.Fd, .events = events, .revents = 0});
+            probeIndices.push_back(i);
+        }
+        if (fds.empty())
+        {
+            break;
+        }
+        const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (remainingMs.count() <= 0)
+        {
+            break;
+        }
+        const int ready =
+            poll(fds.data(), fds.size(), static_cast<int>(remainingMs.count()));
+        if (ready <= 0)
+        {
+            if (ready < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            break;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        for (std::size_t slot = 0; slot < fds.size(); ++slot)
+        {
+            if (fds[slot].revents == 0)
+            {
+                continue;
+            }
+            PendingProbe& probe = probes[probeIndices[slot]];
+            probe.Done = true;
+            const int rttMs = static_cast<int>(std::max<std::int64_t>(
+                1, std::chrono::duration_cast<std::chrono::milliseconds>(now - probe.StartedAt)
+                       .count()));
+
+            if (probe.ProbeKind == PendingProbe::Kind::DerpTcp)
+            {
+                int soErr = 0;
+                socklen_t len = sizeof(soErr);
+                if (getsockopt(probe.Socket.Fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 &&
+                    soErr == 0)
+                {
+                    derpLatencies[probe.TargetIndex].Reachable = true;
+                    derpLatencies[probe.TargetIndex].LatencyMs = rttMs;
+                }
+            }
+            else if ((fds[slot].revents & POLLIN) != 0)
+            {
+                std::vector<std::uint8_t> buf(1024);
+                const ssize_t n = recvfrom(
+                    probe.Socket.Fd, buf.data(), buf.size(), 0, nullptr, nullptr);
+                if (n > 0)
+                {
+                    buf.resize(static_cast<std::size_t>(n));
+                    if (const auto mapped = probe.TxId.ParseMappedEndpoint(buf))
+                    {
+                        if (mapped->Address.Family() == net::AddressFamily::Ipv4)
+                        {
+                            const auto b = mapped->Address.Bytes();
+                            stunObservations[probe.TargetIndex].Mapped = net::Endpoint(
+                                net::Ipv4Address::FromOctets(b[0], b[1], b[2], b[3]),
+                                mapped->Port);
+                            stunObservations[probe.TargetIndex].LatencyMs = rttMs;
+                        }
+                        else
+                        {
+                            stunObservations[probe.TargetIndex].MappedV6 = mapped->ToString();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::ranges::stable_sort(derpLatencies,
+                             [](const platform::DerpLatencyReport& a,
+                                const platform::DerpLatencyReport& b)
+                             {
+                                 if (a.Reachable != b.Reachable)
+                                 {
+                                     return a.Reachable;
+                                 }
+                                 return a.Reachable && a.LatencyMs < b.LatencyMs;
+                             });
     return BuildNetcheckReport(ipv4Available, ipv6Available, stunObservations, derpLatencies);
 }
 

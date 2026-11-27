@@ -3,6 +3,8 @@ tailgate_add_test_executable(
     Given_CaBundle.cpp
     Given_DataplaneEvent.cpp
     Given_FdStream.cpp
+    Given_GatewayForwarding.cpp
+    Given_HttpProxy.cpp
     Given_Lifecycle.cpp
     Given_LinuxBindings.cpp
     Given_LinuxEventLoop.cpp
@@ -15,6 +17,7 @@ tailgate_add_test_executable(
     Given_LinuxUdpSocketFactory.cpp
     Given_LocalApi.cpp
     Given_Netcheck.cpp
+    Given_NetlinkRouter.cpp
     Given_Network.cpp
     Given_PingIpc.cpp
     Given_Registration.cpp

@@ -25,7 +25,9 @@
 #include <tailgate/base/Strings.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/dns/ResolverConfig.h>
+#include <tailgate/net/packet/IpPrefix.h>
 
+#include "NetlinkRouter.h"
 #include "impl/TcpResolver.h"
 
 namespace tailgate::linux_frontend
@@ -175,61 +177,26 @@ void SetInterfaceMtu(const std::string& name, int mtu)
 
 void AddRoute(const std::string& interfaceName, const tailgate::net::packet::Ipv4Prefix& prefix)
 {
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
-    if (fd.Fd < 0)
-    {
-        throw std::runtime_error("failed to open route socket");
-    }
-    rtentry route{};
-    sockaddr_in destination{};
-    destination.sin_family = AF_INET;
-    destination.sin_addr.s_addr = htonl(prefix.Network());
-    sockaddr_in mask{};
-    mask.sin_family = AF_INET;
-    mask.sin_addr.s_addr = htonl(tailgate::net::packet::PrefixMask(prefix.PrefixLength()));
-    std::memcpy(&route.rt_dst, &destination, sizeof(destination));
-    std::memcpy(&route.rt_genmask, &mask, sizeof(mask));
-    route.rt_flags = RTF_UP;
-    route.rt_dev = const_cast<char*>(interfaceName.c_str());
-    if (ioctl(fd.Fd, SIOCADDRT, &route) != 0 && errno != EEXIST)
-    {
-        throw std::runtime_error("SIOCADDRT failed: " + std::string(std::strerror(errno)));
-    }
+    NetlinkRouter router;
+    router.AddRoute(interfaceName, tailgate::net::packet::IpPrefix::FromIpv4(prefix));
 }
 
 void RemoveRoute(const std::string& interfaceName, const tailgate::net::packet::Ipv4Prefix& prefix)
 {
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
-    if (fd.Fd < 0)
-    {
-        throw std::runtime_error("failed to open route socket");
-    }
-    rtentry route{};
-    sockaddr_in destination{};
-    destination.sin_family = AF_INET;
-    destination.sin_addr.s_addr = htonl(prefix.Network());
-    sockaddr_in mask{};
-    mask.sin_family = AF_INET;
-    mask.sin_addr.s_addr = htonl(tailgate::net::packet::PrefixMask(prefix.PrefixLength()));
-    std::memcpy(&route.rt_dst, &destination, sizeof(destination));
-    std::memcpy(&route.rt_genmask, &mask, sizeof(mask));
-    route.rt_flags = RTF_UP;
-    route.rt_dev = const_cast<char*>(interfaceName.c_str());
-    if (ioctl(fd.Fd, SIOCDELRT, &route) != 0 && errno != ESRCH && errno != ENOENT)
-    {
-        throw std::runtime_error("SIOCDELRT failed: " + std::string(std::strerror(errno)));
-    }
+    NetlinkRouter router;
+    router.RemoveRoute(interfaceName, tailgate::net::packet::IpPrefix::FromIpv4(prefix));
 }
 
 void ApplyRouteChanges(const std::string& interfaceName,
                        const tailgate::wgengine::router::Config& current,
                        const tailgate::wgengine::router::Config& next)
 {
+    NetlinkRouter router;
     for (const tailgate::net::packet::Ipv4Prefix& route : current.Routes())
     {
         if (std::find(next.Routes().begin(), next.Routes().end(), route) == next.Routes().end())
         {
-            RemoveRoute(interfaceName, route);
+            router.RemoveRoute(interfaceName, tailgate::net::packet::IpPrefix::FromIpv4(route));
         }
     }
     for (const tailgate::net::packet::Ipv4Prefix& route : next.Routes())
@@ -237,7 +204,23 @@ void ApplyRouteChanges(const std::string& interfaceName,
         if (std::find(current.Routes().begin(), current.Routes().end(), route) ==
             current.Routes().end())
         {
-            AddRoute(interfaceName, route);
+            router.AddRoute(interfaceName, tailgate::net::packet::IpPrefix::FromIpv4(route));
+        }
+    }
+    for (const tailgate::net::packet::IpPrefix& route : current.RoutesV6())
+    {
+        if (std::find(next.RoutesV6().begin(), next.RoutesV6().end(), route) ==
+            next.RoutesV6().end())
+        {
+            router.RemoveRoute(interfaceName, route);
+        }
+    }
+    for (const tailgate::net::packet::IpPrefix& route : next.RoutesV6())
+    {
+        if (std::find(current.RoutesV6().begin(), current.RoutesV6().end(), route) ==
+            current.RoutesV6().end())
+        {
+            router.AddRoute(interfaceName, route);
         }
     }
 }
@@ -279,6 +262,7 @@ UniqueFd OpenUdpSocket(const std::string& interfaceName)
     UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
     if (fd.Fd >= 0)
     {
+        ApplySocketFwMark(fd.Fd);
         (void)setsockopt(
             fd.Fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
         (void)setsockopt(

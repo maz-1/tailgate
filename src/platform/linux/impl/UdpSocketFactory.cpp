@@ -1,22 +1,28 @@
 #include "UdpSocketFactory.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <span>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/udp.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 
 #include <tailgate/net/Endpoint.h>
 #include <tailgate/types/nettype/UdpSocket.h>
 
+#include "NetlinkRouter.h"
 #include "Network.h"
 #include "UniqueFd.h"
 
@@ -169,6 +175,155 @@ public:
         };
     }
 
+    std::size_t TryReceiveBatch(std::size_t maximumDatagrams,
+                                std::size_t maximumSize,
+                                std::vector<tailgate::types::nettype::UdpDatagram>& datagrams,
+                                tailgate::types::nettype::SocketIoResult& terminalResult) override
+    {
+        if (m_descriptor.Fd < 0)
+        {
+            terminalResult = tailgate::types::nettype::SocketIoResult::Closed;
+            return 0;
+        }
+        const std::size_t readSize = std::min(maximumSize, MaximumIpv4DatagramSize);
+        if (readSize == 0 || maximumDatagrams == 0)
+        {
+            terminalResult = tailgate::types::nettype::SocketIoResult::Complete;
+            return 0;
+        }
+        EnsureBatchReadStorage(readSize);
+        std::size_t totalReceived = 0;
+        terminalResult = tailgate::types::nettype::SocketIoResult::Complete;
+        while (totalReceived < maximumDatagrams)
+        {
+            const std::size_t batchCount =
+                std::min(BatchCapacity, maximumDatagrams - totalReceived);
+            for (std::size_t index = 0; index < batchCount; ++index)
+            {
+                m_recvIovecs[index].iov_base = m_batchReadBuffers[index].data();
+                m_recvIovecs[index].iov_len = readSize;
+                std::memset(&m_recvHeaders[index], 0, sizeof(m_recvHeaders[index]));
+                m_recvHeaders[index].msg_hdr.msg_name = &m_recvSources[index];
+                m_recvHeaders[index].msg_hdr.msg_namelen = sizeof(m_recvSources[index]);
+                m_recvHeaders[index].msg_hdr.msg_iov = &m_recvIovecs[index];
+                m_recvHeaders[index].msg_hdr.msg_iovlen = 1;
+            }
+            const int receivedCount = recvmmsg(m_descriptor.Fd,
+                                               m_recvHeaders.data(),
+                                               static_cast<unsigned int>(batchCount),
+                                               MSG_DONTWAIT,
+                                               nullptr);
+            if (receivedCount < 0)
+            {
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                {
+                    terminalResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
+                    break;
+                }
+                if (errno == EBADF || errno == ENOTSOCK)
+                {
+                    terminalResult = tailgate::types::nettype::SocketIoResult::Closed;
+                    break;
+                }
+                throw std::system_error(errno, std::generic_category());
+            }
+            if (receivedCount == 0)
+            {
+                terminalResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
+                break;
+            }
+            for (int index = 0; index < receivedCount; ++index)
+            {
+                const std::size_t length =
+                    std::min<std::size_t>(m_recvHeaders[index].msg_len, readSize);
+                const auto& buffer = m_batchReadBuffers[index];
+                datagrams.push_back(tailgate::types::nettype::UdpDatagram{
+                    .Source = PortableEndpoint(m_recvSources[index]),
+                    .Payload = std::vector<std::uint8_t>(buffer.begin(), buffer.begin() + length),
+                });
+            }
+            totalReceived += static_cast<std::size_t>(receivedCount);
+            if (static_cast<std::size_t>(receivedCount) < batchCount)
+            {
+                terminalResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
+                break;
+            }
+        }
+        return totalReceived;
+    }
+
+    std::size_t
+    TrySendBatch(std::span<const tailgate::types::nettype::UdpOutboundDatagram> datagrams,
+                 tailgate::types::nettype::SocketIoResult& lastResult) override
+    {
+        if (m_descriptor.Fd < 0)
+        {
+            lastResult = tailgate::types::nettype::SocketIoResult::Closed;
+            return 0;
+        }
+        lastResult = tailgate::types::nettype::SocketIoResult::Complete;
+        std::size_t totalSent = 0;
+        while (totalSent < datagrams.size())
+        {
+            const std::size_t batchCount = std::min(BatchCapacity, datagrams.size() - totalSent);
+            std::array<sockaddr_in, BatchCapacity> destinations{};
+            std::array<iovec, BatchCapacity> iovecs{};
+            std::array<mmsghdr, BatchCapacity> headers{};
+            for (std::size_t index = 0; index < batchCount; ++index)
+            {
+                const auto& item = datagrams[totalSent + index];
+                destinations[index] = NativeEndpoint(item.Destination);
+                iovecs[index].iov_base = const_cast<std::uint8_t*>(item.Payload.data());
+                iovecs[index].iov_len = item.Payload.size();
+                std::memset(&headers[index], 0, sizeof(headers[index]));
+                headers[index].msg_hdr.msg_name = &destinations[index];
+                headers[index].msg_hdr.msg_namelen = sizeof(destinations[index]);
+                headers[index].msg_hdr.msg_iov = &iovecs[index];
+                headers[index].msg_hdr.msg_iovlen = 1;
+            }
+            const int sentCount = sendmmsg(m_descriptor.Fd,
+                                           headers.data(),
+                                           static_cast<unsigned int>(batchCount),
+                                           MSG_DONTWAIT);
+            if (sentCount < 0)
+            {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
+                {
+                    lastResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
+                    break;
+                }
+                if (errno == EBADF || errno == ENOTSOCK)
+                {
+                    lastResult = tailgate::types::nettype::SocketIoResult::Closed;
+                    break;
+                }
+                if (IsUnavailableSendError(errno))
+                {
+                    lastResult = tailgate::types::nettype::SocketIoResult::Unavailable;
+                    break;
+                }
+                throw std::system_error(errno, std::generic_category());
+            }
+            totalSent += static_cast<std::size_t>(sentCount);
+            if (static_cast<std::size_t>(sentCount) < batchCount)
+            {
+                tailgate::types::nettype::SocketIoResult probeResult =
+                    tailgate::types::nettype::SocketIoResult::Complete;
+                const std::size_t probed =
+                    tailgate::types::nettype::UdpSocket::TrySendBatch(
+                        datagrams.subspan(totalSent, 1), probeResult);
+                if (probed == 1)
+                {
+                    ++totalSent;
+                    continue;
+                }
+                lastResult = probeResult;
+                break;
+            }
+        }
+        return totalSent;
+    }
+
     tailgate::net::Endpoint LocalEndpoint() const override
     {
         if (m_descriptor.Fd < 0)
@@ -206,11 +361,28 @@ public:
     }
 
 private:
+    static constexpr std::size_t BatchCapacity = 32;
+
+    void EnsureBatchReadStorage(std::size_t readSize)
+    {
+        for (std::vector<std::uint8_t>& buffer : m_batchReadBuffers)
+        {
+            if (buffer.size() < readSize)
+            {
+                buffer.resize(readSize);
+            }
+        }
+    }
+
     UniqueFd m_descriptor;
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> m_eventRegistry;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
     tailgate::base::EventToken m_readinessToken;
     std::vector<std::uint8_t> m_readBuffer;
+    std::array<std::vector<std::uint8_t>, BatchCapacity> m_batchReadBuffers;
+    std::array<sockaddr_in, BatchCapacity> m_recvSources{};
+    std::array<iovec, BatchCapacity> m_recvIovecs{};
+    std::array<mmsghdr, BatchCapacity> m_recvHeaders{};
     bool m_writeInterest = false;
 };
 
@@ -221,11 +393,16 @@ UniqueFd OpenDescriptor(const tailgate::types::nettype::UdpSocketOptions& option
     {
         throw std::system_error(errno, std::generic_category());
     }
+    tailgate::linux_frontend::ApplySocketFwMark(descriptor.Fd);
     const int transportBufferBytes = tailgate::linux_frontend::UdpSocketBufferBytes();
     (void)setsockopt(
         descriptor.Fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
     (void)setsockopt(
         descriptor.Fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
+#ifdef UDP_GRO
+    int groEnabled = 1;
+    (void)setsockopt(descriptor.Fd, IPPROTO_UDP, UDP_GRO, &groEnabled, sizeof(groEnabled));
+#endif
     const int flags = fcntl(descriptor.Fd, F_GETFL, 0);
     if (flags < 0 || fcntl(descriptor.Fd, F_SETFL, flags | O_NONBLOCK) != 0)
     {
@@ -250,6 +427,21 @@ UniqueFd OpenDescriptor(const tailgate::types::nettype::UdpSocketOptions& option
 }
 
 } // namespace
+
+bool ProbeUdpGsoSupport(int fd) noexcept
+{
+    if (fd < 0)
+    {
+        return false;
+    }
+#ifdef UDP_SEGMENT
+    int segmentSize = 0;
+    socklen_t optionSize = sizeof(segmentSize);
+    return getsockopt(fd, IPPROTO_UDP, UDP_SEGMENT, &segmentSize, &optionSize) == 0;
+#else
+    return false;
+#endif
+}
 
 UdpSocketFactory::UdpSocketFactory(
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> eventRegistry)

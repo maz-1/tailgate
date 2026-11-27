@@ -5,7 +5,10 @@
 namespace tailgate::ipn::ipnlocal
 {
 
-NetworkPolicy::NetworkPolicy(std::string exitNode) : m_exitNode(std::move(exitNode))
+NetworkPolicy::NetworkPolicy(std::string exitNode, bool acceptRoutes, bool exitNodeAllowLanAccess)
+    : m_exitNode(std::move(exitNode)),
+      m_acceptRoutes(acceptRoutes),
+      m_exitNodeAllowLanAccess(exitNodeAllowLanAccess)
 {
 }
 
@@ -15,7 +18,9 @@ PolicyChange NetworkPolicy::Apply(const types::netmap::NetworkConfig& config)
     auto routes = wgengine::router::Config::Build(
         config,
         wgengine::router::ConfigOptions{.AdditionalRoutes = {},
-                                        .RouteAllTraffic = exitPeer.has_value()});
+                                        .RouteAllTraffic = exitPeer.has_value(),
+                                        .AcceptRoutes = m_acceptRoutes,
+                                        .ExitNodeAllowLanAccess = m_exitNodeAllowLanAccess});
     PolicyChange change{
         .PreviousRoutes = m_routes,
         .DnsChanged = m_network.DnsResolver() != config.DnsResolver() ||

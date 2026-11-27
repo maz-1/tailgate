@@ -11,14 +11,17 @@ set(TAILGATE_LINUX_SOURCES
     FileChangeWaiter.cpp
     Files.cpp
     Frontend.cpp
+    GatewayForwarding.cpp
     Lifecycle.cpp
     LocalApiServer.cpp
     ModeControl.cpp
     Netcheck.cpp
+    NetlinkRouter.cpp
     Network.cpp
     NetworkMonitor.cpp
     NodeHost.cpp
     PingIpc.cpp
+    PortMapClient.cpp
     ProcessWait.cpp
     Registration.cpp
     State.cpp

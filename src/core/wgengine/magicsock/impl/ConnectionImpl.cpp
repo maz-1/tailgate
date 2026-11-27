@@ -1,6 +1,8 @@
 #include "ConnectionImpl.h"
 
 #include <algorithm>
+#include <array>
+#include <span>
 #include <utility>
 
 namespace tailgate::wgengine::magicsock::impl
@@ -259,20 +261,13 @@ ConnectionImpl::EventResult ConnectionImpl::ProcessEvent(const tailgate::base::E
     {
         return result;
     }
-    for (std::size_t index = 0; index < maximumDatagrams; ++index)
+    tailgate::types::nettype::SocketIoResult terminalStatus =
+        tailgate::types::nettype::SocketIoResult::Complete;
+    (void)m_socket->TryReceiveBatch(
+        maximumDatagrams, maximumDatagramSize, result.Datagrams, terminalStatus);
+    if (terminalStatus == tailgate::types::nettype::SocketIoResult::Closed)
     {
-        tailgate::types::nettype::UdpReceiveResult received =
-            m_socket->TryReceive(maximumDatagramSize);
-        if (received.Result == tailgate::types::nettype::SocketIoResult::WouldBlock)
-        {
-            break;
-        }
-        if (received.Result == tailgate::types::nettype::SocketIoResult::Closed)
-        {
-            result.Status = EventStatus::Closed;
-            break;
-        }
-        result.Datagrams.push_back(std::move(received.Datagram));
+        result.Status = EventStatus::Closed;
     }
     return result;
 }
@@ -333,24 +328,39 @@ bool ConnectionImpl::Queue(PeerState& peer,
 
 tailgate::types::nettype::SocketIoResult ConnectionImpl::FlushPeer(PeerState& peer)
 {
+    constexpr std::size_t MaxSendBatch = 32;
+    std::array<tailgate::types::nettype::UdpOutboundDatagram, MaxSendBatch> batch{};
     while (!peer.Pending.empty())
     {
-        const PeerState::PendingDatagram& pending = peer.Pending.front();
-        const tailgate::types::nettype::SocketIoResult sent =
-            m_socket->TrySendTo(pending.Destination, pending.Payload);
-        if (sent == tailgate::types::nettype::SocketIoResult::Unavailable)
+        const std::size_t batchCount = std::min(peer.Pending.size(), MaxSendBatch);
+        for (std::size_t index = 0; index < batchCount; ++index)
         {
-            peer.PendingBytes -= pending.Payload.size();
+            const PeerState::PendingDatagram& pending = peer.Pending[index];
+            batch[index] = tailgate::types::nettype::UdpOutboundDatagram{
+                .Destination = pending.Destination,
+                .Payload = pending.Payload,
+            };
+        }
+        tailgate::types::nettype::SocketIoResult status =
+            tailgate::types::nettype::SocketIoResult::Complete;
+        const std::size_t sentCount =
+            m_socket->TrySendBatch({batch.data(), batchCount}, status);
+        for (std::size_t index = 0; index < sentCount; ++index)
+        {
+            peer.PendingBytes -= peer.Pending.front().Payload.size();
             peer.Pending.pop_front();
-            m_logger.LogWarning("outgoing UDP path unavailable; dropping queued datagram");
-            continue;
         }
-        if (sent != tailgate::types::nettype::SocketIoResult::Complete)
+        if (sentCount < batchCount)
         {
-            return sent;
+            if (status == tailgate::types::nettype::SocketIoResult::Unavailable)
+            {
+                peer.PendingBytes -= peer.Pending.front().Payload.size();
+                peer.Pending.pop_front();
+                m_logger.LogWarning("outgoing UDP path unavailable; dropping queued datagram");
+                continue;
+            }
+            return status;
         }
-        peer.PendingBytes -= pending.Payload.size();
-        peer.Pending.pop_front();
     }
     return tailgate::types::nettype::SocketIoResult::Complete;
 }

@@ -1,5 +1,6 @@
 tailgate_add_test_library(
     tailgate_tests_core_wgengine_magicsock
+    Given_BirthdayProber.cpp
     Given_MagicsockBind.cpp
     Given_MagicsockConnection.cpp
     Given_PeerPathState.cpp

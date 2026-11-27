@@ -90,39 +90,114 @@ net::netmon::Snapshot NetworkMonitor::Current()
         {
             continue;
         }
-        // Native UDP is currently IPv4; an IPv6-only candidate cannot carry it.
-        if (entry->ifa_addr->sa_family != AF_INET)
+        if (entry->ifa_addr->sa_family == AF_INET)
         {
-            continue;
+            const auto* address = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
+            std::array<char, INET_ADDRSTRLEN> text{};
+            if (inet_ntop(AF_INET, &address->sin_addr, text.data(), text.size()))
+            {
+                addresses[entry->ifa_name].emplace_back(text.data());
+            }
         }
-        const auto* address = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
-        std::array<char, INET_ADDRSTRLEN> text{};
-        if (inet_ntop(AF_INET, &address->sin_addr, text.data(), text.size()))
+        else if (entry->ifa_addr->sa_family == AF_INET6)
         {
-            addresses[entry->ifa_name].emplace_back(text.data());
+            const auto* address = reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr);
+            const auto& bytes = address->sin6_addr.s6_addr;
+            const bool isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0U) == 0x80U;
+            if (!isLinkLocal && !IN6_IS_ADDR_LOOPBACK(&address->sin6_addr) &&
+                !IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr))
+            {
+                std::array<char, INET6_ADDRSTRLEN> text{};
+                if (inet_ntop(AF_INET6, &address->sin6_addr, text.data(), text.size()))
+                {
+                    addresses[entry->ifa_name].emplace_back(text.data());
+                }
+            }
         }
     }
-    std::ifstream routes("/proc/net/route");
-    std::string line;
-    std::getline(routes, line);
-    std::map<std::string, unsigned> metrics;
-    while (std::getline(routes, line))
+
+    auto readFile = [](const char* path)
     {
-        std::istringstream fields(line);
-        std::string name, destination, gateway;
-        unsigned flags = 0, references = 0, uses = 0, metric = 0;
-        if (!(fields >> name >> destination >> gateway >> std::hex >> flags >> std::dec >>
-              references >> uses >> metric) ||
-            destination != "00000000" || !(flags & RTF_UP) || !addresses.contains(name))
+        std::ifstream stream(path);
+        if (!stream)
         {
-            continue;
+            return std::string{};
+        }
+        return std::string{std::istreambuf_iterator<char>(stream),
+                           std::istreambuf_iterator<char>()};
+    };
+    std::vector<net::netmon::Network> networks = ParseLinuxRoutingTables(
+        readFile("/proc/net/route"), readFile("/proc/net/ipv6_route"), addresses);
+    if (networks != m_snapshot.Networks)
+    {
+        ++m_snapshot.Generation;
+        m_snapshot.Networks = std::move(networks);
+    }
+    return m_snapshot;
+}
+
+std::vector<net::netmon::Network> ParseLinuxRoutingTables(
+    std::string_view procRouteV4,
+    std::string_view procRouteV6,
+    const std::map<std::string, std::vector<std::string>>& addresses)
+{
+    std::map<std::string, unsigned> metrics;
+    const auto recordMetric = [&](const std::string& name, unsigned metric)
+    {
+        if (!addresses.contains(name))
+        {
+            return;
         }
         const auto found = metrics.find(name);
         if (found == metrics.end() || metric < found->second)
         {
             metrics[name] = metric;
         }
+    };
+
+    {
+        std::istringstream routes{std::string(procRouteV4)};
+        std::string line;
+        std::getline(routes, line);
+        while (std::getline(routes, line))
+        {
+            std::istringstream fields(line);
+            std::string name, destination, gateway;
+            unsigned flags = 0, references = 0, uses = 0, metric = 0;
+            if (!(fields >> name >> destination >> gateway >> std::hex >> flags >> std::dec >>
+                  references >> uses >> metric) ||
+                destination != "00000000" || !(flags & RTF_UP))
+            {
+                continue;
+            }
+            recordMetric(name, metric);
+        }
     }
+    {
+        std::istringstream routes6{std::string(procRouteV6)};
+        std::string line;
+        while (std::getline(routes6, line))
+        {
+            std::istringstream fields(line);
+            std::string destAddr, destPlen, srcAddr, srcPlen, nextHop, metricHex, refcnt, use,
+                flagsHex, name;
+            if (!(fields >> destAddr >> destPlen >> srcAddr >> srcPlen >> nextHop >> metricHex >>
+                  refcnt >> use >> flagsHex >> name))
+            {
+                continue;
+            }
+            unsigned flags = 0;
+            unsigned metric = 0;
+            std::istringstream(flagsHex) >> std::hex >> flags;
+            std::istringstream(metricHex) >> std::hex >> metric;
+            if (destAddr == "00000000000000000000000000000000" && destPlen == "00" &&
+                (flags & RTF_UP) != 0)
+            {
+                recordMetric(name, metric);
+            }
+        }
+    }
+
     std::vector<std::pair<unsigned, net::netmon::Network>> ranked;
     for (const auto& [name, metric] : metrics)
     {
@@ -133,16 +208,12 @@ net::netmon::Snapshot NetworkMonitor::Current()
     }
     std::ranges::stable_sort(ranked, {}, &decltype(ranked)::value_type::first);
     std::vector<net::netmon::Network> networks;
+    networks.reserve(ranked.size());
     for (auto& [metric, network] : ranked)
     {
         networks.push_back(std::move(network));
     }
-    if (networks != m_snapshot.Networks)
-    {
-        ++m_snapshot.Generation;
-        m_snapshot.Networks = std::move(networks);
-    }
-    return m_snapshot;
+    return networks;
 }
 
 } // namespace tailgate::linux_frontend

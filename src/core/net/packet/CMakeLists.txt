@@ -2,6 +2,7 @@ tailgate_add_library(
     tailgate_core_net_packet
     STATIC
     Ip.cpp
+    IpPrefix.cpp
     Ipv4.cpp
     Tsmp.cpp
 )

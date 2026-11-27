@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <tailgate/net/IpAddress.h>
+#include <tailgate/net/packet/IpPrefix.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/netmap/Capabilities.h>
 #include <tailgate/types/netmap/PacketFilter.h>
@@ -125,6 +126,17 @@ public:
     AllowedPrefixes() const noexcept
     {
         return m_allowedPrefixes;
+    }
+
+    void AllowedIpPrefixes(std::vector<tailgate::net::packet::IpPrefix> allowedIpPrefixes)
+    {
+        m_allowedIpPrefixes = std::move(allowedIpPrefixes);
+    }
+
+    [[nodiscard]] const std::vector<tailgate::net::packet::IpPrefix>&
+    AllowedIpPrefixes() const noexcept
+    {
+        return m_allowedIpPrefixes;
     }
 
     void DerpRegion(int derpRegion) noexcept
@@ -280,6 +292,7 @@ private:
     std::string m_discoKey;
     std::vector<std::string> m_endpoints;
     std::vector<tailgate::net::packet::Ipv4Prefix> m_allowedPrefixes;
+    std::vector<tailgate::net::packet::IpPrefix> m_allowedIpPrefixes;
     int m_derpRegion = 0;
     std::string m_derpCode;
     std::string m_derpHost;
@@ -645,6 +658,10 @@ public:
 
     [[nodiscard]] std::optional<std::size_t>
     FindRoute(std::uint32_t destination, std::optional<std::size_t> exitNode = std::nullopt) const;
+    [[nodiscard]] std::optional<std::size_t>
+    FindRoute(const tailgate::net::IpAddress& destination,
+              std::optional<std::size_t> exitNode = std::nullopt,
+              bool acceptRoutes = true) const;
     [[nodiscard]] std::optional<std::size_t>
     FindPeerAddress(const tailgate::net::IpAddress& address) const;
     [[nodiscard]] std::optional<std::size_t> FindPeer(const std::string& nameOrAddress,

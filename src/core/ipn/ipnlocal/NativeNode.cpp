@@ -67,7 +67,8 @@ void NativeNode::Start(types::netmap::NetworkConfig network,
         }
     }
     m_exitNode = options.ExitNode;
-    m_policy = NetworkPolicy(m_exitNode);
+    m_policy =
+        NetworkPolicy(m_exitNode, options.AcceptRoutes, options.ExitNodeAllowLanAccess);
     (void)m_policy.Apply(network);
     m_udpOptions = std::move(udp);
     m_stunServer = stunServer;

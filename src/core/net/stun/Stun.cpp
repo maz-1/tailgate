@@ -1,7 +1,9 @@
 #include "tailgate/net/stun/Stun.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <format>
 
 #include <tailgate/net/Ipv4Address.h>
 
@@ -20,6 +22,7 @@ constexpr std::uint32_t MagicCookie = 0x2112A442;
 constexpr std::uint32_t FingerprintXor = 0x5354554e;
 constexpr std::size_t HeaderSize = 20;
 constexpr std::size_t Ipv4XorMappedAddressSize = 8;
+constexpr std::size_t Ipv6XorMappedAddressSize = 20;
 constexpr char Software[] = "tailnode";
 
 void Write16(std::vector<std::uint8_t>& output, std::uint16_t value)
@@ -92,8 +95,17 @@ std::vector<std::uint8_t> TransactionId::BuildBindingRequest() const
     return request;
 }
 
-std::optional<tailgate::net::Endpoint>
-TransactionId::ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response) const
+std::string MappedEndpoint::ToString() const
+{
+    if (Address.Family() == AddressFamily::Ipv6)
+    {
+        return std::format("[{}]:{}", Address.ToString(), Port);
+    }
+    return std::format("{}:{}", Address.ToString(), Port);
+}
+
+std::optional<MappedEndpoint>
+TransactionId::ParseMappedEndpoint(const std::vector<std::uint8_t>& response) const
 {
     if (response.size() < HeaderSize || Read16(response, 0) != BindingSuccessResponse ||
         Read32(response, 4) != MagicCookie || !std::equal(begin(), end(), response.begin() + 8))
@@ -121,12 +133,48 @@ TransactionId::ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response
             const std::uint16_t port =
                 static_cast<std::uint16_t>(Read16(response, offset + 2) ^ (MagicCookie >> 16U));
             const std::uint32_t address = Read32(response, offset + 4) ^ MagicCookie;
-            return tailgate::net::Endpoint(tailgate::net::Ipv4Address::FromHostOrder(address),
-                                           port);
+            return MappedEndpoint{.Address = IpAddress(Ipv4Address::FromHostOrder(address)),
+                                  .Port = port};
+        }
+        if ((type == XorMappedAddressAttribute || type == AlternateXorMappedAddressAttribute) &&
+            length >= Ipv6XorMappedAddressSize && response[offset + 1] == 0x02)
+        {
+            const std::uint16_t port =
+                static_cast<std::uint16_t>(Read16(response, offset + 2) ^ (MagicCookie >> 16U));
+            const std::array<std::uint8_t, 4> cookieBytes{
+                static_cast<std::uint8_t>((MagicCookie >> 24U) & 0xFFU),
+                static_cast<std::uint8_t>((MagicCookie >> 16U) & 0xFFU),
+                static_cast<std::uint8_t>((MagicCookie >> 8U) & 0xFFU),
+                static_cast<std::uint8_t>(MagicCookie & 0xFFU),
+            };
+            std::array<std::uint8_t, 16> raw{};
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                raw[i] = static_cast<std::uint8_t>(response[offset + 4 + i] ^ cookieBytes[i]);
+            }
+            for (std::size_t i = 0; i < Size; ++i)
+            {
+                raw[4 + i] = static_cast<std::uint8_t>(response[offset + 8 + i] ^ m_value[i]);
+            }
+            return MappedEndpoint{.Address = IpAddress::FromIpv6(raw), .Port = port};
         }
         offset += (static_cast<std::size_t>(length) + 3U) & ~std::size_t{3U};
     }
     return std::nullopt;
+}
+
+std::optional<tailgate::net::Endpoint>
+TransactionId::ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response) const
+{
+    const auto mapped = ParseMappedEndpoint(response);
+    if (!mapped || mapped->Address.Family() != AddressFamily::Ipv4)
+    {
+        return std::nullopt;
+    }
+    const auto bytes = mapped->Address.Bytes();
+    return tailgate::net::Endpoint(
+        tailgate::net::Ipv4Address::FromOctets(bytes[0], bytes[1], bytes[2], bytes[3]),
+        mapped->Port);
 }
 
 } // namespace tailgate::net::stun

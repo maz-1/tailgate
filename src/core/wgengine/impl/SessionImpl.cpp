@@ -1,8 +1,10 @@
 #include "SessionImpl.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -649,9 +651,22 @@ bool SessionImpl::ProcessWireGuardPacket(
     {
         return false;
     }
+    std::array<std::uint8_t, 6> endpointBytes{};
+    std::span<const std::uint8_t> endpointSpan{};
+    if (directSource)
+    {
+        const std::uint32_t addr = directSource->Address().HostOrder();
+        endpointBytes[0] = static_cast<std::uint8_t>((addr >> 24) & 0xFFU);
+        endpointBytes[1] = static_cast<std::uint8_t>((addr >> 16) & 0xFFU);
+        endpointBytes[2] = static_cast<std::uint8_t>((addr >> 8) & 0xFFU);
+        endpointBytes[3] = static_cast<std::uint8_t>(addr & 0xFFU);
+        endpointBytes[4] = static_cast<std::uint8_t>((directSource->Port() >> 8) & 0xFFU);
+        endpointBytes[5] = static_cast<std::uint8_t>(directSource->Port() & 0xFFU);
+        endpointSpan = endpointBytes;
+    }
     tailgate::wgengine::wireguard::WireGuardRouter::ReceiveResult received =
-        source == nullptr ? m_protocol.Router().Receive(packet)
-                          : m_protocol.Router().Receive(*source, packet);
+        source == nullptr ? m_protocol.Router().Receive(packet, endpointSpan)
+                          : m_protocol.Router().Receive(*source, packet, endpointSpan);
     if (received.Source == tailgate::crypto::Bytes32{})
     {
         return false;
