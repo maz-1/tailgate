@@ -17,6 +17,9 @@
 #include <tailgate/ipn/ipnlocal/HostedNode.h>
 #include <tailgate/ipn/ipnlocal/SwitchingNode.h>
 #endif
+#if TAILGATE_ENABLE_SERVE
+#include <tailgate/serve/ServeConfig.h>
+#endif
 #include <tailgate/ipn/ipnlocal/NativeNode.h>
 #include <tailgate/ipn/ipnlocal/NodeBootstrap.h>
 #include <tailgate/net/Ipv4Address.h>
@@ -75,8 +78,12 @@ void RunDirectConnection(const std::string& authKey,
                          bool acceptRoutes,
                          bool exitNodeAllowLanAccess,
                          bool advertiseExitNode,
-                         bool snatSubnetRoutes)
+                         bool snatSubnetRoutes,
+                         bool ssh,
+                         int servePort,
+                         const std::string& serveTarget)
 {
+    const auto proxyRuntime = CurrentProxyRuntime();
 #if TAILGATE_ENABLE_FUNNEL
     const tailgate::serve::FunnelConfig funnel =
         tailgate::serve::TlsTerminatedTcpFunnel(funnelPort, funnelLocalPort);
@@ -214,7 +221,8 @@ void RunDirectConnection(const std::string& authKey,
          .ExitNode = exitNode,
          .AcceptRoutes = acceptRoutes,
          .ExitNodeAllowLanAccess = exitNodeAllowLanAccess},
-        {.Name = "tailgate0", .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
+        {.Name = proxyRuntime.TunInterface,
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
         {.BindEndpoint = {},
          .NetworkInterface = underlayInterface,
          .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
@@ -240,7 +248,8 @@ void RunDirectConnection(const std::string& authKey,
         preparation,
         time,
         tailgate::ipn::ipnlocal::NodeMode::Native,
-        {.Name = "tailgate0", .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
+        {.Name = proxyRuntime.TunInterface,
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
         exitNode);
     tailgate::hosted::ConnectionOptions relayOptions;
     relayOptions.Socket.NetworkInterface = underlayInterface;
@@ -261,7 +270,19 @@ void RunDirectConnection(const std::string& authKey,
     ModeControl modes(node);
     tailgate::linux_frontend::NodeHost hostSession(node, session, eventRegistry, time, status);
 #endif
-    hostSession.Run({.InterfaceName = "tailgate0",
+#if TAILGATE_ENABLE_SERVE
+    tailgate::serve::ServeConfig serveConfig{};
+    if (servePort != 0 && !serveTarget.empty())
+    {
+        serveConfig =
+            tailgate::serve::ParseServeTarget(serveTarget, static_cast<std::uint16_t>(servePort))
+                .value_or(tailgate::serve::ServeConfig{});
+    }
+#else
+    (void)servePort;
+    (void)serveTarget;
+#endif
+    hostSession.Run({.InterfaceName = proxyRuntime.TunInterface,
                      .UnderlayInterface = underlayInterface,
                      .AcceptDns = acceptDns,
                      .ShieldsUp = shieldsUp,
@@ -269,10 +290,16 @@ void RunDirectConnection(const std::string& authKey,
                      .AdvertiseExitNode = advertiseExitNode,
                      .SnatSubnetRoutes = snatSubnetRoutes,
                      .ExitNodeAllowLanAccess = exitNodeAllowLanAccess,
+                     .Ssh = ssh,
+                     .Socks5Server = proxyRuntime.Socks5Server,
+                     .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,
 #if TAILGATE_ENABLE_FUNNEL
                      .Funnel = funnel,
                      .CertificatePem = prepared.CertificatePem,
                      .PrivateKeyPem = prepared.PrivateKeyPem,
+#endif
+#if TAILGATE_ENABLE_SERVE
+                     .Serve = serveConfig,
 #endif
                      .RelayName = {}},
                     readyFd,

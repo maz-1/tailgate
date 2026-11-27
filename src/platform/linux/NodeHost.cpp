@@ -2,14 +2,19 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <queue>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <tailgate/base/Logger.h>
@@ -20,6 +25,7 @@
 #include <tailgate/net/packet/Ipv4.h>
 
 #include "DataplaneEvents.h"
+#include "DohClient.h"
 #include "Files.h"
 #include "GatewayForwarding.h"
 #include "Lifecycle.h"
@@ -31,9 +37,19 @@
 #include "PeerApiServer.h"
 #endif
 #include "PingIpc.h"
+#if TAILGATE_ENABLE_SERVE
+#include "ServeServer.h"
+#endif
+#if TAILGATE_ENABLE_SSH
+#include "SshServer.h"
+#endif
 #include "StatusWriter.h"
+#include "SystemDnsBridge.h"
 #include "UnderlayResolver.h"
 #include "UniqueFd.h"
+#if TAILGATE_ENABLE_USERSPACE_NET
+#include "UserspaceProxyServer.h"
+#endif
 
 namespace tailgate::linux_frontend
 {
@@ -47,6 +63,132 @@ constexpr int Mtu = 1280;
 #if TAILGATE_ENABLE_FUNNEL
 constexpr std::uint16_t FunnelPeerApiPort = 41112;
 #endif
+constexpr std::size_t MaxPendingDohQueries = 32;
+
+class DohDispatcher final
+{
+public:
+    DohDispatcher()
+    {
+        int pipeFds[2]{-1, -1};
+        if (pipe2(pipeFds, O_NONBLOCK | O_CLOEXEC) == 0)
+        {
+            m_wakeRead = UniqueFd(pipeFds[0]);
+            m_wakeWrite = UniqueFd(pipeFds[1]);
+            m_worker = std::jthread([this](std::stop_token stopToken) { Run(stopToken); });
+        }
+    }
+
+    ~DohDispatcher()
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            m_stopping = true;
+        }
+        m_cv.notify_all();
+    }
+
+    [[nodiscard]] int WakeFd() const noexcept
+    {
+        return m_wakeRead.Fd;
+    }
+
+    void Enqueue(std::uint16_t wireId,
+                 std::string dohUrl,
+                 std::vector<std::uint8_t> payload,
+                 std::string networkInterface)
+    {
+        if (m_wakeWrite.Fd < 0)
+        {
+            return;
+        }
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_stopping || m_tasks.size() >= MaxPendingDohQueries)
+            {
+                return;
+            }
+            m_tasks.push(Task{.WireId = wireId,
+                              .DohUrl = std::move(dohUrl),
+                              .Payload = std::move(payload),
+                              .NetworkInterface = std::move(networkInterface)});
+        }
+        m_cv.notify_one();
+    }
+
+    [[nodiscard]] std::vector<DohReply> TakeReplies()
+    {
+        if (m_wakeRead.Fd >= 0)
+        {
+            char drain[64];
+            while (read(m_wakeRead.Fd, drain, sizeof(drain)) > 0)
+            {
+            }
+        }
+        std::lock_guard lock(m_mutex);
+        std::vector<DohReply> out;
+        out.swap(m_replies);
+        return out;
+    }
+
+private:
+    struct Task
+    {
+        std::uint16_t WireId = 0;
+        std::string DohUrl;
+        std::vector<std::uint8_t> Payload;
+        std::string NetworkInterface;
+    };
+
+    void Run(std::stop_token stopToken)
+    {
+        while (!stopToken.stop_requested())
+        {
+            Task task;
+            {
+                std::unique_lock lock(m_mutex);
+                m_cv.wait(lock,
+                          [&] { return m_stopping || stopToken.stop_requested() || !m_tasks.empty(); });
+                if ((m_stopping || stopToken.stop_requested()) && m_tasks.empty())
+                {
+                    break;
+                }
+                task = std::move(m_tasks.front());
+                m_tasks.pop();
+            }
+            auto response = ExecuteDohQuery(task.DohUrl, task.Payload, task.NetworkInterface);
+            if (!response)
+            {
+                continue;
+            }
+            {
+                std::lock_guard lock(m_mutex);
+                if (m_stopping)
+                {
+                    break;
+                }
+                m_replies.push_back(
+                    DohReply{.WireId = task.WireId, .Payload = std::move(*response)});
+            }
+            if (m_wakeWrite.Fd >= 0)
+            {
+                const char byte = 1;
+                if (write(m_wakeWrite.Fd, &byte, 1) < 0)
+                {
+                }
+            }
+        }
+    }
+
+    UniqueFd m_wakeRead;
+    UniqueFd m_wakeWrite;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::queue<Task> m_tasks;
+    std::vector<DohReply> m_replies;
+    bool m_stopping = false;
+    std::jthread m_worker;
+};
 
 sockaddr_in Address(const net::Endpoint& endpoint)
 {
@@ -146,6 +288,7 @@ void NodeHost::Run(const NodeHostOptions& options,
     UniqueFd upstreamDns = OpenUdpSocket(options.UnderlayInterface);
     UniqueFd pingServer = OpenPingServer();
     LocalApiServer localApi(m_events, m_status, LocalApiSocketPath());
+    DohDispatcher dohDispatcher;
     const auto registerInput = [this](int descriptor, DataplaneEvent::Kind kind)
     {
         return m_events.Register(
@@ -153,8 +296,14 @@ void NodeHost::Run(const NodeHostOptions& options,
     };
     auto upstreamEvent = registerInput(upstreamDns.Fd, DataplaneEvent::Kind::UpstreamDns);
     auto pingEvent = registerInput(pingServer.Fd, DataplaneEvent::Kind::Ping);
+    auto dohEvent = registerInput(dohDispatcher.WakeFd(), DataplaneEvent::Kind::DohDns);
+    const bool userspaceOnly = (options.InterfaceName == "userspace-networking");
     const auto configureAddresses = [&]()
     {
+        if (userspaceOnly)
+        {
+            return;
+        }
         SetInterfaceAddress(options.InterfaceName, network.SelfAddress());
         if (!network.FirstIpv6Address().empty())
         {
@@ -165,26 +314,82 @@ void NodeHost::Run(const NodeHostOptions& options,
     configureAddresses();
     const bool enableIpv6Policy = !network.FirstIpv6Address().empty();
     NetlinkRouter netlinkRouter;
-    netlinkRouter.EnsurePolicyRules(options.ExitNodeAllowLanAccess, enableIpv6Policy);
     auto routes = m_node.Policy().Routes();
-    for (const auto& route : routes.Routes())
-    {
-        AddRoute(options.InterfaceName, route);
-    }
-    for (const auto& routeV6 : routes.RoutesV6())
-    {
-        netlinkRouter.AddRoute(options.InterfaceName, routeV6);
-    }
     GatewayForwarding gatewayForwarding;
-    gatewayForwarding.Apply(options.InterfaceName,
-                            underlayInterface,
-                            options.AdvertiseRoutes,
-                            options.AdvertiseExitNode,
-                            options.SnatSubnetRoutes);
-    if (options.AcceptDns)
+    if (!userspaceOnly)
     {
-        UpdateResolverFile(network.DnsDomains());
+        netlinkRouter.EnsurePolicyRules(options.ExitNodeAllowLanAccess, enableIpv6Policy);
+        for (const auto& route : routes.Routes())
+        {
+            AddRoute(options.InterfaceName, route);
+        }
+        for (const auto& routeV6 : routes.RoutesV6())
+        {
+            netlinkRouter.AddRoute(options.InterfaceName, routeV6);
+        }
+        gatewayForwarding.Apply(options.InterfaceName,
+                                underlayInterface,
+                                options.AdvertiseRoutes,
+                                options.AdvertiseExitNode,
+                                options.SnatSubnetRoutes);
     }
+    SystemDnsBridge dnsBridge;
+    const auto applyDnsConfig = [&]()
+    {
+        if (!options.AcceptDns)
+        {
+            return;
+        }
+        if (!dnsBridge.Apply(network.DnsDomains()))
+        {
+            UpdateResolverFile(network.DnsDomains());
+        }
+    };
+    applyDnsConfig();
+#if TAILGATE_ENABLE_USERSPACE_NET
+    std::unique_ptr<UserspaceProxyServer> proxyServer;
+    if (!options.Socks5Server.empty() || !options.OutboundHttpProxyListen.empty())
+    {
+        proxyServer = std::make_unique<UserspaceProxyServer>(options.Socks5Server,
+                                                             options.OutboundHttpProxyListen);
+        base::Logger("userspace-net")
+            .LogInfo("proxy listeners started socks5={} http={}",
+                     proxyServer->Socks5Port(),
+                     proxyServer->HttpProxyPort());
+    }
+#endif
+#if TAILGATE_ENABLE_SSH
+    std::unique_ptr<SshServer> sshServer;
+    if (options.Ssh && !userspaceOnly && !network.SelfAddress().empty())
+    {
+        try
+        {
+            sshServer = std::make_unique<SshServer>(network.SelfAddress());
+            sshServer->UpdateNetwork(network);
+        }
+        catch (const std::exception& error)
+        {
+            base::Logger("ssh").LogWarning("failed to start Tailscale SSH server: {}",
+                                           error.what());
+        }
+    }
+#endif
+#if TAILGATE_ENABLE_SERVE
+    std::unique_ptr<ServeServer> serveServer;
+    if (options.Serve.LocalPort != 0 && !userspaceOnly && !network.SelfAddress().empty())
+    {
+        try
+        {
+            serveServer = std::make_unique<ServeServer>(network.SelfAddress(), options.Serve);
+            serveServer->UpdateNetwork(network);
+        }
+        catch (const std::exception& error)
+        {
+            base::Logger("serve").LogWarning("failed to start tailnet Serve server: {}",
+                                             error.what());
+        }
+    }
+#endif
 #if TAILGATE_ENABLE_FUNNEL
     std::vector<std::unique_ptr<PeerApiServer>> peerApiServers;
     if (serve::IsEnabled(options.Funnel))
@@ -271,11 +476,14 @@ void NodeHost::Run(const NodeHostOptions& options,
                 upstreamDns = OpenUdpSocket(underlayInterface);
                 upstreamEvent = registerInput(upstreamDns.Fd, DataplaneEvent::Kind::UpstreamDns);
                 resolveStun();
-                gatewayForwarding.Apply(options.InterfaceName,
-                                        underlayInterface,
-                                        options.AdvertiseRoutes,
-                                        options.AdvertiseExitNode,
-                                        options.SnatSubnetRoutes);
+                if (!userspaceOnly)
+                {
+                    gatewayForwarding.Apply(options.InterfaceName,
+                                            underlayInterface,
+                                            options.AdvertiseRoutes,
+                                            options.AdvertiseExitNode,
+                                            options.SnatSubnetRoutes);
+                }
             }
         }
         if (const auto resolved = resolver.Poll())
@@ -298,13 +506,25 @@ void NodeHost::Run(const NodeHostOptions& options,
         if (completed.NetworkChanged)
         {
             network = m_node.Network();
-            configureAddresses();
-            ApplyRouteChanges(options.InterfaceName, routes, m_node.Policy().Routes());
-            routes = m_node.Policy().Routes();
-            if (options.AcceptDns)
+            if (!userspaceOnly)
             {
-                UpdateResolverFile(network.DnsDomains());
+                configureAddresses();
+                ApplyRouteChanges(options.InterfaceName, routes, m_node.Policy().Routes());
             }
+            routes = m_node.Policy().Routes();
+            applyDnsConfig();
+#if TAILGATE_ENABLE_SSH
+            if (sshServer)
+            {
+                sshServer->UpdateNetwork(network);
+            }
+#endif
+#if TAILGATE_ENABLE_SERVE
+            if (serveServer)
+            {
+                serveServer->UpdateNetwork(network);
+            }
+#endif
 #if TAILGATE_ENABLE_HOSTED
             m_hostedConnections.UpdateNetworkMap(network);
 #endif
@@ -328,7 +548,15 @@ void NodeHost::Run(const NodeHostOptions& options,
                 continue;
             }
             if (forward.Status == ipn::ipnlocal::DnsForwardStatus::Ready &&
-                !forward.TunnelPacket && upstreamDns.Fd >= 0)
+                !forward.DohUrl.empty())
+            {
+                dohDispatcher.Enqueue(forward.WireId,
+                                      std::move(forward.DohUrl),
+                                      std::move(forward.Payload),
+                                      underlayInterface);
+            }
+            else if (forward.Status == ipn::ipnlocal::DnsForwardStatus::Ready &&
+                     !forward.TunnelPacket && upstreamDns.Fd >= 0)
             {
                 (void)TrySendUdp(upstreamDns.Fd, Address(forward.Resolver), forward.Payload);
             }
@@ -415,6 +643,18 @@ void NodeHost::Run(const NodeHostOptions& options,
                 }
                 break;
             }
+            case DataplaneEvent::Kind::DohDns:
+            {
+                for (auto& replyItem : dohDispatcher.TakeReplies())
+                {
+                    if (const auto reply =
+                            m_node.CompleteDoh(replyItem.WireId, std::move(replyItem.Payload)))
+                    {
+                        InjectDnsReply(m_node, *reply);
+                    }
+                }
+                break;
+            }
             case DataplaneEvent::Kind::Ping:
             {
                 PingRequest request;
@@ -446,8 +686,12 @@ void NodeHost::Run(const NodeHostOptions& options,
             }
         }
     }
-    gatewayForwarding.Cleanup();
-    netlinkRouter.RemovePolicyRules(enableIpv6Policy);
+    dnsBridge.Cleanup();
+    if (!userspaceOnly)
+    {
+        gatewayForwarding.Cleanup();
+        netlinkRouter.RemovePolicyRules(enableIpv6Policy);
+    }
     if (Lifecycle::Stopping())
     {
         Lifecycle::NotifyServiceManager("STOPPING=1\n");

@@ -15,8 +15,11 @@ add_subdirectory(net)
 if(TAILGATE_ENABLE_QR)
     add_subdirectory(qr)
 endif()
-if(TAILGATE_ENABLE_FUNNEL)
+if(TAILGATE_ENABLE_FUNNEL OR TAILGATE_ENABLE_SERVE)
     add_subdirectory(serve)
+endif()
+if(TAILGATE_ENABLE_SSH)
+    add_subdirectory(ssh)
 endif()
 add_subdirectory(types)
 add_subdirectory(wgengine)
@@ -43,13 +46,14 @@ target_link_libraries(
         tailgate_core_net_stun
         tailgate_core_net_tls
         $<$<BOOL:${TAILGATE_ENABLE_QR}>:tailgate_core_qr>
-        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve>
+        $<$<OR:$<BOOL:${TAILGATE_ENABLE_FUNNEL}>,$<BOOL:${TAILGATE_ENABLE_SERVE}>>:tailgate_core_serve>
         $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve_acme>
+        $<$<BOOL:${TAILGATE_ENABLE_SSH}>:tailgate_core_ssh>
         tailgate_core_types_netmap
         tailgate_core_types_nettype
         tailgate_core_wgengine
         tailgate_core_wgengine_magicsock
-        $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_wgengine_netstack>
+        $<$<BOOL:${TAILGATE_HAS_NETSTACK}>:tailgate_core_wgengine_netstack>
         tailgate_core_wgengine_ping
         tailgate_core_wgengine_router
         tailgate_core_wgengine_tstun

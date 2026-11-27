@@ -1,0 +1,20 @@
+tailgate_add_library(
+    tailgate_core_ssh
+    STATIC
+    SshCrypto.cpp
+    SshSession.cpp
+)
+target_link_libraries(
+    tailgate_core_ssh
+    PUBLIC
+        tailgate_core_base
+        tailgate_core_crypto
+        tailgate_core_types_netmap
+    PRIVATE
+        sodium
+)
+target_include_directories(
+    tailgate_core_ssh
+    PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/core"
+)

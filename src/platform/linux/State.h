@@ -29,6 +29,13 @@ struct StorageConfig
     bool MemoryState = false;
 };
 
+struct ProxyRuntimeConfig
+{
+    std::string TunInterface = "tailgate0";
+    std::string Socks5Server;
+    std::string OutboundHttpProxyListen;
+};
+
 struct IdentityState
 {
     tailgate::crypto::Bytes32 MachinePrivateKey{};
@@ -51,8 +58,11 @@ struct SettingsState
     bool AcceptRoutes = false;
     bool SnatSubnetRoutes = true;
     bool ExitNodeAllowLanAccess = false;
+    bool Ssh = false;
     int FunnelPort = 0;
     int FunnelLocalPort = 0;
+    int ServePort = 0;
+    std::string ServeTarget;
     int ExposePort = 0;
     std::string TailgateUrl;
     std::uint64_t Revision = 0;
@@ -68,6 +78,8 @@ struct RelaySessionState
 #endif
 
 void ConfigureStorage(StorageConfig config);
+void ConfigureProxyRuntime(ProxyRuntimeConfig config);
+[[nodiscard]] ProxyRuntimeConfig CurrentProxyRuntime();
 void ResetStorageForTesting();
 
 [[nodiscard]] std::string StateDirectory();

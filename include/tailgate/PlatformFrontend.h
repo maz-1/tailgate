@@ -72,6 +72,7 @@ public:
     virtual int Logout() = 0;
     virtual int Set(const cli::SetOptions& options) = 0;
     virtual int Funnel(const cli::FunnelOptions& options) = 0;
+    virtual int Serve(const cli::ServeOptions& options) = 0;
     virtual int Expose(const cli::ExposeOptions& options) = 0;
     [[nodiscard]] virtual tailgate::Status ReadStatus() = 0;
     [[nodiscard]] virtual PingResult

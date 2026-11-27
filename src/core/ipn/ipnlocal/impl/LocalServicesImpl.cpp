@@ -18,6 +18,7 @@ constexpr std::size_t MaximumAcceptsPerCycle = 32;
 
 } // namespace
 
+#if TAILGATE_ENABLE_TAILDRIVE
 LocalServicesImpl::LocalServicesImpl(std::shared_ptr<wgengine::netstack::Stack> stack,
                                      std::shared_ptr<drive::FileSystemForLocal> drive,
                                      std::shared_ptr<base::TimeProvider> timeProvider)
@@ -29,6 +30,16 @@ LocalServicesImpl::LocalServicesImpl(std::shared_ptr<wgengine::netstack::Stack> 
       m_timeProvider(*m_ownedTimeProvider)
 {
 }
+#else
+LocalServicesImpl::LocalServicesImpl(std::shared_ptr<wgengine::netstack::Stack> stack,
+                                     std::shared_ptr<base::TimeProvider> timeProvider)
+    : m_ownedStack(std::move(stack)),
+      m_ownedTimeProvider(std::move(timeProvider)),
+      m_stack(*m_ownedStack),
+      m_timeProvider(*m_ownedTimeProvider)
+{
+}
+#endif
 
 LocalServicesImpl::~LocalServicesImpl()
 {
@@ -69,13 +80,16 @@ void LocalServicesImpl::SetNetworkConfig(const types::netmap::NetworkConfig& con
     {
         Stop();
     }
+#if TAILGATE_ENABLE_TAILDRIVE
     m_drive.SetNetworkConfig(config);
+#endif
     UpdatePeers(config);
     if (!m_started)
     {
         m_configuration = next;
         m_selfKey = config.SelfKey();
         m_stack.Start(next);
+#if TAILGATE_ENABLE_TAILDRIVE
         try
         {
             m_stack.Listen({.Address = next.Service.Ipv4, .Port = DrivePort});
@@ -90,6 +104,9 @@ void LocalServicesImpl::SetNetworkConfig(const types::netmap::NetworkConfig& con
             m_stack.Stop();
             throw;
         }
+#else
+        m_started = true;
+#endif
     }
     m_moreWork = true;
 }
@@ -98,7 +115,9 @@ void LocalServicesImpl::Stop() noexcept
 {
     if (m_started)
     {
+#if TAILGATE_ENABLE_TAILDRIVE
         m_drive.Stop();
+#endif
         m_stack.Stop();
     }
     m_peersByAddress.clear();
@@ -114,6 +133,7 @@ void LocalServicesImpl::Poll()
         return;
     }
     m_stack.Poll();
+#if TAILGATE_ENABLE_TAILDRIVE
     for (std::size_t cycle = 0; cycle < MaximumPollCycles; ++cycle)
     {
         bool accepted = false;
@@ -133,6 +153,9 @@ void LocalServicesImpl::Poll()
             break;
         }
     }
+#else
+    m_moreWork = false;
+#endif
 }
 
 std::optional<base::TimeProvider::TimePoint> LocalServicesImpl::NextDeadline() const
@@ -148,8 +171,23 @@ std::optional<base::TimeProvider::TimePoint> LocalServicesImpl::NextDeadline() c
         return m_timeProvider.Now();
     }
     const auto tcp = m_stack.NextDeadline();
+#if TAILGATE_ENABLE_TAILDRIVE
     const auto drive = m_drive.NextDeadline();
     return tcp && drive ? std::min(*tcp, *drive) : tcp ? tcp : drive;
+#else
+    return tcp;
+#endif
+}
+
+std::unique_ptr<wgengine::netstack::Stream>
+LocalServicesImpl::DialTcp(const wgengine::netstack::TcpEndpoint& endpoint)
+{
+    if (!m_started)
+    {
+        return nullptr;
+    }
+    m_moreWork = true;
+    return m_stack.Connect(endpoint);
 }
 
 namespace

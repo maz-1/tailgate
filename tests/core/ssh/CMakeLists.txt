@@ -1,0 +1,10 @@
+tailgate_add_test_library(
+    tailgate_tests_core_ssh
+    Given_Ssh.cpp
+)
+target_link_libraries(
+    tailgate_tests_core_ssh
+    PRIVATE
+        tailgate_core
+        tailgate_core_ssh
+)

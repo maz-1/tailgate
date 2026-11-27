@@ -20,7 +20,7 @@ target_link_libraries(
 )
 
 add_subdirectory(magicsock)
-if(TAILGATE_ENABLE_TAILDRIVE)
+if(TAILGATE_HAS_NETSTACK)
     add_subdirectory(netstack)
 endif()
 add_subdirectory(ping)

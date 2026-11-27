@@ -40,8 +40,9 @@ target_link_libraries(
         tailgate_core_net_dns
         tailgate_core_net_http
         tailgate_core_net_packet
-        $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve>
+        $<$<OR:$<BOOL:${TAILGATE_ENABLE_FUNNEL}>,$<BOOL:${TAILGATE_ENABLE_SERVE}>>:tailgate_core_serve>
         $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve_acme>
+        $<$<BOOL:${TAILGATE_HAS_NETSTACK}>:tailgate_core_wgengine_netstack>
         tailgate_core_types_netmap
         tailgate_core_wgengine
         tailgate_core_wgengine_router

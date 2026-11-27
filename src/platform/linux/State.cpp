@@ -53,6 +53,12 @@ StorageConfig& ActiveStorageConfig()
     return config;
 }
 
+ProxyRuntimeConfig& ActiveProxyRuntime()
+{
+    static ProxyRuntimeConfig config;
+    return config;
+}
+
 InMemoryProfileState& MemoryProfile()
 {
     static InMemoryProfileState state;
@@ -251,11 +257,28 @@ void ConfigureStorage(StorageConfig config)
     ActiveStorageConfig() = std::move(config);
 }
 
+void ConfigureProxyRuntime(ProxyRuntimeConfig config)
+{
+    std::lock_guard lock(StorageConfigMutex());
+    if (config.TunInterface.empty())
+    {
+        config.TunInterface = "tailgate0";
+    }
+    ActiveProxyRuntime() = std::move(config);
+}
+
+ProxyRuntimeConfig CurrentProxyRuntime()
+{
+    std::lock_guard lock(StorageConfigMutex());
+    return ActiveProxyRuntime();
+}
+
 void ResetStorageForTesting()
 {
     {
         std::lock_guard lock(StorageConfigMutex());
         ActiveStorageConfig() = StorageConfig{};
+        ActiveProxyRuntime() = ProxyRuntimeConfig{};
     }
     {
         auto& memory = MemoryProfile();
@@ -649,8 +672,11 @@ std::optional<SettingsState> ReadSettings()
                          .AcceptRoutes = json.value("AcceptRoutes", false),
                          .SnatSubnetRoutes = json.value("SnatSubnetRoutes", true),
                          .ExitNodeAllowLanAccess = json.value("ExitNodeAllowLanAccess", false),
+                         .Ssh = json.value("Ssh", false),
                          .FunnelPort = json.value("FunnelPort", 0),
                          .FunnelLocalPort = json.value("FunnelLocalPort", 0),
+                         .ServePort = json.value("ServePort", 0),
+                         .ServeTarget = json.value("ServeTarget", ""),
                          .ExposePort = json.value("ExposePort", 0),
                          .TailgateUrl = json.value("TailgateUrl", ""),
                          .Revision = json.value("Revision", std::uint64_t{0})};
@@ -691,8 +717,11 @@ void WriteSettings(const SettingsState& settings)
                                        {"AcceptRoutes", settings.AcceptRoutes},
                                        {"SnatSubnetRoutes", settings.SnatSubnetRoutes},
                                        {"ExitNodeAllowLanAccess", settings.ExitNodeAllowLanAccess},
+                                       {"Ssh", settings.Ssh},
                                        {"FunnelPort", settings.FunnelPort},
                                        {"FunnelLocalPort", settings.FunnelLocalPort},
+                                       {"ServePort", settings.ServePort},
+                                       {"ServeTarget", settings.ServeTarget},
                                        {"ExposePort", settings.ExposePort},
                                        {"TailgateUrl", settings.TailgateUrl},
                                        {"Revision", revision},

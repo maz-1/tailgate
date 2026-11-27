@@ -7,6 +7,9 @@
 #if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/FunnelConfig.h>
 #endif
+#if TAILGATE_ENABLE_SERVE
+#include <tailgate/serve/ServeConfig.h>
+#endif
 
 #include "event/EventRegistry.h"
 
@@ -29,10 +32,16 @@ struct NodeHostOptions
     bool AdvertiseExitNode = false;
     bool SnatSubnetRoutes = true;
     bool ExitNodeAllowLanAccess = false;
+    bool Ssh = false;
+    std::string Socks5Server;
+    std::string OutboundHttpProxyListen;
 #if TAILGATE_ENABLE_FUNNEL
     serve::FunnelConfig Funnel;
     std::string CertificatePem;
     std::string PrivateKeyPem;
+#endif
+#if TAILGATE_ENABLE_SERVE
+    serve::ServeConfig Serve;
 #endif
     std::string RelayName;
 };

@@ -3,6 +3,7 @@ tailgate_add_test_library(
     Given_Dns.cpp
     Given_DnsOverTls.cpp
     Given_DnsResolverSelection.cpp
+    Given_Doh.cpp
     Given_ResolverConfig.cpp
     Given_TailnetDns.cpp
 )

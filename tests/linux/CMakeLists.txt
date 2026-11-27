@@ -23,8 +23,18 @@ tailgate_add_test_executable(
     Given_Registration.cpp
     Given_SocketIo.cpp
     Given_State.cpp
+    Given_SystemDnsBridge.cpp
     LinuxTestEnvironment.h
 )
+if(TAILGATE_ENABLE_USERSPACE_NET)
+    target_sources(tailgate_linux_tests PRIVATE Given_UserspaceProxyServer.cpp)
+endif()
+if(TAILGATE_ENABLE_SSH)
+    target_sources(tailgate_linux_tests PRIVATE Given_SshServer.cpp)
+endif()
+if(TAILGATE_ENABLE_SERVE)
+    target_sources(tailgate_linux_tests PRIVATE Given_ServeServer.cpp)
+endif()
 if(TAILGATE_ENABLE_HOSTED)
     target_sources(tailgate_linux_tests PRIVATE Given_HostedConnectionRegistry.cpp)
 endif()

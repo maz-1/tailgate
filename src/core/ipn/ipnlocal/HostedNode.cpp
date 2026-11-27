@@ -254,6 +254,12 @@ std::optional<DnsReply> HostedNode::CompleteDns(const net::Endpoint& source,
     return m_dns.CompleteDatagram(source, std::move(payload));
 }
 
+std::optional<DnsReply> HostedNode::CompleteDoh(std::uint16_t wireId,
+                                                std::vector<std::uint8_t> payload)
+{
+    return m_dns.CompleteDoh(wireId, std::move(payload));
+}
+
 void HostedNode::Receive(const hosted::Frame& frame, NodeEvents& result)
 {
     auto dns = m_hostedDns.ProcessResponse(frame, m_network);

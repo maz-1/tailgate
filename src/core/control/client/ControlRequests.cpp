@@ -47,6 +47,13 @@ void HostInfo::ApplySessionConfig(HostInfo config)
             m_routableIps.push_back(std::move(ip));
         }
     }
+    for (std::string& key : config.m_sshHostKeys)
+    {
+        if (std::find(m_sshHostKeys.begin(), m_sshHostKeys.end(), key) == m_sshHostKeys.end())
+        {
+            m_sshHostKeys.push_back(std::move(key));
+        }
+    }
     m_netInfoMappingVariesByDestIp = config.m_netInfoMappingVariesByDestIp;
     m_netInfoWorkingIpv6 = config.m_netInfoWorkingIpv6;
     m_netInfoOsHasIpv6 = config.m_netInfoOsHasIpv6;
@@ -85,6 +92,11 @@ void HostInfo::SetRequestTags(std::vector<std::string> requestTags)
 void HostInfo::SetRoutableIps(std::vector<std::string> routableIps)
 {
     m_routableIps = std::move(routableIps);
+}
+
+void HostInfo::SetSshHostKeys(std::vector<std::string> sshHostKeys)
+{
+    m_sshHostKeys = std::move(sshHostKeys);
 }
 
 void HostInfo::SetNetInfo(bool mappingVariesByDestIp,
@@ -158,6 +170,11 @@ const std::vector<std::string>& HostInfo::RequestTags() const noexcept
 const std::vector<std::string>& HostInfo::RoutableIps() const noexcept
 {
     return m_routableIps;
+}
+
+const std::vector<std::string>& HostInfo::SshHostKeys() const noexcept
+{
+    return m_sshHostKeys;
 }
 
 bool HostInfo::WireIngress() const noexcept
@@ -282,6 +299,10 @@ nlohmann::json EncodeHost(const HostInfo& host, int preferredDerp)
     if (!host.RoutableIps().empty())
     {
         result["RoutableIPs"] = host.RoutableIps();
+    }
+    if (!host.SshHostKeys().empty())
+    {
+        result["SSH_HostKeys"] = host.SshHostKeys();
     }
     return result;
 }

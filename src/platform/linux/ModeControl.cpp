@@ -29,6 +29,9 @@ bool ModeControl::Reload()
         next->ExitNodeAllowLanAccess != m_settings->ExitNodeAllowLanAccess ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
+        next->Ssh != m_settings->Ssh ||
+        next->ServePort != m_settings->ServePort ||
+        next->ServeTarget != m_settings->ServeTarget ||
         next->ExposePort != m_settings->ExposePort ||
         (!next->TailgateUrl.empty() && !m_settings->TailgateUrl.empty() &&
          next->TailgateUrl != m_settings->TailgateUrl))
@@ -120,6 +123,9 @@ bool ModeControl::Reload()
         next->ExitNodeAllowLanAccess != m_settings->ExitNodeAllowLanAccess ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
+        next->Ssh != m_settings->Ssh ||
+        next->ServePort != m_settings->ServePort ||
+        next->ServeTarget != m_settings->ServeTarget ||
         next->ExposePort != m_settings->ExposePort ||
         next->TailgateUrl != m_settings->TailgateUrl)
     {

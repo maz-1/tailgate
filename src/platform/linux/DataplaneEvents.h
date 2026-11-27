@@ -21,6 +21,7 @@ public:
         Control,
         RelayControl,
         Network,
+        DohDns,
     };
 
     constexpr DataplaneEvent(Kind kind, std::uint32_t index = 0) noexcept

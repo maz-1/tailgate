@@ -3,6 +3,7 @@ tailgate_add_library(
     STATIC
     Capabilities.cpp
     NetworkMap.cpp
+    SshPolicy.cpp
 )
 target_link_libraries(
     tailgate_core_types_netmap

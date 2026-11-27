@@ -31,6 +31,9 @@ void RunDirectConnection(const std::string& authKey,
                          bool acceptRoutes = false,
                          bool exitNodeAllowLanAccess = false,
                          bool advertiseExitNode = false,
-                         bool snatSubnetRoutes = true);
+                         bool snatSubnetRoutes = true,
+                         bool ssh = false,
+                         int servePort = 0,
+                         const std::string& serveTarget = {});
 
 } // namespace tailgate::linux_frontend

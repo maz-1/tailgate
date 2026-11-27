@@ -18,6 +18,7 @@ enum class Command
     Ping,
     Set,
     Funnel,
+    Serve,
     Expose,
     Ip,
     WhoIs,
@@ -33,6 +34,9 @@ struct GlobalOptions
     std::string State;
     std::string CaBundle;
     std::optional<int> UdpBufferKb;
+    std::string Tun;
+    std::string Socks5Server;
+    std::string OutboundHttpProxyListen;
 };
 
 struct UpOptions
@@ -51,6 +55,7 @@ struct UpOptions
     bool AcceptRoutes = false;
     bool SnatSubnetRoutes = true;
     bool ExitNodeAllowLanAccess = false;
+    bool Ssh = false;
     bool Reset = false;
     bool Qr = false;
     bool Foreground = false;
@@ -66,6 +71,7 @@ struct UpOptions
     bool AcceptRoutesSet = false;
     bool SnatSubnetRoutesSet = false;
     bool ExitNodeAllowLanAccessSet = false;
+    bool SshSet = false;
 };
 
 struct SetOptions
@@ -81,6 +87,7 @@ struct SetOptions
     std::optional<bool> AcceptRoutes;
     std::optional<bool> SnatSubnetRoutes;
     std::optional<bool> ExitNodeAllowLanAccess;
+    std::optional<bool> Ssh;
 };
 
 struct StatusOptions
@@ -102,6 +109,14 @@ struct FunnelOptions
 {
     int Port = 0;
     int LocalPort = 0;
+    std::string Target;
+    bool Off = false;
+    bool Background = false;
+};
+
+struct ServeOptions
+{
+    int Port = 80;
     std::string Target;
     bool Off = false;
     bool Background = false;
@@ -144,6 +159,7 @@ struct Arguments
     PingOptions Ping;
     SetOptions Set;
     FunnelOptions Funnel;
+    ServeOptions Serve;
     ExposeOptions Expose;
     IpOptions Ip;
     WhoIsOptions WhoIs;

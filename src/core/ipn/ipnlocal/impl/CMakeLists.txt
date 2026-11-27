@@ -1,4 +1,4 @@
-if(TAILGATE_ENABLE_TAILDRIVE)
+if(TAILGATE_HAS_NETSTACK)
     tailgate_add_library(
         tailgate_core_ipn_ipnlocal_impl
         STATIC
@@ -10,7 +10,7 @@ if(TAILGATE_ENABLE_TAILDRIVE)
         PUBLIC
             tailgate_core_ipn_ipnlocal
         PRIVATE
-            tailgate_core_drive
+            $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_drive>
             tailgate_core_net_packet
             tailgate_core_wgengine_netstack
     )

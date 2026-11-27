@@ -37,6 +37,7 @@ private:
     tailgate::base::PacketPool m_readPool;
     bool m_writeInterest = false;
     bool m_isSocket = false;
+    bool m_userspaceMode = false;
 };
 
 } // namespace tailgate::linux_frontend::impl

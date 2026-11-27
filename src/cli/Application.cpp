@@ -544,6 +544,8 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return frontend.Set(arguments.Set);
         case cli::Command::Funnel:
             return frontend.Funnel(arguments.Funnel);
+        case cli::Command::Serve:
+            return frontend.Serve(arguments.Serve);
         case cli::Command::Expose:
             return frontend.Expose(arguments.Expose);
         case cli::Command::Ip:

@@ -41,6 +41,9 @@
 #if TAILGATE_ENABLE_QR
 #include <tailgate/qr/QrCode.h>
 #endif
+#if TAILGATE_ENABLE_SERVE
+#include <tailgate/serve/ServeConfig.h>
+#endif
 
 #include "DI.h"
 #include "DirectConnection.h"
@@ -59,6 +62,9 @@
 #include "QrCode.h"
 #endif
 #include "Registration.h"
+#if TAILGATE_ENABLE_SSH
+#include "SshServer.h"
+#endif
 #include "State.h"
 #include "impl/CaBundle.h"
 #include "impl/TcpResolver.h"
@@ -245,6 +251,10 @@ std::string AccidentalUpMessage(const tailgate::linux_frontend::SettingsState& s
     {
         command += " --exit-node-allow-lan-access";
     }
+    if (settings.Ssh)
+    {
+        command += " --ssh";
+    }
     if (!settings.TailgateUrl.empty())
     {
         command += std::format(" --tailgate={}", settings.TailgateUrl);
@@ -282,7 +292,7 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
                                options.LoginServerSet || options.AdvertiseTagsSet ||
                                options.AdvertiseRoutesSet || options.AdvertiseExitNodeSet ||
                                options.AcceptRoutesSet || options.SnatSubnetRoutesSet ||
-                               options.ExitNodeAllowLanAccessSet || options.Reset;
+                               options.ExitNodeAllowLanAccessSet || options.SshSet || options.Reset;
     if (!anyPreference)
     {
         return current;
@@ -297,6 +307,7 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
                            (!options.AcceptRoutesSet && current.AcceptRoutes) ||
                            (!options.SnatSubnetRoutesSet && !current.SnatSubnetRoutes) ||
                            (!options.ExitNodeAllowLanAccessSet && current.ExitNodeAllowLanAccess) ||
+                           (!options.SshSet && current.Ssh) ||
                            (!options.TailgateUrlSet && !current.TailgateUrl.empty())))
     {
         throw std::runtime_error(AccidentalUpMessage(current));
@@ -318,6 +329,7 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
     result.SnatSubnetRoutes = options.SnatSubnetRoutesSet ? options.SnatSubnetRoutes : true;
     result.ExitNodeAllowLanAccess =
         options.ExitNodeAllowLanAccessSet ? options.ExitNodeAllowLanAccess : false;
+    result.Ssh = options.SshSet ? options.Ssh : false;
     result.TailgateUrl = options.TailgateUrlSet ? options.TailgateUrl : "";
     if (options.HostnameSet)
     {
@@ -564,6 +576,22 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                 settings ? settings->SnatSubnetRoutes : options.SnatSubnetRoutes;
             const bool allowLanAccess =
                 settings ? settings->ExitNodeAllowLanAccess : options.ExitNodeAllowLanAccess;
+            const bool sshEnabled = settings ? settings->Ssh : options.Ssh;
+#if TAILGATE_ENABLE_SSH
+            if (sshEnabled)
+            {
+                host.SetSshHostKeys({tailgate::linux_frontend::SshServer::LoadOrCreateSshHostKey()
+                                         .AuthorizedKeyLine()});
+            }
+            else
+            {
+                host.SetSshHostKeys({});
+            }
+#else
+            host.SetSshHostKeys({});
+#endif
+            const int servePort = settings ? settings->ServePort : 0;
+            const std::string serveTarget = settings ? settings->ServeTarget : std::string{};
             const std::string loginServer =
                 settings ? settings->LoginServer
                          : (options.LoginServer.empty()
@@ -612,7 +640,10 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     acceptRoutes,
                     allowLanAccess,
                     advertiseExitNode,
-                    snatSubnetRoutes);
+                    snatSubnetRoutes,
+                    sshEnabled,
+                    servePort,
+                    serveTarget);
 #else
                 throw std::runtime_error("hosted relay mode is disabled in this embedded build");
 #endif
@@ -640,7 +671,10 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     acceptRoutes,
                     allowLanAccess,
                     advertiseExitNode,
-                    snatSubnetRoutes);
+                    snatSubnetRoutes,
+                    sshEnabled,
+                    servePort,
+                    serveTarget);
             }
             if (Lifecycle::Reloading())
             {
@@ -680,6 +714,12 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
     if (!requestedSettings.TailgateUrl.empty())
     {
         throw std::runtime_error("hosted relay mode (--tailgate) is disabled in this embedded build");
+    }
+#endif
+#if !TAILGATE_ENABLE_SSH
+    if (requestedSettings.Ssh)
+    {
+        throw std::runtime_error("Tailscale SSH (--ssh) is disabled in this embedded build");
     }
 #endif
     if (!requestedSettings.TailgateUrl.empty() && requestedSettings.ExposePort != 0)
@@ -746,6 +786,13 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
         host.SetRoutableIps(BuildRoutableIps(requestedSettings.AdvertiseRoutes,
                                              requestedSettings.AdvertiseExitNode));
     }
+#if TAILGATE_ENABLE_SSH
+    if (requestedSettings.Ssh)
+    {
+        host.SetSshHostKeys(
+            {tailgate::linux_frontend::SshServer::LoadOrCreateSshHostKey().AuthorizedKeyLine()});
+    }
+#endif
     const std::string authKey = ResolveAuthKey(options.AuthKey);
     std::optional<tailgate::linux_frontend::IdentityState> identity =
         tailgate::linux_frontend::ReadIdentity();
@@ -981,6 +1028,24 @@ public:
         {
             tailgate::linux_frontend::SetUdpSocketBufferKilobytes(*options.UdpBufferKb);
         }
+        if (!options.Tun.empty() || !options.Socks5Server.empty() ||
+            !options.OutboundHttpProxyListen.empty())
+        {
+#if !TAILGATE_ENABLE_USERSPACE_NET
+            if (options.Tun == "userspace-networking" || !options.Socks5Server.empty() ||
+                !options.OutboundHttpProxyListen.empty())
+            {
+                throw std::runtime_error(
+                    "userspace networking (--tun=userspace-networking, --socks5-server, "
+                    "--outbound-http-proxy-listen) is disabled in this embedded build");
+            }
+#endif
+            tailgate::linux_frontend::ConfigureProxyRuntime({
+                .TunInterface = options.Tun.empty() ? std::string{"tailgate0"} : options.Tun,
+                .Socks5Server = options.Socks5Server,
+                .OutboundHttpProxyListen = options.OutboundHttpProxyListen,
+            });
+        }
     }
 
     UpResult Up(const cli::UpOptions& options) override
@@ -1056,6 +1121,16 @@ public:
         if (options.ExitNodeAllowLanAccess)
         {
             settings.ExitNodeAllowLanAccess = *options.ExitNodeAllowLanAccess;
+        }
+        if (options.Ssh)
+        {
+#if !TAILGATE_ENABLE_SSH
+            if (*options.Ssh)
+            {
+                throw std::runtime_error("Tailscale SSH (--ssh) is disabled in this embedded build");
+            }
+#endif
+            settings.Ssh = *options.Ssh;
         }
         if (options.TailgateUrl)
         {
@@ -1171,6 +1246,96 @@ public:
         {
             settings.FunnelPort = 0;
             settings.FunnelLocalPort = 0;
+            tailgate::linux_frontend::WriteSettings(settings);
+            existing = RequireRunningDaemon();
+            ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
+        }
+        return 0;
+#endif
+    }
+
+    int Serve(const cli::ServeOptions& options) override
+    {
+#if !TAILGATE_ENABLE_SERVE
+        (void)options;
+        throw std::runtime_error("Serve support is disabled in this embedded build");
+#else
+        tailgate::linux_frontend::DaemonStatus existing = RequireRunningDaemon();
+        tailgate::linux_frontend::SettingsState settings =
+            tailgate::linux_frontend::ReadSettings().value_or(
+                tailgate::linux_frontend::SettingsState{});
+        if (options.Off)
+        {
+            if (settings.ServePort == options.Port || options.Port == 0)
+            {
+                settings.ServePort = 0;
+                settings.ServeTarget.clear();
+                tailgate::linux_frontend::WriteSettings(settings);
+                ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
+                (void)WaitForDaemonReload(static_cast<pid_t>(existing.ProcessId), existing.Error);
+            }
+            std::cout << "Serve stopped.\n";
+            return 0;
+        }
+        const auto parsedTarget = tailgate::serve::ParseServeTarget(
+            options.Target, static_cast<std::uint16_t>(options.Port));
+        if (!parsedTarget)
+        {
+            throw std::runtime_error("invalid serve target: " + options.Target);
+        }
+        const tailgate::linux_frontend::SettingsState previousSettings = settings;
+        settings.ServePort = static_cast<int>(parsedTarget->ListenPort);
+        settings.ServeTarget = options.Target;
+        tailgate::linux_frontend::WriteSettings(settings);
+        ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
+        try
+        {
+            existing = WaitForDaemonReload(static_cast<pid_t>(existing.ProcessId), existing.Error);
+        }
+        catch (...)
+        {
+            const auto failedStatus = tailgate::linux_frontend::ReadDaemonStatus();
+            const std::string failedError = failedStatus ? failedStatus->Error : "";
+            tailgate::linux_frontend::WriteSettings(previousSettings);
+            try
+            {
+                ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
+                (void)WaitForDaemonReload(static_cast<pid_t>(existing.ProcessId), failedError);
+            }
+            catch (const std::exception& rollbackError)
+            {
+                tailgate::base::Log(tailgate::base::LogLevel::Error,
+                                    "serve",
+                                    "failed to restore previous settings: " +
+                                        std::string(rollbackError.what()));
+            }
+            throw;
+        }
+        const std::string hostLabel =
+            existing.Domain.empty() ? existing.Address
+                                    : std::format("{}.{}", existing.Hostname, existing.Domain);
+        std::cout << std::format(
+            "Available within your tailnet at: http://{}:{} -> {}\n",
+            hostLabel,
+            parsedTarget->ListenPort,
+            options.Target);
+        if (options.Background)
+        {
+            std::cout << "Serve started in the background.\n";
+            return 0;
+        }
+        std::cout << "Press Ctrl+C to exit.\n";
+        std::signal(SIGINT, HandleStopSignal);
+        std::signal(SIGTERM, HandleStopSignal);
+        while (!Lifecycle::Stopping())
+        {
+            pause();
+        }
+        settings = tailgate::linux_frontend::ReadSettings().value_or(settings);
+        if (settings.ServePort == static_cast<int>(parsedTarget->ListenPort))
+        {
+            settings.ServePort = 0;
+            settings.ServeTarget.clear();
             tailgate::linux_frontend::WriteSettings(settings);
             existing = RequireRunningDaemon();
             ReloadDaemon(static_cast<pid_t>(existing.ProcessId));

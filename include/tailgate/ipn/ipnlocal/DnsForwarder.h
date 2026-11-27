@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <tailgate/base/TimeProvider.h>
@@ -32,6 +33,8 @@ struct DnsForward
 {
     DnsForwardStatus Status = DnsForwardStatus::InvalidQuery;
     net::Endpoint Resolver;
+    std::string DohUrl;
+    std::uint16_t WireId = 0;
     std::vector<std::uint8_t> Payload;
     std::optional<std::vector<std::uint8_t>> TunnelPacket;
     std::optional<DnsReply> LocalReply;
@@ -52,6 +55,8 @@ public:
     [[nodiscard]] std::optional<DnsReply> CompletePacket(const std::vector<std::uint8_t>& packet);
     [[nodiscard]] std::optional<DnsReply> CompleteDatagram(net::Endpoint source,
                                                            std::vector<std::uint8_t> payload);
+    [[nodiscard]] std::optional<DnsReply> CompleteDoh(std::uint16_t wireId,
+                                                      std::vector<std::uint8_t> payload);
     void Reset() noexcept;
     void Expire(TimePoint now);
     [[nodiscard]] std::optional<TimePoint> NextDeadline() const;
@@ -65,6 +70,7 @@ private:
         std::uint16_t OriginalId = 0;
         std::uint16_t WireId = 0;
         bool Tunneled = false;
+        bool Doh = false;
         TimePoint Started;
     };
 

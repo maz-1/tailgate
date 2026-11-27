@@ -43,13 +43,21 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF` — Complete Phase 2):**
     - Full build: **1171/1171** `ctest` passing (`9.92 s`); `tailgate` binary is **7.8M** unstripped / **6.7M** stripped (`text=6,936,646 B`, `data=66,744 B`, `bss=9,275,120 B`).
     - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`, with `Zstd 1.5.7`): **615/615** `ctest` passing (`7.61 s`), excluding `Boost`, `Expat`, and `Zint`; `tailgate` binary is **3.3M** unstripped / **2.5M** stripped (`text=2,490,181 B`, `data=39,304 B`, `bss=13,552 B`). *(Zero new third-party dependencies added in Phase 2; +0.1M stripped delta over Phase 1.)*
+- **Completed (`Phase 3 — Workstreams 3.1, 3.2 & 3.3` / Userspace Networking, Tailscale SSH, Serve, DoH & System DNS Bridges):**
+  - Added optional modular CMake toggles (`TAILGATE_ENABLE_USERSPACE_NET`, `TAILGATE_ENABLE_SSH`, `TAILGATE_ENABLE_SERVE`, all defaulting to `OFF` under `TAILGATE_EMBEDDED_MINIMAL=ON`, with `TAILGATE_HAS_NETSTACK` decoupling `lwIP` netstack from `TAILGATE_ENABLE_TAILDRIVE`), keeping `TAILGATE_EMBEDDED_MINIMAL=ON` lean at **2.5M** stripped.
+  - **Workstream 3.1 (Userspace Networking without `/dev/net/tun`):** Implemented `--tun=userspace-networking`, `--socks5-server`, and `--outbound-http-proxy-listen` ([Arguments.cpp](../src/cli/Arguments.cpp), [Frontend.cpp](../src/platform/linux/Frontend.cpp), [NodeHost.cpp](../src/platform/linux/NodeHost.cpp)), TUN bypass ([TunDevice.cpp](../src/platform/linux/impl/TunDevice.cpp)), `LocalServices::DialTcp` ([LocalServicesImpl.cpp](../src/core/ipn/ipnlocal/impl/LocalServicesImpl.cpp)), RFC 1928 SOCKS5 & HTTP CONNECT/forward proxy codecs ([Socks5.cpp](../src/core/net/proxy/Socks5.cpp), [HttpOutboundProxy.cpp](../src/core/net/proxy/HttpOutboundProxy.cpp)), and multi-listener proxy server ([UserspaceProxyServer.cpp](../src/platform/linux/UserspaceProxyServer.cpp)).
+  - **Workstream 3.2 (Tailscale SSH):** Added `SSHPolicy` netmap parsing & identity/role ACL evaluation ([SshPolicy.cpp](../src/core/types/netmap/SshPolicy.cpp), [NetworkMapParser.cpp](../src/core/control/client/NetworkMapParser.cpp)), `HostInfo::SetSshHostKeys` (`"SSH_HostKeys"` in [ControlRequests.cpp](../src/core/control/client/ControlRequests.cpp)), in-tree SSHv2 crypto & byte-stream state machine over `libsodium` (`ssh-ed25519`, `curve25519-sha256`, `chacha20-poly1305@openssh.com` in [SshCrypto.cpp](../src/core/ssh/SshCrypto.cpp), [SshSession.cpp](../src/core/ssh/SshSession.cpp)), `--ssh` CLI/settings wiring, and Linux `/dev/ptmx` PTY server ([SshServer.cpp](../src/platform/linux/SshServer.cpp)).
+  - **Workstream 3.3 (`serve`, DoH & System DNS Bridges):** Added `tailgate serve` subcommand and identity-header-injecting HTTP reverse proxy ([ServeConfig.cpp](../src/core/serve/ServeConfig.cpp), [ServeServer.cpp](../src/platform/linux/ServeServer.cpp)), RFC 8484 DNS-over-HTTPS upstream resolution over TLS 1.3 (`MbedTLS`) with non-blocking `DohDispatcher` integration ([Doh.cpp](../src/core/net/dns/Doh.cpp), [DohClient.cpp](../src/platform/linux/DohClient.cpp), [DnsForwarder.cpp](../src/core/ipn/ipnlocal/DnsForwarder.cpp)), native `dnsmasq` & `systemd-resolved` split-DNS hooks ([SystemDnsBridge.cpp](../src/platform/linux/SystemDnsBridge.cpp)), and strict nanosecond monotonic TAI64N timestamps in [WireguardPlatform.cpp](../src/core/wgengine/wireguard/WireguardPlatform.cpp).
+  - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF` — Complete Phase 3):**
+    - Full build: **1190/1190** `ctest` passing (`10.14 s`); `tailgate` binary is **8.1M** unstripped / **7.0M** stripped (`text=7,244,629 B`, `data=67,616 B`, `bss=9,275,152 B`).
+    - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`, with `Zstd 1.5.7`): **626/626** `ctest` passing (`7.55 s`), excluding `Boost`, `Expat`, and `Zint`; `tailgate` binary is **3.3M** unstripped / **2.5M** stripped (`text=2,538,727 B`, `data=39,552 B`, `bss=13,616 B`). *(Zero new third-party dependencies added in Phase 3; stripped minimal binary remains **2.5M**.)*
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
 | **Phase 1** | Embedded-ready minimal production client | **Completed** *(Workstreams 1.1, 1.2 & 1.3 Completed)* |
 | **Phase 2** | Embedded router & edge gateway capabilities | **Completed** *(Workstreams 2.1, 2.2 & 2.3 Completed)* |
-| **Phase 3** | Optional edge operations extensions | **Not Started (Optional)** |
+| **Phase 3** | Optional edge operations extensions | **Completed** *(Workstreams 3.1, 3.2 & 3.3 Completed)* |
 
 ---
 
@@ -100,7 +108,7 @@ These gaps directly prevent reliable deployment on real embedded devices and mus
 | **P1** | **Netlink Policy Routing, Subnet Router & Exit Node Server — *Resolved (Workstream 2.1)*** | **Implemented:** [NetlinkRouter.cpp](../src/platform/linux/NetlinkRouter.cpp) manages `rtnetlink` `table 52` + policy rules (`5210`/`5230`/`5250`, `SO_MARK=0x80000`); [IpPrefix.cpp](../src/core/net/packet/IpPrefix.cpp), [Config.cpp](../src/core/wgengine/router/Config.cpp) & [Router.cpp](../src/core/wgengine/wireguard/Router.cpp) add IPv6 subnet/default routing; `--advertise-routes`, `--advertise-exit-node`, `--accept-routes`, `--snat-subnet-routes`, `--exit-node-allow-lan-access`, and [GatewayForwarding.cpp](../src/platform/linux/GatewayForwarding.cpp) (`nftables`/`iptables`) are wired end-to-end. | `rtnetlink` policy routing (`table 52` + `ip rule`), `--advertise-routes`, `--advertise-exit-node`, `--accept-routes`, `--snat-subnet-routes`, `--exit-node-allow-lan-access`, `nftables`/`iptables` SNAT, and IPv6 routing. |
 | **P1** | **Cellular & Complex NAT Traversal — *Resolved (Workstream 2.2)*** | **Implemented:** [NetworkMonitor.cpp](../src/platform/linux/NetworkMonitor.cpp) parses `/proc/net/route` & `/proc/net/ipv6_route` and collects non-link-local IPv6 addresses; [Stun.cpp](../src/core/net/stun/Stun.cpp) & [Netcheck.cpp](../src/platform/linux/Netcheck.cpp) run concurrent non-blocking IPv4/IPv6 STUN + TCP DERP probing; [PortMapper.cpp](../src/core/net/PortMapper.cpp)/[PortMapClient.cpp](../src/platform/linux/PortMapClient.cpp), [BirthdayProber.cpp](../src/core/wgengine/magicsock/BirthdayProber.cpp), and [HttpProxy.cpp](../src/platform/linux/impl/HttpProxy.cpp) add NAT-PMP/PCP/UPnP, birthday probing, and HTTP CONNECT proxy support. | Multi-STUN Netcheck, DERP latency probing, IPv6 underlay & IPv6 STUN, UPnP/NAT-PMP/PCP port mapping, symmetric NAT birthday probing, and HTTP proxy traversal. |
 | **P1** | **Data-Plane Throughput & Hardening — *Resolved (Workstream 2.3)*** | **Implemented:** [PacketPool.h](../include/tailgate/base/PacketPool.h) & [TunDevice.cpp](../src/platform/linux/impl/TunDevice.cpp) pool read buffers; [UdpSocketFactory.cpp](../src/platform/linux/impl/UdpSocketFactory.cpp) & [ConnectionImpl.cpp](../src/core/wgengine/magicsock/impl/ConnectionImpl.cpp) batch datagrams via `recvmmsg`/`sendmmsg` with `UDP_GRO`/`ProbeUdpGsoSupport`; [Tunnel.cpp](../src/core/wgengine/wireguard/Tunnel.cpp) reuses encryption scratch buffers and emits under-load cookie replies; [embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake) adds ARMv8 crypto/NEON flags. | Packet buffer pooling, `recvmmsg`/`sendmmsg` + UDP GSO/GRO, WireGuard cookie responses, ARMv8/NEON crypto verification, and optional Linux 5.6+ kernel WireGuard backend evaluation. |
-| **P2** | **Optional Edge Ops** | No userspace proxy without `CONFIG_TUN`, no SSH, no local HTTP `serve`, UDP-only DNS upstream. | Optional SOCKS5/HTTP userspace networking, Tailscale SSH, lightweight HTTP `serve` for device admin UIs, and DoH upstream DNS. |
+| **P2** | **Optional Edge Ops — *Resolved (Workstreams 3.1–3.3)*** | **Implemented:** Userspace networking (`--tun=userspace-networking`, `--socks5-server`, `--outbound-http-proxy-listen`), Tailscale SSH (`--ssh`, `SSHPolicy`, `/dev/ptmx` PTY server over `libsodium`), lightweight `tailgate serve` reverse proxy, DoH upstream DNS over TLS 1.3 (`MbedTLS`), and `dnsmasq`/`systemd-resolved` split-DNS hooks. | Optional SOCKS5/HTTP userspace networking, Tailscale SSH, lightweight HTTP `serve` for device admin UIs, and DoH upstream DNS. |
 
 ---
 
@@ -114,8 +122,8 @@ Because Linux release binaries are statically linked (`-static` in [Targets.cmak
 | :--- | :--- | :--- | :--- |
 | **Netmap `zstd` Compression** | **`facebook/zstd` (`1.5.7` `libzstd_static`)** | BSD-3-Clause | **Integrated (`TAILGATE_ENABLE_ZSTD=ON`):** Pure C, ~200 KB stripped binary impact (~150–300 KB static footprint); essential for large tailnets and low-RAM devices. |
 | **Netlink Routing/NAT, ACL Filter, Netcheck, UPnP/PMP/PCP, TUN-DNS, LocalAPI, SOCKS5** | **None (Zero new dependencies)** | — | Implemented directly over Linux `NETLINK_ROUTE`/`NETLINK_NETFILTER` sockets and existing `libsodium`, `MbedTLS`, `llhttp`, `nlohmann_json`, and `lwIP`. |
-| **DoH / Full HTTP/2 `serve` (Phase 3 optional)** | **`nghttp2`** (static) | MIT | Only compiled when DoH or HTTP/2 `serve` features are enabled. |
-| **Tailscale SSH (Phase 3 optional)** | **Minimal SSHv2 server over `libsodium` + `MbedTLS`** | In-tree | Avoids static LGPL-2.1 `libssh`; Tailscale SSH delegates auth to Tailnet identity/ACLs rather than PAM/passwords. |
+| **DoH Upstream DNS & HTTP `serve` (Phase 3)** | **None (In-tree RFC 8484 POST over TLS 1.3 `MbedTLS` + HTTP/1.1 `llhttp`)** | In-tree | Zero new dependencies; avoids `nghttp2` binary weight while supporting DoH upstream resolvers and tailnet `serve` reverse proxying (`TAILGATE_ENABLE_SERVE`). |
+| **Tailscale SSH (Phase 3)** | **Minimal SSHv2 server over `libsodium`** | In-tree | Implemented (`TAILGATE_ENABLE_SSH`); avoids static LGPL-2.1 `libssh` and delegates auth to netmap `SSHPolicy` rather than PAM/passwords. |
 
 ### 4.2 Existing Dependencies to Prune & Decouple
 
@@ -127,7 +135,7 @@ Because Linux release binaries are statically linked (`-static` in [Targets.cmak
 | **`Boost::algorithm`** | Replaced across Core and Linux (`to_lower`, `split`, `trim`, `join`, `hex`). | **Done:** Replaced with C++20 helpers in [Strings.h](../include/tailgate/base/Strings.h); **Boost is completely eliminated** when `TAILGATE_EMBEDDED_MINIMAL=ON`. |
 | **`c-ares`** | Linux-only async DNS resolver. | **Retained** (MIT): avoids glibc static NSS failures and `/etc/resolv.conf` resolution loops. |
 
-With `-DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_STATIC_LINKING=OFF` on GCC 13.3.0 (`x86_64`, `-Os -ffunction-sections -fdata-sections -Wl,--gc-sections`) including `zstd 1.5.7` and all Phase 2 capabilities, the stripped `tailgate` binary is **2.5M** (`3.3M` unstripped). Static `musl` cross-builds (`cmake/toolchains/embedded-linux.cmake`) will add static libc/`libstdc++`.
+With `-DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_STATIC_LINKING=OFF` on GCC 13.3.0 (`x86_64`, `-Os -ffunction-sections -fdata-sections -Wl,--gc-sections`) including `zstd 1.5.7`, DoH, `SystemDnsBridge`, and all Phase 1–3 baseline features, the stripped `tailgate` binary remains **2.5M** (`3.3M` unstripped). Static `musl` cross-builds (`cmake/toolchains/embedded-linux.cmake`) will add static libc/`libstdc++`.
 
 ---
 
@@ -165,13 +173,16 @@ With `-DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_STATIC_LINKING=OFF` on GCC 13.3.
    - Added fixed-capacity TUN packet pooling ([PacketPool.h](../include/tailgate/base/PacketPool.h), `TAILGATE_PACKET_POOL_SLOTS` = `64` minimal / `256` default) and reusable WireGuard transport encryption scratch buffers.
    - Added `recvmmsg`/`sendmmsg` UDP batching and `UDP_GRO` / `ProbeUdpGsoSupport` ([UdpSocketFactory.cpp](../src/platform/linux/impl/UdpSocketFactory.cpp), [ConnectionImpl.cpp](../src/core/wgengine/magicsock/impl/ConnectionImpl.cpp)), WireGuard under-load `MESSAGE_COOKIE_REPLY` challenge/response ([Tunnel.cpp](../src/core/wgengine/wireguard/Tunnel.cpp)), and optional ARMv8 Crypto (`TAILGATE_ARMV8_CRYPTO`) / ARMv7 NEON (`TAILGATE_ARMV7_NEON`) toolchain options ([embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake)).
 
-### Phase 3: Optional Edge Operations Extensions (Modular, 8–16 Engineer-Weeks Total)
+### Phase 3: Optional Edge Operations Extensions (Modular, Completed)
 
-Each capability can be prioritized independently based on product needs:
+All three modular workstreams were delivered with **zero new third-party dependencies**, gated behind CMake switches (`OFF` in `TAILGATE_EMBEDDED_MINIMAL=ON`):
 
-- **Userspace Networking without `CONFIG_TUN` (2–3 weeks):** SOCKS5 / HTTP outbound proxy and TCP port forwarding over existing `lwIP` netstack for locked-down kernels/containers.
-- **Tailscale SSH (5–8 weeks):** Zero-public-port SSHv2 server with Tailnet ACL/identity authorization and PTY session handling.
-- **Lightweight `serve`, DoH & System DNS Bridges (3–5 weeks):** Reverse-proxy local device Web UIs over HTTPS, DoH upstream DNS (`nghttp2`), and native `dnsmasq`/`systemd-resolved` split-DNS configuration hooks.
+1. **Workstream 3.1 — Userspace Networking without `CONFIG_TUN` (`TAILGATE_ENABLE_USERSPACE_NET`) — *Completed***
+   - Added `--tun=userspace-networking`, `--socks5-server`, `--outbound-http-proxy-listen`, `TunDevice` TUN-open bypass, `LocalServices::DialTcp` netstack hook, RFC 1928 SOCKS5 & HTTP CONNECT/forward codecs ([Socks5.cpp](../src/core/net/proxy/Socks5.cpp), [HttpOutboundProxy.cpp](../src/core/net/proxy/HttpOutboundProxy.cpp)), and [UserspaceProxyServer.cpp](../src/platform/linux/UserspaceProxyServer.cpp).
+2. **Workstream 3.2 — Tailscale SSH (`TAILGATE_ENABLE_SSH`) — *Completed***
+   - Added netmap `SSHPolicy` parsing & ACL evaluation ([SshPolicy.cpp](../src/core/types/netmap/SshPolicy.cpp)), `HostInfo::SetSshHostKeys`, pure in-tree SSHv2 protocol & crypto over `libsodium` ([SshCrypto.cpp](../src/core/ssh/SshCrypto.cpp), [SshSession.cpp](../src/core/ssh/SshSession.cpp)), `--ssh` CLI/settings wiring, and Linux PTY/exec server ([SshServer.cpp](../src/platform/linux/SshServer.cpp)).
+3. **Workstream 3.3 — Lightweight `serve`, DoH & System DNS Bridges (`TAILGATE_ENABLE_SERVE` + Core DNS) — *Completed***
+   - Added `tailgate serve` HTTP reverse proxy with `Tailscale-User-{Login,Name}` & `X-Forwarded-*` header injection ([ServeConfig.cpp](../src/core/serve/ServeConfig.cpp), [ServeServer.cpp](../src/platform/linux/ServeServer.cpp)), RFC 8484 DoH upstream DNS over TLS 1.3 ([Doh.cpp](../src/core/net/dns/Doh.cpp), [DohClient.cpp](../src/platform/linux/DohClient.cpp), [DnsForwarder.cpp](../src/core/ipn/ipnlocal/DnsForwarder.cpp)), and `dnsmasq`/`systemd-resolved` split-DNS integration ([SystemDnsBridge.cpp](../src/platform/linux/SystemDnsBridge.cpp)).
 
 ---
 
@@ -181,9 +192,9 @@ Each capability can be prioritized independently based on product needs:
 
 | Milestone | Scope | Effort | Added Dependencies | Pruned Dependencies |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 1** | Safe, pruned, musl-ready edge client | **8–12 weeks** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
-| **Phase 1 + 2** | Full embedded router & gateway client | **18–27 weeks** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
-| **Phase 1 + 2 + 3** | Full client + SSH / Userspace Net / Serve | **28–40 weeks** | `zstd`, optional `nghttp2` | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
+| **Phase 1** | Safe, pruned, musl-ready edge client | **Completed** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
+| **Phase 1 + 2** | Full embedded router & gateway client | **Completed** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
+| **Phase 1 + 2 + 3** | Full client + SSH / Userspace Net / Serve / DoH | **Completed** | `zstd` *(zero new deps in Phases 2–3)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 
 ### Verification Criteria
 

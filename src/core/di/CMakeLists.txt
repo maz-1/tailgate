@@ -24,7 +24,7 @@ target_link_libraries(
         tailgate_core_net_http_impl
         tailgate_core_wgengine_impl
         tailgate_core_wgengine_magicsock_impl
-        $<$<BOOL:${TAILGATE_ENABLE_TAILDRIVE}>:tailgate_core_wgengine_netstack_impl>
+        $<$<BOOL:${TAILGATE_HAS_NETSTACK}>:tailgate_core_wgengine_netstack_impl>
         tailgate_core_wgengine_ping_impl
 )
 target_include_directories(tailgate_core_di PRIVATE ${PROJECT_SOURCE_DIR}/src/core)

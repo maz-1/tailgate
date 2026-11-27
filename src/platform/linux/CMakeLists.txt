@@ -7,6 +7,7 @@ set(TAILGATE_LINUX_SOURCES
     DerpTransports.cpp
     DI.cpp
     DirectConnection.cpp
+    DohClient.cpp
     FdStream.cpp
     FileChangeWaiter.cpp
     Files.cpp
@@ -26,10 +27,20 @@ set(TAILGATE_LINUX_SOURCES
     Registration.cpp
     State.cpp
     StatusWriter.cpp
+    SystemDnsBridge.cpp
     UnderlayResolver.cpp
 )
 if(TAILGATE_ENABLE_QR)
     list(APPEND TAILGATE_LINUX_SOURCES QrCode.cpp)
+endif()
+if(TAILGATE_ENABLE_USERSPACE_NET)
+    list(APPEND TAILGATE_LINUX_SOURCES UserspaceProxyServer.cpp)
+endif()
+if(TAILGATE_ENABLE_SSH)
+    list(APPEND TAILGATE_LINUX_SOURCES SshServer.cpp)
+endif()
+if(TAILGATE_ENABLE_SERVE)
+    list(APPEND TAILGATE_LINUX_SOURCES ServeServer.cpp)
 endif()
 if(TAILGATE_ENABLE_FUNNEL)
     list(APPEND TAILGATE_LINUX_SOURCES PeerApiServer.cpp)

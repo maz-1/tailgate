@@ -413,3 +413,36 @@ TEST(Given_Arguments, When_ParsingRouterAndGatewayFlags_Then_UpAndSetOptionsAreT
     EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"up", "--advertise-routes=not-a-cidr"}),
                  tailgate::cli::ArgumentError);
 }
+
+TEST(Given_Arguments, When_ParsingPhase3UserspaceSshAndServeFlags_Then_OptionsAreTyped)
+{
+    const auto proxyUp = tailgate::cli::Arguments::Parse(
+        {"--tun=userspace-networking",
+         "--socks5-server=127.0.0.1:1080",
+         "--outbound-http-proxy-listen=127.0.0.1:8080",
+         "up",
+         "--ssh"});
+    EXPECT_EQ(proxyUp.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_EQ(proxyUp.Global.Tun, "userspace-networking");
+    EXPECT_EQ(proxyUp.Global.Socks5Server, "127.0.0.1:1080");
+    EXPECT_EQ(proxyUp.Global.OutboundHttpProxyListen, "127.0.0.1:8080");
+    EXPECT_TRUE(proxyUp.Up.Ssh);
+    EXPECT_TRUE(proxyUp.Up.SshSet);
+
+    const auto setSsh = tailgate::cli::Arguments::Parse({"set", "--ssh=false"});
+    EXPECT_EQ(setSsh.SelectedCommand, tailgate::cli::Command::Set);
+    EXPECT_EQ(setSsh.Set.Ssh, false);
+
+    const auto serveBg =
+        tailgate::cli::Arguments::Parse({"serve", "--bg", "--http=8080", "http://127.0.0.1:3000"});
+    EXPECT_EQ(serveBg.SelectedCommand, tailgate::cli::Command::Serve);
+    EXPECT_TRUE(serveBg.Serve.Background);
+    EXPECT_EQ(serveBg.Serve.Port, 8080);
+    EXPECT_EQ(serveBg.Serve.Target, "http://127.0.0.1:3000");
+    EXPECT_FALSE(serveBg.Serve.Off);
+
+    const auto serveOff = tailgate::cli::Arguments::Parse({"serve", "--http=8080", "off"});
+    EXPECT_EQ(serveOff.SelectedCommand, tailgate::cli::Command::Serve);
+    EXPECT_TRUE(serveOff.Serve.Off);
+    EXPECT_EQ(serveOff.Serve.Port, 8080);
+}

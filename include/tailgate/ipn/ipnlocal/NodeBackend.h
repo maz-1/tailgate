@@ -51,6 +51,11 @@ public:
                const std::vector<std::string>& fallbackResolvers) = 0;
     [[nodiscard]] virtual std::optional<DnsReply>
     CompleteDns(const net::Endpoint& source, std::vector<std::uint8_t> payload) = 0;
+    [[nodiscard]] virtual std::optional<DnsReply>
+    CompleteDoh(std::uint16_t, std::vector<std::uint8_t>)
+    {
+        return std::nullopt;
+    }
     [[nodiscard]] virtual const types::netmap::NetworkConfig& Network() const noexcept = 0;
     [[nodiscard]] virtual const NetworkPolicy& Policy() const noexcept = 0;
     virtual void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept = 0;

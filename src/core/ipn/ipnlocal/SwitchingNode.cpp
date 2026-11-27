@@ -377,6 +377,12 @@ std::optional<DnsReply> SwitchingNode::CompleteDns(const net::Endpoint& source,
     return Active().CompleteDns(source, std::move(payload));
 }
 
+std::optional<DnsReply> SwitchingNode::CompleteDoh(std::uint16_t wireId,
+                                                   std::vector<std::uint8_t> payload)
+{
+    return Active().CompleteDoh(wireId, std::move(payload));
+}
+
 const types::netmap::NetworkConfig& SwitchingNode::Network() const noexcept
 {
     return Active().Network();

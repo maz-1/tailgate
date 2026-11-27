@@ -551,6 +551,64 @@ void ApplyDnsConfig(NetworkConfig& config, const nlohmann::json& dns)
     config.DnsRoutes(std::move(routes));
 }
 
+void ApplySshPolicy(NetworkConfig& config, const nlohmann::json& map)
+{
+    if (!map.contains("SSHPolicy") || !map.at("SSHPolicy").is_object())
+    {
+        return;
+    }
+    types::netmap::SshPolicy parsed;
+    const auto& obj = map.at("SSHPolicy");
+    if (obj.contains("rules") && obj.at("rules").is_array())
+    {
+        for (const auto& ruleJson : obj.at("rules"))
+        {
+            if (!ruleJson.is_object())
+            {
+                continue;
+            }
+            types::netmap::SshRule rule;
+            if (ruleJson.contains("principals") && ruleJson.at("principals").is_array())
+            {
+                for (const auto& pJson : ruleJson.at("principals"))
+                {
+                    if (!pJson.is_object())
+                    {
+                        continue;
+                    }
+                    types::netmap::SshPrincipal principal;
+                    principal.Node = pJson.value("node", "");
+                    principal.NodeIp = pJson.value("nodeIP", "");
+                    principal.UserLogin = pJson.value("userLogin", "");
+                    principal.PubKey = pJson.value("pubKey", "");
+                    principal.Any = pJson.value("any", false);
+                    rule.Principals.push_back(std::move(principal));
+                }
+            }
+            if (ruleJson.contains("sshUsers") && ruleJson.at("sshUsers").is_object())
+            {
+                for (const auto& [reqUser, localUserJson] : ruleJson.at("sshUsers").items())
+                {
+                    if (localUserJson.is_string())
+                    {
+                        rule.SshUsers.push_back({reqUser, localUserJson.get<std::string>()});
+                    }
+                }
+            }
+            if (ruleJson.contains("action") && ruleJson.at("action").is_object())
+            {
+                const auto& actionJson = ruleJson.at("action");
+                rule.Action.Accept = actionJson.value("accept", false);
+                rule.Action.Reject = actionJson.value("reject", false);
+                rule.Action.Message = actionJson.value("message", "");
+                rule.Action.SessionDurationSeconds = actionJson.value("sessionDuration", std::int64_t{0});
+            }
+            parsed.Rules.push_back(std::move(rule));
+        }
+    }
+    config.SetSshPolicy(std::move(parsed));
+}
+
 } // namespace
 
 NetworkConfig NetworkMapParser::Parse(const std::string& text)
@@ -573,6 +631,7 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
     ApplyDnsConfig(result, dns);
     result.Peers(Peers(map, result.UserProfiles()));
     (void)ApplyCapabilityFilterUpdate(result, map);
+    ApplySshPolicy(result, map);
     types::netmap::RefreshPeerCapabilities(result);
 
     for (const std::string& resolverText : DnsResolvers(dns))
@@ -645,6 +704,11 @@ bool NetworkMapParser::ApplyUpdate(NetworkConfig& config, const std::string& tex
     std::vector<PeerConfig> peers = config.Peers();
     std::vector<std::uint64_t> removedPeerNodeIds;
     bool changed = ApplyCapabilityFilterUpdate(config, map);
+    if (map.contains("SSHPolicy"))
+    {
+        ApplySshPolicy(config, map);
+        changed = true;
+    }
     if (map.contains("Domain"))
     {
         config.Domain(map.value("Domain", ""));

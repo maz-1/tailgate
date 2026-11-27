@@ -12,6 +12,7 @@
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/netmap/Capabilities.h>
 #include <tailgate/types/netmap/PacketFilter.h>
+#include <tailgate/types/netmap/SshPolicy.h>
 
 namespace tailgate::types::netmap
 {
@@ -675,6 +676,16 @@ public:
     [[nodiscard]] std::string FirstIpv6Address() const;
     [[nodiscard]] std::string CapabilitySummary() const;
 
+    void SetSshPolicy(SshPolicy sshPolicy)
+    {
+        m_sshPolicy = std::move(sshPolicy);
+    }
+
+    [[nodiscard]] const SshPolicy& GetSshPolicy() const noexcept
+    {
+        return m_sshPolicy;
+    }
+
 private:
     std::uint64_t m_selfNodeId = 0;
     NamedCapabilityFilters m_capabilityFilters;
@@ -710,6 +721,7 @@ private:
     std::vector<UserProfile> m_userProfiles;
     std::vector<PeerConfig> m_peers;
     std::vector<std::uint64_t> m_removedPeerNodeIds;
+    SshPolicy m_sshPolicy;
 };
 
 } // namespace tailgate::types::netmap

@@ -419,6 +419,12 @@ std::optional<DnsReply> NativeNode::CompleteDns(const net::Endpoint& source,
     return m_dns.CompleteDatagram(source, std::move(payload));
 }
 
+std::optional<DnsReply> NativeNode::CompleteDoh(std::uint16_t wireId,
+                                                std::vector<std::uint8_t> payload)
+{
+    return m_dns.CompleteDoh(wireId, std::move(payload));
+}
+
 void NativeNode::PublishEndpoints(const net::Endpoint& local,
                                   std::optional<net::Endpoint> publicEndpoint)
 {

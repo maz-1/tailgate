@@ -18,7 +18,7 @@ Tailgate currently focuses on:
 
 ### Embedded Linux Build & Daemon Usage
 
-Minimal embedded build (prunes QR rendering, Taildrive/netstack, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`):
+Minimal embedded build (prunes QR rendering, Taildrive/netstack, Userspace Net, SSH, Serve, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`; optional features can be re-enabled selectively with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`, `-DTAILGATE_ENABLE_SSH=ON`, `-DTAILGATE_ENABLE_SERVE=ON`):
 
 ```sh
 cmake -S . -B build-minimal -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -30,9 +30,10 @@ cmake --build build-minimal
 Key Linux daemon, storage, and resilience flags:
 - **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,whois,down,reload}`), and report readiness via `$NOTIFY_SOCKET`. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
 - **Flash-Safe Split Storage:** `--statedir=<dir>` (persistent keys/settings), `--rundir=<dir>` & `--socket=<path>` (`tmpfs` runtime status and LocalAPI IPC), and `--state=mem:` (ephemeral RAM-only state).
-- **In-TUN DNS & Read-Only Rootfs:** `100.100.100.100:53` is handled directly inside the TUN packet path without binding host port 53.
+- **In-TUN DNS, DoH & System DNS Bridges:** `100.100.100.100:53` is handled directly inside the TUN packet path without binding host port 53; `https://` resolvers use RFC 8484 DoH over TLS 1.3; native split-DNS hooks integrate with `dnsmasq` (`/etc/dnsmasq.d`) and `systemd-resolved` (`/run/systemd/resolved.conf.d`) before falling back to `/etc/resolv.conf`.
 - **CA & Buffer Tuning:** `--ca-bundle=<pem>` / `TAILGATE_CA_BUNDLE` / `SSL_CERT_FILE` with compile-time embedded CA fallback (`TAILGATE_EMBED_CA_BUNDLE=ON`, custom `TAILGATE_CA_BUNDLE_FILE`), `--udp-buffer-kb=<kb>`, and `TAILGATE_PACKET_POOL_SLOTS` (`64` minimal / `256` default).
 - **Embedded Routing & Gateway:** Direct `rtnetlink` policy routing (`table 52`, `fwmark 0x80000`, `suppress_prefixlength 0`), IPv4 & IPv6 subnet/default routes, `--advertise-routes`, `--advertise-exit-node`, `--accept-routes`, `--snat-subnet-routes`, `--exit-node-allow-lan-access`, and `nftables`/`iptables` SNAT.
+- **Userspace Networking, SSH & Serve (Modular Phase 3):** `--tun=userspace-networking`, `--socks5-server=<addr:port>`, `--outbound-http-proxy-listen=<addr:port>` (`TAILGATE_ENABLE_USERSPACE_NET`); `--ssh` with netmap `SSHPolicy` enforcement and `/dev/ptmx` PTY sessions (`TAILGATE_ENABLE_SSH`); and `tailgate serve [--bg] [--http=<port>] <target|off>` reverse proxy (`TAILGATE_ENABLE_SERVE`).
 - **Security, NAT Traversal, Control & Diagnostics:** Stateful inbound ACL `PacketFilter` with `--shields-up`, WireGuard under-load cookie replies, `recvmmsg`/`sendmmsg` + `UDP_GRO`/`ProbeUdpGsoSupport`, concurrent multi-STUN (IPv4/IPv6) + DERP Netcheck, NAT-PMP/PCP/UPnP gateway probing, birthday NAT probing, `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` `CONNECT` tunneling, `--login-server` (Headscale via `/key?v=141`), `zstd` netmap decompression (`TAILGATE_ENABLE_ZSTD=ON`), TLS 1.3 by default, `--advertise-tags`, and `ip`, `whois`, and `netcheck` diagnostic commands.
 
 ## Features
@@ -43,18 +44,20 @@ Key Linux daemon, storage, and resilience flags:
 - Self-hosted control servers via `--login-server` (Tailscale and Headscale).
 2. Control & Routing
 - Netmap (`zstd` compressed & incremental updates over TLS 1.3 + Noise)
-- DNS (in-TUN `100.100.100.100:53` MagicDNS & split DNS)
+- DNS (in-TUN `100.100.100.100:53` MagicDNS, split DNS, RFC 8484 DoH over TLS 1.3, and `dnsmasq`/`systemd-resolved` bridges)
 - Subnet Routing & Exit Nodes (`--advertise-routes`, `--advertise-exit-node`, `--accept-routes`, `--snat-subnet-routes`, `--exit-node-allow-lan-access`, `rtnetlink` `table 52`, `nftables`/`iptables` SNAT)
 - Stateful L3/L4 ACL packet filtering & `--shields-up`
+- Tailscale SSH (`--ssh` with `SSHPolicy` ACL authorization) and tailnet HTTP `serve` reverse proxy
 - Presence
 3. Data & NAT Traversal
 - WireGuard direct (`recvmmsg`/`sendmmsg`, fixed `PacketPool`, under-load cookie replies, IPv6 underlay & STUN)
+- Userspace networking (`--tun=userspace-networking`, SOCKS5 & HTTP outbound proxy listeners)
 - DERP, concurrent Netcheck, NAT-PMP/PCP/UPnP port mapping, symmetric NAT birthday probing, and HTTP proxy `CONNECT`
 - Ping
-- Funnel
+- Funnel & Serve (`serve`, `funnel`)
 - Taildrive
 4. Diagnostics & Interface
-- CLI resembling the official `tailscale` client (including `ip`, `whois`, `netcheck`, `status`, `ping`, `set`, `daemon`).
+- CLI resembling the official `tailscale` client (including `ip`, `whois`, `netcheck`, `status`, `ping`, `set`, `serve`, `daemon`).
 
 ## Limitations
 

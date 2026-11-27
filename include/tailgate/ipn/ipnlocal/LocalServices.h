@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -7,6 +8,9 @@
 #include <tailgate/base/TimeProvider.h>
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/types/netmap/NetworkMap.h>
+#if TAILGATE_HAS_NETSTACK
+#include <tailgate/wgengine/netstack/Stack.h>
+#endif
 
 namespace tailgate::ipn::ipnlocal
 {
@@ -33,6 +37,13 @@ public:
     virtual void Poll() = 0;
     [[nodiscard]] virtual std::vector<ServicePacket> TakeOutput(std::size_t maximumPackets) = 0;
     [[nodiscard]] virtual std::optional<base::TimeProvider::TimePoint> NextDeadline() const = 0;
+#if TAILGATE_HAS_NETSTACK
+    [[nodiscard]] virtual std::unique_ptr<wgengine::netstack::Stream>
+    DialTcp(const wgengine::netstack::TcpEndpoint&)
+    {
+        return nullptr;
+    }
+#endif
 };
 
 } // namespace tailgate::ipn::ipnlocal

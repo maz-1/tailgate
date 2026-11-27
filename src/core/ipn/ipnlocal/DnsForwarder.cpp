@@ -5,6 +5,7 @@
 #include <chrono>
 #include <utility>
 
+#include <tailgate/net/dns/Doh.h>
 #include <tailgate/net/dns/ResolverSelection.h>
 #include <tailgate/net/dns/TailnetDns.h>
 #include <tailgate/net/packet/Ipv4.h>
@@ -56,7 +57,10 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         result.Status = DnsForwardStatus::UnsupportedResolver;
         return result;
     }
-    const auto resolver = net::Ipv4Address::TryParse(selected->Address);
+    const bool isDoh = net::dns::IsDohResolverUrl(selected->Address);
+    const auto resolver =
+        isDoh ? std::optional<net::Ipv4Address>(net::Ipv4Address::FromOctets(0, 0, 0, 0))
+              : net::Ipv4Address::TryParse(selected->Address);
     const auto self = net::Ipv4Address::TryParse(network.SelfAddress());
     if (!resolver || !self)
     {
@@ -94,11 +98,20 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         ++wireId;
     }
     SetId(payload, wireId);
-    const bool tunneled = resolverAddress.HostOrder() == net::dns::MagicDnsIpv4Address ||
-                          network.FindRoute(resolverAddress.HostOrder(), policy.ExitPeer()).has_value();
+    const bool tunneled = !isDoh &&
+                          (resolverAddress.HostOrder() == net::dns::MagicDnsIpv4Address ||
+                           network.FindRoute(resolverAddress.HostOrder(), policy.ExitPeer()).has_value());
     DnsForward result;
     result.Status = DnsForwardStatus::Ready;
-    result.Resolver = net::Endpoint(resolverAddress, net::dns::DnsPort);
+    result.WireId = wireId;
+    if (isDoh)
+    {
+        result.DohUrl = selected->Address;
+    }
+    else
+    {
+        result.Resolver = net::Endpoint(resolverAddress, net::dns::DnsPort);
+    }
     result.Payload = std::move(payload);
     if (tunneled)
     {
@@ -114,6 +127,7 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
                                 .OriginalId = originalId,
                                 .WireId = wireId,
                                 .Tunneled = tunneled,
+                                .Doh = isDoh,
                                 .Started = now});
     m_wireIds.set(wireId);
     return result;
@@ -151,9 +165,25 @@ std::optional<DnsReply> DnsForwarder::CompleteDatagram(net::Endpoint source,
     const auto found = std::ranges::find_if(m_pending,
                                             [&](const Pending& pending)
                                             {
-                                                return !pending.Tunneled &&
+                                                return !pending.Tunneled && !pending.Doh &&
                                                        pending.Resolver == source.Address() &&
                                                        pending.WireId == Id(payload);
+                                            });
+    return found == m_pending.end() ? std::nullopt
+                                    : std::optional(Finish(found, std::move(payload)));
+}
+
+std::optional<DnsReply> DnsForwarder::CompleteDoh(std::uint16_t wireId,
+                                                  std::vector<std::uint8_t> payload)
+{
+    if (payload.size() < IdSize)
+    {
+        return std::nullopt;
+    }
+    const auto found = std::ranges::find_if(m_pending,
+                                            [&](const Pending& pending)
+                                            {
+                                                return pending.Doh && pending.WireId == wireId;
                                             });
     return found == m_pending.end() ? std::nullopt
                                     : std::optional(Finish(found, std::move(payload)));

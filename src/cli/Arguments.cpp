@@ -273,6 +273,9 @@ void RegisterSessionFlags(CLI::App* command,
                           target.ExitNodeAllowLanAccess,
                           "allow direct access to local LAN when routing traffic via an exit node")
             ->capture_default_str();
+    CLI::Option* sshFlag =
+        command->add_flag("--ssh", target.Ssh, "run a Tailscale SSH server on this node")
+            ->capture_default_str();
     command->add_flag("--reset", target.Reset, "Reset unspecified settings to their defaults");
     command->callback(
         [&result,
@@ -290,6 +293,7 @@ void RegisterSessionFlags(CLI::App* command,
          acceptRoutes,
          snatSubnetRoutes,
          allowLanAccess,
+         sshFlag,
          selectedCommand,
          foreground]()
         {
@@ -305,6 +309,7 @@ void RegisterSessionFlags(CLI::App* command,
             target.AcceptRoutesSet = acceptRoutes->count() != 0;
             target.SnatSubnetRoutesSet = snatSubnetRoutes->count() != 0;
             target.ExitNodeAllowLanAccessSet = allowLanAccess->count() != 0;
+            target.SshSet = sshFlag->count() != 0;
             if (target.AdvertiseTagsSet)
             {
                 target.AdvertiseTags = ParseAdvertiseTags(scratch.AdvertiseTagsRaw);
@@ -332,6 +337,7 @@ struct ParserScratch
     bool SetAcceptRoutes = false;
     bool SetSnatSubnetRoutes = true;
     bool SetExitNodeAllowLanAccess = false;
+    bool SetSsh = false;
 };
 
 void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
@@ -363,6 +369,15 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
                    result.Global.UdpBufferKb,
                    "UDP socket receive/send buffer size in KiB")
         ->check(CLI::PositiveNumber);
+    app.add_option("--tun",
+                   result.Global.Tun,
+                   "TUN interface name or 'userspace-networking' to run without /dev/net/tun");
+    app.add_option("--socks5-server",
+                   result.Global.Socks5Server,
+                   "SOCKS5 proxy listen address (e.g. localhost:1055 or :1055)");
+    app.add_option("--outbound-http-proxy-listen",
+                   result.Global.OutboundHttpProxyListen,
+                   "Outbound HTTP proxy listen address (e.g. localhost:1056 or :1056)");
 
     CLI::App* up = app.add_subcommand(
         "up",
@@ -470,7 +485,9 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         "--exit-node-allow-lan-access",
         scratch.SetExitNodeAllowLanAccess,
         "allow direct access to local LAN when routing traffic via an exit node");
-    set->require_option(1, 11);
+    CLI::Option* setSshOpt =
+        set->add_flag("--ssh", scratch.SetSsh, "run a Tailscale SSH server on this node");
+    set->require_option(1, 12);
     set->callback(
         [&result,
          &scratch,
@@ -480,7 +497,8 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
          setAdvertiseExitNodeOpt,
          setAcceptRoutesOpt,
          setSnatSubnetRoutesOpt,
-         setAllowLanOpt]()
+         setAllowLanOpt,
+         setSshOpt]()
         {
             if (setShieldsUpOpt->count() != 0)
             {
@@ -510,6 +528,10 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
             {
                 result.Set.ExitNodeAllowLanAccess = scratch.SetExitNodeAllowLanAccess;
             }
+            if (setSshOpt->count() != 0)
+            {
+                result.Set.Ssh = scratch.SetSsh;
+            }
             result.SelectedCommand = Command::Set;
         });
 
@@ -536,6 +558,28 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
                 throw CLI::ValidationError("funnel requires tcp://localhost:<local-port> or off");
             }
             result.Funnel.LocalPort = ParseTcpUrlPort(result.Funnel.Target);
+        });
+
+    CLI::App* serve =
+        app.add_subcommand("serve", "Reverse-proxy a local HTTP service on the tailnet");
+    serve->add_option("--http", result.Serve.Port, "Tailnet HTTP port to listen on")
+        ->check(CLI::Range(1, 65535));
+    serve->add_flag("--bg", result.Serve.Background, "Run in the background");
+    serve->add_option("target", result.Serve.Target, "Local port or URL (e.g. 8080, http://127.0.0.1:8080, or off)");
+    serve->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Serve;
+            if (result.Serve.Target == "off")
+            {
+                result.Serve.Off = true;
+                return;
+            }
+            if (result.Serve.Target.empty())
+            {
+                throw CLI::ValidationError(
+                    "serve requires a target port/URL (e.g. 8080) or 'off'");
+            }
         });
 
     CLI::App* expose = app.add_subcommand("expose", "Host remote Tailgate profiles with Funnel");

@@ -32,9 +32,14 @@ TunDevice::~TunDevice()
 
 bool TunDevice::Open(const tailgate::wgengine::tstun::DeviceOptions& options)
 {
-    if (m_descriptor.Fd >= 0 || options.ReadinessToken.Value == 0)
+    if (m_userspaceMode || m_descriptor.Fd >= 0 || options.ReadinessToken.Value == 0)
     {
         return false;
+    }
+    if (options.Name == "userspace-networking")
+    {
+        m_userspaceMode = true;
+        return true;
     }
     m_descriptor = m_descriptorProvider->Open(options.Name);
     struct stat status{};
@@ -62,6 +67,10 @@ bool TunDevice::Open(const tailgate::wgengine::tstun::DeviceOptions& options)
 
 tailgate::wgengine::tstun::DeviceReadResult TunDevice::TryRead(std::size_t maximumPacketSize)
 {
+    if (m_userspaceMode)
+    {
+        return {};
+    }
     // The relay allows large frames, but most packets are small. Reuse the
     // receive storage rather than constructing the full budget for every read,
     // including reads that would block. Returned packets own only their bytes.
@@ -104,6 +113,10 @@ tailgate::wgengine::tstun::DeviceReadResult TunDevice::TryRead(std::size_t maxim
 tailgate::wgengine::tstun::DeviceIoResult
 TunDevice::TryWrite(const std::vector<std::uint8_t>& packet)
 {
+    if (m_userspaceMode)
+    {
+        return tailgate::wgengine::tstun::DeviceIoResult::Complete;
+    }
     const ssize_t size =
         m_isSocket
             ? send(m_descriptor.Fd, packet.data(), packet.size(), MSG_DONTWAIT | MSG_NOSIGNAL)
@@ -147,6 +160,7 @@ void TunDevice::Close() noexcept
     m_descriptor.Reset();
     m_writeInterest = false;
     m_isSocket = false;
+    m_userspaceMode = false;
 }
 
 } // namespace tailgate::linux_frontend::impl

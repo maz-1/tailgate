@@ -15,6 +15,9 @@
 #include <tailgate/ipn/ipnlocal/HostedNode.h>
 #include <tailgate/ipn/ipnlocal/NodeBootstrap.h>
 #include <tailgate/ipn/ipnlocal/SwitchingNode.h>
+#if TAILGATE_ENABLE_SERVE
+#include <tailgate/serve/ServeConfig.h>
+#endif
 
 #include "event/EventRegistry.h"
 #include "impl/TcpStream.h"
@@ -52,8 +55,12 @@ void RunHostedClient(const std::string& url,
                      bool acceptRoutes,
                      bool exitNodeAllowLanAccess,
                      bool advertiseExitNode,
-                     bool snatSubnetRoutes)
+                     bool snatSubnetRoutes,
+                     bool ssh,
+                     int servePort,
+                     const std::string& serveTarget)
 {
+    const auto proxyRuntime = CurrentProxyRuntime();
     const std::string underlayInterface = DefaultRouteInterface();
     tailgate::di::Injector networkInjector;
     tailgate::linux_frontend::InstallBindings(networkInjector);
@@ -181,7 +188,8 @@ void RunHostedClient(const std::string& url,
          .ExitNode = exitNode,
          .AcceptRoutes = acceptRoutes,
          .ExitNodeAllowLanAccess = exitNodeAllowLanAccess},
-        {.Name = "tailgate0", .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
+        {.Name = proxyRuntime.TunInterface,
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
         {.BindEndpoint = {},
          .NetworkInterface = underlayInterface,
          .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
@@ -200,7 +208,8 @@ void RunHostedClient(const std::string& url,
         networkInjector.create<tailgate::hosted::Recovery&>());
     node.Start(
         std::move(hosted),
-        {.Name = "tailgate0", .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
+        {.Name = proxyRuntime.TunInterface,
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
         exitNode,
         relayHostName);
     tailgate::hosted::Recovery preparation(
@@ -211,7 +220,8 @@ void RunHostedClient(const std::string& url,
         preparation,
         time,
         tailgate::ipn::ipnlocal::NodeMode::Hosted,
-        {.Name = "tailgate0", .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
+        {.Name = proxyRuntime.TunInterface,
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
         exitNode);
     ModeControl modes(switching, std::move(relayOptions));
     tailgate::linux_frontend::NodeHost hostAdapter(
@@ -221,7 +231,19 @@ void RunHostedClient(const std::string& url,
         networkInjector.create<tailgate::linux_frontend::HostedConnectionRegistry&>(),
         time,
         status);
-    hostAdapter.Run({.InterfaceName = "tailgate0",
+#if TAILGATE_ENABLE_SERVE
+    tailgate::serve::ServeConfig serveConfig{};
+    if (servePort != 0 && !serveTarget.empty())
+    {
+        serveConfig =
+            tailgate::serve::ParseServeTarget(serveTarget, static_cast<std::uint16_t>(servePort))
+                .value_or(tailgate::serve::ServeConfig{});
+    }
+#else
+    (void)servePort;
+    (void)serveTarget;
+#endif
+    hostAdapter.Run({.InterfaceName = proxyRuntime.TunInterface,
                      .UnderlayInterface = underlayInterface,
                      .AcceptDns = acceptDns,
                      .ShieldsUp = shieldsUp,
@@ -229,9 +251,15 @@ void RunHostedClient(const std::string& url,
                      .AdvertiseExitNode = advertiseExitNode,
                      .SnatSubnetRoutes = snatSubnetRoutes,
                      .ExitNodeAllowLanAccess = exitNodeAllowLanAccess,
+                     .Ssh = ssh,
+                     .Socks5Server = proxyRuntime.Socks5Server,
+                     .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,
                      .Funnel = {},
                      .CertificatePem = {},
                      .PrivateKeyPem = {},
+#if TAILGATE_ENABLE_SERVE
+                     .Serve = serveConfig,
+#endif
                      .RelayName = relayHostName},
                     readyFd,
                     modes,

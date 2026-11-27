@@ -42,7 +42,7 @@
 #include "hosted/impl/ServerSessionImpl.h"
 #include "hosted/impl/ServerWriterImpl.h"
 #endif
-#if TAILGATE_ENABLE_TAILDRIVE
+#if TAILGATE_HAS_NETSTACK
 #include "ipn/ipnlocal/impl/LocalServicesImpl.h"
 #else
 #include "ipn/ipnlocal/impl/NullLocalServices.h"
@@ -52,7 +52,7 @@
 #include "wgengine/impl/EngineImpl.h"
 #include "wgengine/impl/SessionImpl.h"
 #include "wgengine/magicsock/impl/ConnectionImpl.h"
-#if TAILGATE_ENABLE_TAILDRIVE
+#if TAILGATE_HAS_NETSTACK
 #include "wgengine/netstack/impl/Runtime.h"
 #include "wgengine/netstack/impl/StackImpl.h"
 #endif
@@ -125,6 +125,8 @@ void InstallCoreBindings(Injector& injector)
         boost_di::bind<tailgate::drive::driveimpl::dirfs::FileSystem>(),
         boost_di::bind<tailgate::drive::FileSystemForLocal>.to<tailgate::drive::driveimpl::FileSystemForLocalImpl>(),
         boost_di::bind<tailgate::drive::driveimpl::compositedav::XmlRewriterFactory>.to<tailgate::drive::driveimpl::compositedav::XmlRewriterFactoryImpl>(),
+#endif
+#if TAILGATE_HAS_NETSTACK
         boost_di::bind<tailgate::ipn::ipnlocal::LocalServices>.to<tailgate::ipn::ipnlocal::impl::LocalServicesImpl>(),
         boost_di::bind<tailgate::wgengine::netstack::impl::Runtime>(),
         boost_di::bind<tailgate::wgengine::netstack::Stack>.to<tailgate::wgengine::netstack::impl::StackImpl>()

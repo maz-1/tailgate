@@ -374,3 +374,14 @@ TEST(Given_ControlRequests, When_RoutableIpsAndNetInfoSet_Then_MapRequestInclude
     EXPECT_NE(request.find("\"PMP\":true"), std::string::npos);
     EXPECT_NE(request.find("\"PreferredDERP\":1"), std::string::npos);
 }
+
+TEST(Given_ControlRequests, When_SshHostKeysSet_Then_RegisterAndMapSerializeThem)
+{
+    tailgate::control::client::HostInfo host = Host();
+    host.SetSshHostKeys({"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest tailgate@host"});
+
+    const auto regBytes = tailgate::control::client::ControlRequest::BuildRegister(
+        "nodekey:test", "tskey-test", host);
+    const std::string regRequest(regBytes.begin(), regBytes.end());
+    EXPECT_NE(regRequest.find("\"SSH_HostKeys\":[\"ssh-ed25519 "), std::string::npos);
+}

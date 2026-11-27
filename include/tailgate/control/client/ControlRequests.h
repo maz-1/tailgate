@@ -33,6 +33,7 @@ public:
     void AddService(HostService service);
     void SetRequestTags(std::vector<std::string> requestTags);
     void SetRoutableIps(std::vector<std::string> routableIps);
+    void SetSshHostKeys(std::vector<std::string> sshHostKeys);
     void SetNetInfo(bool mappingVariesByDestIp,
                     bool workingIpv6,
                     bool osHasIpv6,
@@ -52,6 +53,7 @@ public:
     [[nodiscard]] const std::vector<HostService>& Services() const noexcept;
     [[nodiscard]] const std::vector<std::string>& RequestTags() const noexcept;
     [[nodiscard]] const std::vector<std::string>& RoutableIps() const noexcept;
+    [[nodiscard]] const std::vector<std::string>& SshHostKeys() const noexcept;
     [[nodiscard]] bool WireIngress() const noexcept;
     [[nodiscard]] bool IngressEnabled() const noexcept;
     [[nodiscard]] bool NetInfoMappingVariesByDestIp() const noexcept;
@@ -75,6 +77,7 @@ private:
     std::vector<HostService> m_services;
     std::vector<std::string> m_requestTags;
     std::vector<std::string> m_routableIps;
+    std::vector<std::string> m_sshHostKeys;
     bool m_wireIngress = false;
     bool m_ingressEnabled = false;
     bool m_netInfoMappingVariesByDestIp = false;

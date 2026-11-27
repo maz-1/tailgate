@@ -38,6 +38,8 @@ public:
                                         const std::vector<std::string>& fallbackResolvers) override;
     [[nodiscard]] std::optional<DnsReply> CompleteDns(const net::Endpoint& source,
                                                       std::vector<std::uint8_t> payload) override;
+    [[nodiscard]] std::optional<DnsReply> CompleteDoh(std::uint16_t wireId,
+                                                      std::vector<std::uint8_t> payload) override;
     [[nodiscard]] const types::netmap::NetworkConfig& Network() const noexcept override;
     [[nodiscard]] const NetworkPolicy& Policy() const noexcept override;
     void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept override;

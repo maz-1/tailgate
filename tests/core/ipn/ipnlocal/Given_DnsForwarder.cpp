@@ -129,12 +129,35 @@ TEST_F(Given_DnsForwarder, When_RequestExpires_Then_LateReplyIsIgnored)
 
 TEST_F(Given_DnsForwarder, When_ResolverRequiresUnsupportedTransport_Then_FailureIsExplicit)
 {
-    Network.DnsDefaultResolvers({"https://dns.example.com/dns-query"});
+    Network.DnsDefaultResolvers({"quic://dns.example.com"});
     (void)Policy.Apply(Network);
 
     const auto result = Forwarder.Begin(Client, Query, Policy, Resolvers, {});
 
     EXPECT_EQ(result.Status, DnsForwardStatus::UnsupportedResolver);
+    EXPECT_FALSE(Forwarder.NextDeadline().has_value());
+}
+
+TEST_F(Given_DnsForwarder, When_ResolverIsDohUrl_Then_BeginAndCompleteDohPreserveOriginalClient)
+{
+    Network.DnsDefaultResolvers({"https://dns.example.com/dns-query"});
+    (void)Policy.Apply(Network);
+
+    const auto pending = Forwarder.Begin(Client, Query, Policy, Resolvers, {});
+    ASSERT_EQ(pending.Status, DnsForwardStatus::Ready);
+    EXPECT_EQ(pending.DohUrl, "https://dns.example.com/dns-query");
+    EXPECT_FALSE(pending.TunnelPacket.has_value());
+    EXPECT_EQ(Forwarder.NextDeadline(), DnsForwarder::TimePoint(std::chrono::seconds(10)));
+
+    auto responsePayload = pending.Payload;
+    responsePayload[2] = 0x81;
+    responsePayload[3] = 0x80;
+    const auto reply = Forwarder.CompleteDoh(pending.WireId, std::move(responsePayload));
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->Client, Client);
+    ASSERT_GE(reply->Payload.size(), 4U);
+    EXPECT_EQ(reply->Payload[0], Query[0]);
+    EXPECT_EQ(reply->Payload[1], Query[1]);
     EXPECT_FALSE(Forwarder.NextDeadline().has_value());
 }
 

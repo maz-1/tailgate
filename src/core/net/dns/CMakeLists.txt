@@ -2,6 +2,7 @@ tailgate_add_library(
     tailgate_core_net_dns
     STATIC
     Dns.cpp
+    Doh.cpp
     ResolverConfig.cpp
     ResolverSelection.cpp
     TailnetDns.cpp
