@@ -11,8 +11,21 @@ This document defines the capability gaps, dependency strategy, and phased imple
 
 ### Explicit Non-Goals
 
-- Desktop and mobile platform frontends (UWP, standard Windows desktop, macOS, iOS, Android/Wear OS).
+- Desktop and mobile platform frontends (the legacy UWP frontend and packaging toolchain have been removed; Windows desktop, macOS, iOS, and Android/Wear OS are out of scope).
 - Desktop-centric ecosystem features: graphical UIs, Taildrop (`tailscale file`), Taildrive server (`tailscale drive share`), and Tailnet Lock (TKA) unless later added as an optional enterprise extension.
+
+---
+
+## Status & Progress
+
+- **Completed (`Pre-Phase 1 Cleanup`):** Removed UWP components (`src/platform/uwp/`, `tests/uwp/`, `cmake/AppX.cmake`, `cmake/UWPHostSDK.cmake`, `cmake/PDB.cmake`, `Pixelmatch`, and UWP CI workflows/scripts) to streamline the codebase for Linux and Embedded Linux builds.
+
+| Phase | Scope | Status |
+| :--- | :--- | :--- |
+| **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
+| **Phase 1** | Embedded-ready minimal production client | **Not Started** |
+| **Phase 2** | Embedded router & edge gateway capabilities | **Not Started** |
+| **Phase 3** | Optional edge operations extensions | **Not Started (Optional)** |
 
 ---
 

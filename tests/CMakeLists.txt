@@ -2,17 +2,6 @@ add_subdirectory(capi)
 add_subdirectory(cli)
 add_subdirectory(core)
 
-# LLVM-MinGW's UWP linker supports whole-archive but not the push-state/pop-state
-# wrapper in CMake's default Windows-Clang definition.
-if(TAILGATE_BUILD_UWP)
-    set(
-        CMAKE_CXX_LINK_LIBRARY_USING_WHOLE_ARCHIVE
-        "LINKER:--whole-archive"
-        "<LINK_ITEM>"
-        "LINKER:--no-whole-archive"
-    )
-endif()
-
 add_library(tailgate_tests INTERFACE)
 target_link_libraries(
     tailgate_tests
@@ -50,8 +39,4 @@ target_link_libraries(
 
 if(TAILGATE_BUILD_LINUX)
     add_subdirectory(linux)
-endif()
-
-if(TAILGATE_BUILD_UWP)
-    add_subdirectory(uwp)
 endif()

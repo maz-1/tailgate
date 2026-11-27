@@ -18,25 +18,11 @@ endif()
 option(TAILGATE_BUILD_LINUX
        "Build the Tailgate Linux frontend"
        ${TAILGATE_BUILD_LINUX_DEFAULT})
-if(WIN32)
-    set(TAILGATE_BUILD_UWP_DEFAULT ON)
-else()
-    set(TAILGATE_BUILD_UWP_DEFAULT OFF)
-endif()
-option(TAILGATE_BUILD_UWP
-       "Build the Tailgate UWP frontend"
-       ${TAILGATE_BUILD_UWP_DEFAULT})
-
 include(cmake/Architecture.cmake)
-include(cmake/PDB.cmake)
 include(cmake/Sanitizers.cmake)
 include(cmake/Targets.cmake)
 include(cmake/Tests.cmake)
 include(cmake/ThirdParty.cmake)
-if(TAILGATE_BUILD_UWP)
-    include(cmake/UWPHostSDK.cmake)
-    include(cmake/AppX.cmake)
-endif()
 
 add_subdirectory(src)
 if(TAILGATE_BUILD_TESTS)

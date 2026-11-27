@@ -13,12 +13,8 @@ available.
 
 ## Platform Support
 
-Tailgate currently supports:
-- Linux
-- UWP (Windows 10 RS2 or newer).
-
-Tailgate plans to support:
-- [Wear OS](https://github.com/tailscale/tailscale/issues/3972).
+Tailgate currently focuses on:
+- Linux (including Embedded Linux targets; see [docs/EMBEDDED_LINUX_ROADMAP.md](docs/EMBEDDED_LINUX_ROADMAP.md)).
 
 ## Features
 
@@ -53,7 +49,6 @@ Tailgate plans to support:
 1. `core`: Portable C++ core handling protocols and cryptography.
 2. `cli`: Minimal command-line interface mimicking `tailscale`.
 3. `linux`: Linux platform support.
-4. `uwp`: UWP (Windows) platform support.
 
 ## Disclaimer
 
