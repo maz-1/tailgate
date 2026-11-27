@@ -14,6 +14,7 @@ set(TAILGATE_LINUX_SOURCES
     Lifecycle.cpp
     LocalApiServer.cpp
     ModeControl.cpp
+    Netcheck.cpp
     Network.cpp
     NetworkMonitor.cpp
     NodeHost.cpp

@@ -22,7 +22,7 @@ struct TcpSocketOptions
     std::chrono::seconds IoTimeout{20};
     std::optional<std::chrono::seconds> ConnectTimeout;
     tailgate::base::EventToken ReadinessToken;
-    bool AllowTls13 = false;
+    bool AllowTls13 = true;
     bool NonBlockingAfterConnect = false;
     // Applies to opening and blocking I/O; cancellation must interrupt waits.
     std::stop_token Cancellation{};

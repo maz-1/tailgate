@@ -40,6 +40,7 @@ option(TAILGATE_ENABLE_TAILDRIVE
        ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
 option(TAILGATE_ENABLE_FUNNEL "Enable Funnel ingress and ACME" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
 option(TAILGATE_ENABLE_HOSTED "Enable Tailgate hosted relay mode" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_ENABLE_ZSTD "Enable zstd decompression for control network maps" ON)
 option(TAILGATE_STATIC_LINKING "Link executables statically on Clang/GNU" ON)
 option(TAILGATE_OPTIMIZE_SIZE
        "Optimize binary size (-Os, -ffunction-sections, -fdata-sections, --gc-sections)"
@@ -73,6 +74,7 @@ _tailgate_bool_macro(TAILGATE_ENABLE_QR)
 _tailgate_bool_macro(TAILGATE_ENABLE_TAILDRIVE)
 _tailgate_bool_macro(TAILGATE_ENABLE_FUNNEL)
 _tailgate_bool_macro(TAILGATE_ENABLE_HOSTED)
+_tailgate_bool_macro(TAILGATE_ENABLE_ZSTD)
 _tailgate_bool_macro(TAILGATE_EMBED_CA_BUNDLE)
 add_compile_definitions(
     TAILGATE_DEFAULT_UDP_BUFFER_KB=${TAILGATE_DEFAULT_UDP_BUFFER_KB}

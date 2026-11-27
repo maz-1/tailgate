@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <tailgate/base/EventLoop.h>
 
@@ -33,7 +34,14 @@ private:
     event::EventHandle m_registration;
 };
 
+struct LocalApiWhoIsResult
+{
+    bool Self = false;
+    PeerStatus Node;
+};
+
 [[nodiscard]] std::optional<DaemonStatus> TryReadLocalApiStatus();
+[[nodiscard]] std::optional<LocalApiWhoIsResult> TryReadLocalApiWhoIs(std::string_view address);
 [[nodiscard]] bool TryRequestLocalApiDown();
 [[nodiscard]] bool TryRequestLocalApiReload();
 

@@ -20,8 +20,9 @@ constexpr std::size_t MaximumDiagnosticHeaderLength = 200;
 } // namespace
 
 ControlHandshake::ControlHandshake(tailgate::crypto::Bytes32 machinePrivateKey,
-                                   tailgate::crypto::Bytes32 ephemeralPrivateKey)
-    : m_noise(machinePrivateKey, ephemeralPrivateKey)
+                                   tailgate::crypto::Bytes32 ephemeralPrivateKey,
+                                   tailgate::crypto::Bytes32 serverPublicKey)
+    : m_noise(machinePrivateKey, ephemeralPrivateKey, serverPublicKey)
 {
 }
 

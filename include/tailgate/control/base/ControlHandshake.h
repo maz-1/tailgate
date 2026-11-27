@@ -27,7 +27,9 @@ public:
     static constexpr const char* TlsService = "443";
 
     ControlHandshake(tailgate::crypto::Bytes32 machinePrivateKey,
-                     tailgate::crypto::Bytes32 ephemeralPrivateKey);
+                     tailgate::crypto::Bytes32 ephemeralPrivateKey,
+                     tailgate::crypto::Bytes32 serverPublicKey =
+                         NoiseInitiator::DefaultServerPublicKey());
 
     [[nodiscard]] ControlHandshakeResult Run(tailgate::base::ByteStream& stream,
                                              const std::string& host);

@@ -46,7 +46,9 @@ void RunHostedClient(const std::string& url,
                      int& readyFd,
                      std::size_t addressAttempt,
                      tailgate::linux_frontend::Registration& registrationHandler,
-                     const std::string& reauthorizationKey)
+                     const std::string& reauthorizationKey,
+                     bool shieldsUp,
+                     const std::string& loginServer)
 {
     const std::string underlayInterface = DefaultRouteInterface();
     tailgate::di::Injector networkInjector;
@@ -65,6 +67,7 @@ void RunHostedClient(const std::string& url,
             .ExternalNodePublicKey = std::nullopt,
             .NetworkInterface = underlayInterface,
             .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::RelayControl).Token(),
+            .ControlUrl = loginServer,
         });
     tailgate::control::client::Connection& control = *ownedControl;
     control.SetDiscoPrivateKey(discoPrivateKey);
@@ -215,6 +218,7 @@ void RunHostedClient(const std::string& url,
     hostAdapter.Run({.InterfaceName = "tailgate0",
                      .UnderlayInterface = underlayInterface,
                      .AcceptDns = acceptDns,
+                     .ShieldsUp = shieldsUp,
                      .Funnel = {},
                      .CertificatePem = {},
                      .PrivateKeyPem = {},

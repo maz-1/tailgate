@@ -32,6 +32,11 @@ std::vector<std::uint8_t> ToVector(const Bytes32& bytes)
 
 } // namespace
 
+tailgate::crypto::Bytes32 NoiseInitiator::DefaultServerPublicKey() noexcept
+{
+    return TailscaleServerPublicKey;
+}
+
 NoiseInitiator::NoiseInitiator(Bytes32 machinePrivateKey) : m_machinePrivateKey(machinePrivateKey)
 {
     // Callers that need deterministic handshakes should use the overload that supplies this key.
@@ -39,13 +44,21 @@ NoiseInitiator::NoiseInitiator(Bytes32 machinePrivateKey) : m_machinePrivateKey(
 }
 
 NoiseInitiator::NoiseInitiator(Bytes32 machinePrivateKey, Bytes32 ephemeralPrivateKey)
-    : m_machinePrivateKey(machinePrivateKey), m_ephemeralPrivateKey(ephemeralPrivateKey)
+    : NoiseInitiator(machinePrivateKey, ephemeralPrivateKey, TailscaleServerPublicKey)
+{
+}
+
+NoiseInitiator::NoiseInitiator(Bytes32 machinePrivateKey,
+                               Bytes32 ephemeralPrivateKey,
+                               Bytes32 serverPublicKey)
+    : m_machinePrivateKey(machinePrivateKey),
+      m_ephemeralPrivateKey(ephemeralPrivateKey),
+      m_serverPublicKey(serverPublicKey)
 {
     ClampCurve25519Private(m_machinePrivateKey);
     ClampCurve25519Private(m_ephemeralPrivateKey);
     m_machinePublicKey = X25519PublicFromPrivate(m_machinePrivateKey);
     m_ephemeralPublicKey = X25519PublicFromPrivate(m_ephemeralPrivateKey);
-    m_serverPublicKey = TailscaleServerPublicKey;
     Initialize();
 }
 

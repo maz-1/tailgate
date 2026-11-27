@@ -165,6 +165,28 @@ CPMAddPackage(
     OPTIONS "CLI11_BUILD_TESTS OFF" "CLI11_BUILD_EXAMPLES OFF"
 )
 
+if(TAILGATE_ENABLE_ZSTD)
+    CPMAddPackage(
+        NAME Zstd
+        VERSION 1.5.7
+        URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+        URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+        SOURCE_SUBDIR build/cmake
+        DOWNLOAD_EXTRACT_TIMESTAMP ON
+        EXCLUDE_FROM_ALL YES
+        OPTIONS
+            "ZSTD_BUILD_PROGRAMS OFF"
+            "ZSTD_BUILD_TESTS OFF"
+            "ZSTD_BUILD_SHARED OFF"
+            "ZSTD_BUILD_STATIC ON"
+            "ZSTD_MULTITHREAD_SUPPORT OFF"
+            "ZSTD_LEGACY_SUPPORT OFF"
+            "ZSTD_BUILD_CONTRIB OFF"
+            "ZSTD_BUILD_DICTBUILDER OFF"
+            "ZSTD_BUILD_DEPRECATED OFF"
+    )
+endif()
+
 if(TAILGATE_ENABLE_TAILDRIVE OR TAILGATE_ENABLE_HOSTED)
     string(
         CONCAT

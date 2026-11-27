@@ -57,6 +57,10 @@ public:
     {
     }
 
+    void SetShieldsUp(bool) noexcept override
+    {
+    }
+
     void UpdateStatus(Status&) const override
     {
     }

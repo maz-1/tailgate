@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <tailgate/base/Strings.h>
+#include <tailgate/control/base/ControlServerUrl.h>
 
 namespace tailgate::control::client
 {
@@ -32,6 +33,13 @@ void HostInfo::ApplySessionConfig(HostInfo config)
     m_services.insert(m_services.end(),
                       std::make_move_iterator(config.m_services.begin()),
                       std::make_move_iterator(config.m_services.end()));
+    for (std::string& tag : config.m_requestTags)
+    {
+        if (std::find(m_requestTags.begin(), m_requestTags.end(), tag) == m_requestTags.end())
+        {
+            m_requestTags.push_back(std::move(tag));
+        }
+    }
     m_wireIngress = m_wireIngress || config.m_wireIngress;
     m_ingressEnabled = m_ingressEnabled || config.m_ingressEnabled;
 }
@@ -53,6 +61,11 @@ void HostInfo::SetClientMetadata(std::string clientVersion,
 void HostInfo::AddService(HostService service)
 {
     m_services.push_back(std::move(service));
+}
+
+void HostInfo::SetRequestTags(std::vector<std::string> requestTags)
+{
+    m_requestTags = std::move(requestTags);
 }
 
 void HostInfo::SetIngress(bool wireIngress, bool ingressEnabled) noexcept
@@ -99,6 +112,11 @@ const std::string& HostInfo::BackendLogId() const noexcept
 const std::vector<HostService>& HostInfo::Services() const noexcept
 {
     return m_services;
+}
+
+const std::vector<std::string>& HostInfo::RequestTags() const noexcept
+{
+    return m_requestTags;
 }
 
 bool HostInfo::WireIngress() const noexcept
@@ -216,6 +234,10 @@ nlohmann::json EncodeHost(const HostInfo& host, int preferredDerp)
         }
         result["Services"] = std::move(services);
     }
+    if (!host.RequestTags().empty())
+    {
+        result["RequestTags"] = host.RequestTags();
+    }
     return result;
 }
 
@@ -233,7 +255,8 @@ nlohmann::json EncodeMapRequest(const std::string& nodeKey,
                                 bool omitPeers,
                                 const std::vector<MapEndpoint>& endpoints,
                                 bool keepAlive,
-                                bool readOnly)
+                                bool readOnly,
+                                std::string_view compress)
 {
     nlohmann::json request = {
         {"Version", ControlCapabilityVersion},
@@ -256,6 +279,10 @@ nlohmann::json EncodeMapRequest(const std::string& nodeKey,
     if (readOnly)
     {
         request["ReadOnly"] = true;
+    }
+    if (!compress.empty())
+    {
+        request["Compress"] = std::string(compress);
     }
     if (!endpoints.empty())
     {
@@ -302,9 +329,11 @@ std::vector<std::uint8_t> ControlRequest::BuildRegister(const std::string& nodeK
     return Encode(request);
 }
 
-bool IsValidAuthorizationUrl(std::string_view url)
+bool IsValidAuthorizationUrl(std::string_view url, std::string_view controlServerUrl)
 {
-    constexpr std::string_view Scheme = "https://";
+    const base::ControlServerUrl server = base::ControlServerUrl::Parse(controlServerUrl);
+    constexpr std::string_view HttpsScheme = "https://";
+    constexpr std::string_view HttpScheme = "http://";
     const bool containsUnsafeCharacter =
         std::any_of(url.begin(),
                     url.end(),
@@ -313,44 +342,95 @@ bool IsValidAuthorizationUrl(std::string_view url)
                         const auto value = static_cast<unsigned char>(character);
                         return value <= 0x20 || value == 0x7f || character == '\\';
                     });
-    if (!url.starts_with(Scheme) || containsUnsafeCharacter)
+    if (containsUnsafeCharacter)
     {
         return false;
     }
-    const std::size_t authorityEnd = url.find_first_of("/?#", Scheme.size());
+    std::string_view scheme;
+    if (url.starts_with(HttpsScheme))
+    {
+        scheme = HttpsScheme;
+    }
+    else if (!server.UseTls() && url.starts_with(HttpScheme))
+    {
+        scheme = HttpScheme;
+    }
+    else
+    {
+        return false;
+    }
+    const std::size_t authorityEnd = url.find_first_of("/?#", scheme.size());
     const std::string_view authority = url.substr(
-        Scheme.size(),
-        authorityEnd == std::string_view::npos ? authorityEnd : authorityEnd - Scheme.size());
+        scheme.size(), authorityEnd == std::string_view::npos ? authorityEnd : authorityEnd - scheme.size());
     if (authority.empty() || authority.find('@') != std::string_view::npos)
     {
         return false;
     }
-    const std::size_t portSeparator = authority.find(':');
-    if (portSeparator != authority.rfind(':'))
+    std::string_view host;
+    std::string_view port;
+    if (authority.front() == '[')
     {
-        return false;
-    }
-    const std::string_view host = authority.substr(0, portSeparator);
-    if (host.empty() || host.front() == '.' || host.back() == '.' ||
-        host.find("..") != std::string_view::npos)
-    {
-        return false;
-    }
-    if (portSeparator != std::string_view::npos)
-    {
-        const std::string_view port = authority.substr(portSeparator + 1);
-        if (port.empty() ||
-            !std::all_of(port.begin(),
-                         port.end(),
-                         [](char character)
-                         {
-                             return std::isdigit(static_cast<unsigned char>(character)) != 0;
-                         }))
+        const std::size_t closeBracket = authority.find(']');
+        if (closeBracket == std::string_view::npos || closeBracket == 1)
         {
             return false;
         }
+        host = authority.substr(1, closeBracket - 1);
+        const std::string_view rest = authority.substr(closeBracket + 1);
+        if (!rest.empty())
+        {
+            if (rest.front() != ':')
+            {
+                return false;
+            }
+            port = rest.substr(1);
+        }
     }
-    std::string normalizedHost = tailgate::base::ToLower(host);
+    else
+    {
+        const std::size_t portSeparator = authority.find(':');
+        if (portSeparator != authority.rfind(':'))
+        {
+            return false;
+        }
+        host = authority.substr(0, portSeparator);
+        if (portSeparator != std::string_view::npos)
+        {
+            port = authority.substr(portSeparator + 1);
+        }
+    }
+    if (host.empty() || host.front() == '.' || host.back() == '.' ||
+        host.find("..") != std::string::npos)
+    {
+        return false;
+    }
+    const bool hasExplicitPort =
+        authority.find(':', authority.front() == '[' ? authority.find(']') : 0) !=
+        std::string_view::npos;
+    if (hasExplicitPort &&
+        (port.empty() ||
+         !std::all_of(port.begin(),
+                      port.end(),
+                      [](char character)
+                      {
+                          return std::isdigit(static_cast<unsigned char>(character)) != 0;
+                      })))
+    {
+        return false;
+    }
+    const std::string normalizedHost = tailgate::base::ToLower(host);
+    if (!server.IsDefault())
+    {
+        if (normalizedHost != server.Host())
+        {
+            return false;
+        }
+        if (hasExplicitPort)
+        {
+            return port == server.Service();
+        }
+        return true;
+    }
     constexpr std::string_view RootDomain = "tailscale.com";
     if (normalizedHost == RootDomain)
     {
@@ -375,8 +455,13 @@ std::string AuthorizationCode(std::string_view url)
     return std::string(code);
 }
 
-std::string MachineApprovalUrl(std::string_view address)
+std::string MachineApprovalUrl(std::string_view address, std::string_view controlServerUrl)
 {
+    const base::ControlServerUrl server = base::ControlServerUrl::Parse(controlServerUrl);
+    if (!server.IsDefault())
+    {
+        return server.NormalizedUrl();
+    }
     constexpr std::string_view MachinesUrl = "https://login.tailscale.com/admin/machines";
     if (address.empty())
     {
@@ -444,17 +529,28 @@ std::vector<std::uint8_t> ControlRequest::BuildMap(const std::string& nodeKey,
                                                    bool stream,
                                                    bool omitPeers,
                                                    const std::vector<MapEndpoint>& endpoints,
-                                                   bool keepAlive)
+                                                   bool keepAlive,
+                                                   std::string_view compress)
 {
-    return Encode(EncodeMapRequest(
-        nodeKey, discoKey, host, preferredDerp, stream, omitPeers, endpoints, keepAlive, false));
+    return Encode(EncodeMapRequest(nodeKey,
+                                   discoKey,
+                                   host,
+                                   preferredDerp,
+                                   stream,
+                                   omitPeers,
+                                   endpoints,
+                                   keepAlive,
+                                   false,
+                                   compress));
 }
 
 std::vector<std::uint8_t> ControlRequest::BuildReadOnlyMap(const std::string& nodeKey,
                                                            const std::string& discoKey,
-                                                           const HostInfo& host)
+                                                           const HostInfo& host,
+                                                           std::string_view compress)
 {
-    return Encode(EncodeMapRequest(nodeKey, discoKey, host, 0, false, false, {}, true, true));
+    return Encode(
+        EncodeMapRequest(nodeKey, discoKey, host, 0, false, false, {}, true, true, compress));
 }
 
 std::vector<std::uint8_t> ControlRequest::BuildQueryFeature(const std::string& nodeKey,

@@ -19,6 +19,9 @@ enum class Command
     Set,
     Funnel,
     Expose,
+    Ip,
+    WhoIs,
+    Netcheck,
     Help,
 };
 
@@ -37,9 +40,12 @@ struct UpOptions
     std::string AuthKey;
     std::string QrFormat = "auto";
     std::string Hostname;
-    bool AcceptDns = true;
     std::string ExitNode;
     std::string TailgateUrl;
+    std::string LoginServer;
+    std::vector<std::string> AdvertiseTags;
+    bool AcceptDns = true;
+    bool ShieldsUp = false;
     bool Reset = false;
     bool Qr = false;
     bool Foreground = false;
@@ -47,6 +53,9 @@ struct UpOptions
     bool AcceptDnsSet = false;
     bool ExitNodeSet = false;
     bool TailgateUrlSet = false;
+    bool ShieldsUpSet = false;
+    bool LoginServerSet = false;
+    bool AdvertiseTagsSet = false;
 };
 
 struct SetOptions
@@ -54,6 +63,9 @@ struct SetOptions
     std::optional<std::string> Hostname;
     std::optional<std::string> ExitNode;
     std::optional<std::string> TailgateUrl;
+    std::optional<bool> ShieldsUp;
+    std::optional<std::string> LoginServer;
+    std::optional<std::vector<std::string>> AdvertiseTags;
 };
 
 struct StatusOptions
@@ -88,6 +100,26 @@ struct ExposeOptions
     bool Background = false;
 };
 
+struct IpOptions
+{
+    bool One = false;
+    bool Four = false;
+    bool Six = false;
+    std::string Peer;
+};
+
+struct WhoIsOptions
+{
+    std::string Target;
+    bool Json = false;
+};
+
+struct NetcheckOptions
+{
+    bool Verbose = false;
+    bool Json = false;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -98,6 +130,9 @@ struct Arguments
     SetOptions Set;
     FunnelOptions Funnel;
     ExposeOptions Expose;
+    IpOptions Ip;
+    WhoIsOptions WhoIs;
+    NetcheckOptions Netcheck;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

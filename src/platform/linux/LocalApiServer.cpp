@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/Strings.h>
 
 #include "DataplaneEvents.h"
 #include "Lifecycle.h"
@@ -204,6 +205,181 @@ std::optional<HttpResponse> SendLocalApiRequest(std::string_view method, std::st
     return HttpResponse{.StatusCode = code, .Body = raw.substr(headerEnd + 4)};
 }
 
+[[nodiscard]] std::string UrlDecode(std::string_view input)
+{
+    std::string out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i)
+    {
+        if (input[i] == '%' && i + 2 < input.size())
+        {
+            auto hexVal = [](char ch) -> int
+            {
+                if (ch >= '0' && ch <= '9')
+                {
+                    return ch - '0';
+                }
+                if (ch >= 'a' && ch <= 'f')
+                {
+                    return 10 + (ch - 'a');
+                }
+                if (ch >= 'A' && ch <= 'F')
+                {
+                    return 10 + (ch - 'A');
+                }
+                return -1;
+            };
+            const int hi = hexVal(input[i + 1]);
+            const int lo = hexVal(input[i + 2]);
+            if (hi >= 0 && lo >= 0)
+            {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        else if (input[i] == '+')
+        {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(input[i]);
+    }
+    return out;
+}
+
+[[nodiscard]] std::string UrlEncode(std::string_view input)
+{
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char ch : input)
+    {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+            ch == '-' || ch == '_' || ch == '.' || ch == '~')
+        {
+            out.push_back(static_cast<char>(ch));
+        }
+        else
+        {
+            out.push_back('%');
+            out.push_back(kHex[(ch >> 4) & 0xF]);
+            out.push_back(kHex[ch & 0xF]);
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] std::string ExtractQueryParam(std::string_view target, std::string_view key)
+{
+    const std::size_t q = target.find('?');
+    if (q == std::string_view::npos)
+    {
+        return {};
+    }
+    std::string_view query = target.substr(q + 1);
+    while (!query.empty())
+    {
+        const std::size_t amp = query.find('&');
+        const std::string_view part =
+            amp == std::string_view::npos ? query : query.substr(0, amp);
+        const std::size_t eq = part.find('=');
+        if (eq != std::string_view::npos && part.substr(0, eq) == key)
+        {
+            return UrlDecode(part.substr(eq + 1));
+        }
+        if (amp == std::string_view::npos)
+        {
+            break;
+        }
+        query.remove_prefix(amp + 1);
+    }
+    return {};
+}
+
+[[nodiscard]] std::string StripEndpointPort(std::string_view input)
+{
+    input = tailgate::base::Trim(input);
+    if (input.empty())
+    {
+        return {};
+    }
+    if (input.front() == '[')
+    {
+        const std::size_t close = input.find(']');
+        if (close != std::string_view::npos)
+        {
+            return std::string(input.substr(1, close - 1));
+        }
+    }
+    const std::size_t firstColon = input.find(':');
+    const std::size_t lastColon = input.rfind(':');
+    if (firstColon != std::string_view::npos && firstColon == lastColon)
+    {
+        return std::string(input.substr(0, firstColon));
+    }
+    return std::string(input);
+}
+
+[[nodiscard]] std::string StripCidrPrefix(std::string_view addr)
+{
+    const std::size_t slash = addr.find('/');
+    return std::string(slash == std::string_view::npos ? addr : addr.substr(0, slash));
+}
+
+[[nodiscard]] bool AddressMatches(std::string_view candidate, std::string_view queryIp)
+{
+    return !candidate.empty() && StripCidrPrefix(candidate) == queryIp;
+}
+
+[[nodiscard]] PeerStatus BuildSelfWhoIsNode(const DaemonStatus& status)
+{
+    PeerStatus node;
+    node.NodeId = status.NodeId;
+    node.Address = status.Address;
+    node.Addresses = status.Addresses;
+    if (node.Addresses.empty() && !node.Address.empty())
+    {
+        node.Addresses.push_back(node.Address);
+    }
+    node.Hostname = status.Hostname;
+    node.DnsName = status.DnsName;
+    node.Owner = status.Owner;
+    node.Key = status.Key;
+    node.OperatingSystem = status.OperatingSystem;
+    node.Relay = status.DerpCode;
+    node.Online = status.Online;
+    return node;
+}
+
+[[nodiscard]] nlohmann::json EncodePeerStatusJson(const PeerStatus& peer)
+{
+    nlohmann::json ips = peer.Addresses;
+    if (ips.empty() && !peer.Address.empty())
+    {
+        ips.push_back(peer.Address);
+    }
+    return nlohmann::json{
+        {"NodeId", peer.NodeId},
+        {"TailscaleIP", peer.Address},
+        {"TailscaleIPs", std::move(ips)},
+        {"HostName", peer.Hostname},
+        {"DnsName", peer.DnsName},
+        {"Owner", peer.Owner},
+        {"Key", peer.Key},
+        {"Capabilities", peer.Capabilities},
+        {"OS", peer.OperatingSystem},
+        {"Relay", peer.Relay},
+        {"CurAddr", peer.Endpoint},
+        {"Online", peer.Online},
+        {"Active", peer.Active},
+        {"Direct", peer.Direct},
+        {"ExitNodeOption", peer.ExitNodeOption},
+        {"TxBytes", peer.TxBytes},
+        {"RxBytes", peer.RxBytes},
+    };
+}
+
 } // namespace
 
 LocalApiServer::LocalApiServer(event::EventRegistry& events,
@@ -315,6 +491,64 @@ void LocalApiServer::HandleClient(int clientFd)
         (void)WriteAll(clientFd, FormatHttpResponse(200, "OK", EncodeDaemonStatusJson(m_status)));
         return;
     }
+    if (method == "GET" && path == "/localapi/v0/whois")
+    {
+        const std::string addr = StripEndpointPort(ExtractQueryParam(target, "addr"));
+        if (addr.empty())
+        {
+            (void)WriteAll(clientFd,
+                           FormatHttpResponse(400, "Bad Request", R"({"error":"missing addr"})"));
+            return;
+        }
+        bool matchedSelf = AddressMatches(m_status.Address, addr);
+        if (!matchedSelf)
+        {
+            for (const std::string& ip : m_status.Addresses)
+            {
+                if (AddressMatches(ip, addr))
+                {
+                    matchedSelf = true;
+                    break;
+                }
+            }
+        }
+        if (matchedSelf)
+        {
+            const nlohmann::json payload = {
+                {"Self", true},
+                {"Node", EncodePeerStatusJson(BuildSelfWhoIsNode(m_status))},
+            };
+            (void)WriteAll(clientFd, FormatHttpResponse(200, "OK", payload.dump()));
+            return;
+        }
+        for (const PeerStatus& peer : m_status.Peers)
+        {
+            bool matchedPeer = AddressMatches(peer.Address, addr);
+            if (!matchedPeer)
+            {
+                for (const std::string& ip : peer.Addresses)
+                {
+                    if (AddressMatches(ip, addr))
+                    {
+                        matchedPeer = true;
+                        break;
+                    }
+                }
+            }
+            if (matchedPeer)
+            {
+                const nlohmann::json payload = {
+                    {"Self", false},
+                    {"Node", EncodePeerStatusJson(peer)},
+                };
+                (void)WriteAll(clientFd, FormatHttpResponse(200, "OK", payload.dump()));
+                return;
+            }
+        }
+        (void)WriteAll(clientFd,
+                       FormatHttpResponse(404, "Not Found", R"({"error":"node not found"})"));
+        return;
+    }
     if (method == "GET" && path == "/localapi/v0/health")
     {
         const std::string body = nlohmann::json({
@@ -352,6 +586,51 @@ std::optional<DaemonStatus> TryReadLocalApiStatus()
         return std::nullopt;
     }
     return DecodeDaemonStatusJson(response->Body);
+}
+
+std::optional<LocalApiWhoIsResult> TryReadLocalApiWhoIs(std::string_view address)
+{
+    const auto response =
+        SendLocalApiRequest("GET", "/localapi/v0/whois?addr=" + UrlEncode(address));
+    if (!response || response->StatusCode != 200)
+    {
+        return std::nullopt;
+    }
+    const nlohmann::json json = nlohmann::json::parse(response->Body, nullptr, false);
+    if (!json.is_object() || !json.contains("Node") || !json.at("Node").is_object())
+    {
+        return std::nullopt;
+    }
+    const nlohmann::json& peer = json.at("Node");
+    LocalApiWhoIsResult result;
+    result.Self = json.value("Self", false);
+    result.Node = PeerStatus{.Address = peer.value("TailscaleIP", ""),
+                             .Hostname = peer.value("HostName", ""),
+                             .OperatingSystem = peer.value("OS", ""),
+                             .Relay = peer.value("Relay", ""),
+                             .Endpoint = peer.value("CurAddr", ""),
+                             .Online = peer.value("Online", false),
+                             .Active = peer.value("Active", false),
+                             .Direct = peer.value("Direct", false),
+                             .ExitNodeOption = peer.value("ExitNodeOption", false),
+                             .TxBytes = peer.value("TxBytes", std::uint64_t{0}),
+                             .RxBytes = peer.value("RxBytes", std::uint64_t{0}),
+                             .NodeId = peer.value("NodeId", std::uint64_t{0}),
+                             .DnsName = peer.value("DnsName", ""),
+                             .Owner = peer.value("Owner", ""),
+                             .Key = peer.value("Key", ""),
+                             .Addresses = peer.value("TailscaleIPs", std::vector<std::string>{}),
+                             .Capabilities =
+                                 peer.value("Capabilities", std::vector<std::string>{})};
+    if (result.Node.Addresses.empty() && !result.Node.Address.empty())
+    {
+        result.Node.Addresses.push_back(result.Node.Address);
+    }
+    if (result.Node.Address.empty() && !result.Node.Addresses.empty())
+    {
+        result.Node.Address = result.Node.Addresses.front();
+    }
+    return result;
 }
 
 bool TryRequestLocalApiDown()

@@ -10,6 +10,7 @@
 #include <tailgate/net/IpAddress.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/netmap/Capabilities.h>
+#include <tailgate/types/netmap/PacketFilter.h>
 
 namespace tailgate::types::netmap
 {
@@ -307,6 +308,26 @@ public:
     [[nodiscard]] const NamedCapabilityFilters& CapabilityFilters() const noexcept
     {
         return m_capabilityFilters;
+    }
+
+    void PacketFilters(NamedPacketFilters filters)
+    {
+        m_packetFilters = std::move(filters);
+    }
+
+    [[nodiscard]] const NamedPacketFilters& PacketFilters() const noexcept
+    {
+        return m_packetFilters;
+    }
+
+    void HasPacketFilter(bool hasPacketFilter) noexcept
+    {
+        m_hasPacketFilter = hasPacketFilter;
+    }
+
+    [[nodiscard]] bool HasPacketFilter() const noexcept
+    {
+        return m_hasPacketFilter;
     }
 
     struct DnsRoute
@@ -640,6 +661,8 @@ public:
 private:
     std::uint64_t m_selfNodeId = 0;
     NamedCapabilityFilters m_capabilityFilters;
+    NamedPacketFilters m_packetFilters;
+    bool m_hasPacketFilter = false;
     std::string m_selfKey;
     std::string m_selfAddress;
     std::vector<std::string> m_selfAddresses;

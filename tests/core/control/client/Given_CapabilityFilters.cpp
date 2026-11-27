@@ -171,4 +171,33 @@ TEST_F(Given_CapabilityFilters, When_LaterNamedChunkIsInvalid_Then_FilterUpdateI
     EXPECT_FALSE(config.CapabilityFilters().at("base").empty());
 }
 
+TEST_F(Given_CapabilityFilters, When_DstPortsAndIpProtoPresent_Then_PacketFilterRulesAreParsed)
+{
+    const std::string update = R"({
+        "PacketFilters":{
+            "base":[
+                {"SrcIPs":["100.64.0.2/32"],"DstPorts":[
+                    {"IP":"100.64.0.1/32","Ports":{"First":22,"Last":22}},
+                    {"IP":"100.64.0.1/32","Ports":{"First":8000,"Last":8080}}
+                ],"IPProto":[6,17]},
+                {"SrcIPs":["100.64.0.3"],"DstPorts":[{"IP":"100.64.0.1/32","Ports":{"First":0,"Last":65535}}]}
+            ]
+        }
+    })";
+
+    const bool changed = control::client::NetworkMapParser::ApplyUpdate(config, update);
+
+    EXPECT_TRUE(changed);
+    EXPECT_TRUE(config.HasPacketFilter());
+    ASSERT_TRUE(config.PacketFilters().contains("base"));
+    const auto& rules = config.PacketFilters().at("base");
+    ASSERT_EQ(rules.size(), 2U);
+    ASSERT_EQ(rules[0].Destinations.size(), 2U);
+    EXPECT_EQ(rules[0].Destinations[0].Ports, (types::netmap::PortRange{22, 22}));
+    EXPECT_EQ(rules[0].Destinations[1].Ports, (types::netmap::PortRange{8000, 8080}));
+    EXPECT_EQ(rules[0].IpProtocols, (std::vector<std::uint8_t>{6, 17}));
+    ASSERT_EQ(rules[1].Destinations.size(), 1U);
+    EXPECT_TRUE(rules[1].Destinations[0].Ports.IsAny());
+}
+
 } // namespace tailgate::tests

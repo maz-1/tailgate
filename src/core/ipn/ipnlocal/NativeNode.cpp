@@ -310,9 +310,10 @@ NodeEvents NativeNode::Wait(std::size_t maximumEvents,
         result.NetworkChanged = true;
     }
     const auto delivery = Delivery();
+    const auto packetNow = m_time.Now();
     for (const auto& packet : result.Transport.Packets)
     {
-        m_runtime.HandleHostPacket(packet, delivery, &result.HostDnsQueries);
+        m_runtime.HandleHostPacket(packet, delivery, &result.HostDnsQueries, packetNow);
     }
     for (auto& event : result.Transport.WireGuardEvents)
     {
@@ -384,6 +385,11 @@ bool NativeNode::WriteHostPacket(std::vector<std::uint8_t> packet)
 void NativeNode::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept
 {
     m_runtime.SetPeerApiPort(port);
+}
+
+void NativeNode::SetShieldsUp(bool enabled) noexcept
+{
+    m_runtime.SetShieldsUp(enabled);
 }
 
 DnsForward NativeNode::ForwardDns(const net::Endpoint& client,

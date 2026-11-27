@@ -24,4 +24,5 @@ target_link_libraries(
     PRIVATE
         sodium
         nlohmann_json::nlohmann_json
+        $<$<BOOL:${TAILGATE_ENABLE_ZSTD}>:libzstd_static>
 )

@@ -193,6 +193,8 @@ void NodeHost::Run(const NodeHostOptions& options,
 #else
     m_node.SetPeerApiPort(0);
 #endif
+    m_node.SetShieldsUp(options.ShieldsUp);
+    m_status.ShieldsUp = options.ShieldsUp;
     ipn::ipnlocal::NodeStatus status(m_status);
     status.ApplyNetwork(network);
     WriteDaemonStatus(m_status);

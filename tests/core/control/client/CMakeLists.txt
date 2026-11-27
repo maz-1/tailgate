@@ -17,6 +17,7 @@ target_link_libraries(
         tailgate_core
         tailgate_core_control_client_impl
         tailgate_tests_core_fakes
+        $<$<BOOL:${TAILGATE_ENABLE_ZSTD}>:libzstd_static>
 )
 target_include_directories(
     tailgate_tests_core_control_client

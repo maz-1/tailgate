@@ -20,9 +20,14 @@ class NoiseInitiator
 public:
     static constexpr std::uint16_t ProtocolVersion = 131;
 
+    [[nodiscard]] static tailgate::crypto::Bytes32 DefaultServerPublicKey() noexcept;
+
     explicit NoiseInitiator(tailgate::crypto::Bytes32 machinePrivateKey);
     NoiseInitiator(tailgate::crypto::Bytes32 machinePrivateKey,
                    tailgate::crypto::Bytes32 ephemeralPrivateKey);
+    NoiseInitiator(tailgate::crypto::Bytes32 machinePrivateKey,
+                   tailgate::crypto::Bytes32 ephemeralPrivateKey,
+                   tailgate::crypto::Bytes32 serverPublicKey);
 
     [[nodiscard]] const tailgate::crypto::Bytes32& MachinePublicKey() const;
     [[nodiscard]] std::vector<std::uint8_t> WriteMessage1();

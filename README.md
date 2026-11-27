@@ -28,21 +28,24 @@ cmake --build build-minimal
 ```
 
 Key Linux daemon, storage, and resilience flags:
-- **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,down,reload}`), and report readiness via `$NOTIFY_SOCKET`. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
+- **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,whois,down,reload}`), and report readiness via `$NOTIFY_SOCKET`. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
 - **Flash-Safe Split Storage:** `--statedir=<dir>` (persistent keys/settings), `--rundir=<dir>` & `--socket=<path>` (`tmpfs` runtime status and LocalAPI IPC), and `--state=mem:` (ephemeral RAM-only state).
 - **In-TUN DNS & Read-Only Rootfs:** `100.100.100.100:53` is handled directly inside the TUN packet path without binding host port 53.
 - **CA & Buffer Tuning:** `--ca-bundle=<pem>` / `TAILGATE_CA_BUNDLE` / `SSL_CERT_FILE` with compile-time embedded CA fallback (`TAILGATE_EMBED_CA_BUNDLE=ON`, custom `TAILGATE_CA_BUNDLE_FILE`), and `--udp-buffer-kb=<kb>`.
+- **Security, Control Interop & Diagnostics:** Stateful inbound ACL `PacketFilter` with `--shields-up`, `--login-server` (Headscale support via `/key?v=141`), `zstd` netmap decompression (`TAILGATE_ENABLE_ZSTD=ON`), TLS 1.3 by default, `--advertise-tags`, and `ip`, `whois`, and `netcheck` diagnostic commands.
 
 ## Features
 
 1. Authentication
-- Using [auth keys](https://tailscale.com/docs/features/access-control/auth-keys).
-- Using QR codes.
+- Using [auth keys](https://tailscale.com/docs/features/access-control/auth-keys) and `--advertise-tags`.
+- Interactive login & optional QR codes.
+- Self-hosted control servers via `--login-server` (Tailscale and Headscale).
 2. Control
-- Netmap
-- DNS
+- Netmap (`zstd` compressed & incremental updates over TLS 1.3 + Noise)
+- DNS (in-TUN `100.100.100.100:53` MagicDNS & split DNS)
 - Exit Nodes
   - Specifying an exit node is supported, advertising is not.
+- Stateful L3/L4 ACL packet filtering & `--shields-up`
 - Presence
 3. Data
 - WireGuard direct
@@ -50,8 +53,8 @@ Key Linux daemon, storage, and resilience flags:
 - Ping
 - Funnel
 - Taildrive
-4. Interface
-- CLI resembling the official `tailscale` client.
+4. Diagnostics & Interface
+- CLI resembling the official `tailscale` client (including `ip`, `whois`, `netcheck`, `status`, `ping`, `set`, `daemon`).
 
 ## Limitations
 

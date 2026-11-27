@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <tailgate/Status.h>
 #include <tailgate/cli/Arguments.h>
@@ -27,6 +29,38 @@ struct UpResult
     bool Ready = false;
 };
 
+struct WhoIsResult
+{
+    bool Found = false;
+    bool Self = false;
+    tailgate::PeerStatus Node;
+};
+
+struct DerpLatencyReport
+{
+    int RegionId = 0;
+    std::string RegionCode;
+    std::string RegionName;
+    std::string Host;
+    int LatencyMs = 0;
+    bool Reachable = false;
+};
+
+struct NetcheckReport
+{
+    bool Udp = false;
+    bool Ipv4 = false;
+    bool Ipv6 = false;
+    bool Ipv4CanSend = false;
+    bool Ipv6CanSend = false;
+    std::optional<bool> MappingVariesByDestIp;
+    std::string GlobalV4;
+    std::string GlobalV6;
+    int PreferredDerp = 0;
+    std::string PreferredDerpCode;
+    std::vector<DerpLatencyReport> DerpLatencies;
+};
+
 class IPlatformFrontend
 {
 public:
@@ -42,6 +76,8 @@ public:
     [[nodiscard]] virtual tailgate::Status ReadStatus() = 0;
     [[nodiscard]] virtual PingResult
     PingOnce(const std::string& target, int timeoutSeconds, std::uint16_t sequence, bool tsmp) = 0;
+    [[nodiscard]] virtual WhoIsResult WhoIs(const std::string& target) = 0;
+    [[nodiscard]] virtual NetcheckReport Netcheck(bool verbose) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IPlatformFrontend> CreateFrontend();

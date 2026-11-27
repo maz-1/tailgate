@@ -1,6 +1,7 @@
 tailgate_add_test_library(
     tailgate_tests_core_control_base
     Given_ControlHandshake.cpp
+    Given_ControlServerUrl.cpp
     Given_H2.cpp
     Given_Noise.cpp
     Given_NoiseTransport.cpp

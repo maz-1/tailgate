@@ -27,6 +27,13 @@ struct ExternalNodePublicKey
     tailgate::crypto::Bytes32 Value{};
 };
 
+struct ControlServerConfig
+{
+    std::string Url;
+    std::string Authority;
+    std::optional<tailgate::crypto::Bytes32> ServerPublicKey;
+};
+
 enum class RegistrationState
 {
     Complete,
@@ -69,11 +76,13 @@ public:
     ControlClient(tailgate::base::ByteStream& stream,
                   const tailgate::crypto::Bytes32& machinePrivateKey,
                   const tailgate::crypto::Bytes32& nodePrivateKey,
-                  const tailgate::control::client::HostInfo& host);
+                  const tailgate::control::client::HostInfo& host,
+                  ControlServerConfig server = {});
     ControlClient(tailgate::base::ByteStream& stream,
                   const tailgate::crypto::Bytes32& machinePrivateKey,
                   ExternalNodePublicKey nodePublicKey,
-                  const tailgate::control::client::HostInfo& host);
+                  const tailgate::control::client::HostInfo& host,
+                  ControlServerConfig server = {});
     ~ControlClient();
     ControlClient(ControlClient&&) noexcept;
     ControlClient& operator=(ControlClient&&) noexcept;

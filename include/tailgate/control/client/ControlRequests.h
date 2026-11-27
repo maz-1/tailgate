@@ -31,6 +31,7 @@ public:
                            std::string frontendLogId,
                            std::string backendLogId);
     void AddService(HostService service);
+    void SetRequestTags(std::vector<std::string> requestTags);
     void SetIngress(bool wireIngress, bool ingressEnabled) noexcept;
 
     [[nodiscard]] const std::string& Hostname() const noexcept;
@@ -41,6 +42,7 @@ public:
     [[nodiscard]] const std::string& FrontendLogId() const noexcept;
     [[nodiscard]] const std::string& BackendLogId() const noexcept;
     [[nodiscard]] const std::vector<HostService>& Services() const noexcept;
+    [[nodiscard]] const std::vector<std::string>& RequestTags() const noexcept;
     [[nodiscard]] bool WireIngress() const noexcept;
     [[nodiscard]] bool IngressEnabled() const noexcept;
     [[nodiscard]] bool NetInfoMappingVariesByDestIp() const noexcept;
@@ -62,6 +64,7 @@ private:
     std::string m_frontendLogId;
     std::string m_backendLogId;
     std::vector<HostService> m_services;
+    std::vector<std::string> m_requestTags;
     bool m_wireIngress = false;
     bool m_ingressEnabled = false;
     bool m_netInfoMappingVariesByDestIp = false;
@@ -126,9 +129,13 @@ public:
              bool stream = false,
              bool omitPeers = false,
              const std::vector<MapEndpoint>& endpoints = {},
-             bool keepAlive = true);
+             bool keepAlive = true,
+             std::string_view compress = {});
     [[nodiscard]] static std::vector<std::uint8_t>
-    BuildReadOnlyMap(const std::string& nodeKey, const std::string& discoKey, const HostInfo& host);
+    BuildReadOnlyMap(const std::string& nodeKey,
+                     const std::string& discoKey,
+                     const HostInfo& host,
+                     std::string_view compress = {});
     [[nodiscard]] static std::vector<std::uint8_t> BuildLogout(const std::string& nodeKey,
                                                                const HostInfo& host);
     [[nodiscard]] static std::vector<std::uint8_t> BuildQueryFeature(const std::string& nodeKey,
@@ -137,9 +144,11 @@ public:
     BuildSetDns(const std::string& nodeKey, const std::string& name, const std::string& value);
 };
 
-[[nodiscard]] bool IsValidAuthorizationUrl(std::string_view url);
+[[nodiscard]] bool IsValidAuthorizationUrl(std::string_view url,
+                                           std::string_view controlServerUrl = {});
 [[nodiscard]] std::string AuthorizationCode(std::string_view url);
-[[nodiscard]] std::string MachineApprovalUrl(std::string_view address);
+[[nodiscard]] std::string MachineApprovalUrl(std::string_view address,
+                                             std::string_view controlServerUrl = {});
 
 [[nodiscard]] bool IsRetryableInitialMapError(int status, std::string_view response);
 

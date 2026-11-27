@@ -69,7 +69,9 @@ void RunDirectConnection(const std::string& authKey,
                          int& readyFd,
                          const std::string& followupUrl,
                          tailgate::linux_frontend::Registration& registrationHandler,
-                         const std::string& reauthorizationKey)
+                         const std::string& reauthorizationKey,
+                         bool shieldsUp,
+                         const std::string& loginServer)
 {
 #if TAILGATE_ENABLE_FUNNEL
     const tailgate::serve::FunnelConfig funnel =
@@ -105,6 +107,7 @@ void RunDirectConnection(const std::string& authKey,
             .ExternalNodePublicKey = std::nullopt,
             .NetworkInterface = underlayInterface,
             .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::RelayControl).Token(),
+            .ControlUrl = loginServer,
         });
     tailgate::control::client::Connection& control = *ownedControl;
     control.SetDiscoPrivateKey(discoPrivateKey);
@@ -255,6 +258,7 @@ void RunDirectConnection(const std::string& authKey,
     hostSession.Run({.InterfaceName = "tailgate0",
                      .UnderlayInterface = underlayInterface,
                      .AcceptDns = acceptDns,
+                     .ShieldsUp = shieldsUp,
 #if TAILGATE_ENABLE_FUNNEL
                      .Funnel = funnel,
                      .CertificatePem = prepared.CertificatePem,

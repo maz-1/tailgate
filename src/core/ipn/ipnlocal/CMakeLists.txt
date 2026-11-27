@@ -9,6 +9,7 @@ set(TAILGATE_IPNLOCAL_SOURCES
     NodeRuntime.cpp
     NodeStatus.cpp
     PacketDispatch.cpp
+    PacketFilter.cpp
     PeerTable.cpp
     UnderlayResolver.cpp
     UnderlaySelection.cpp

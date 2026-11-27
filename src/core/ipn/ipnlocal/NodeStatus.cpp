@@ -8,6 +8,27 @@
 
 namespace tailgate::ipn::ipnlocal
 {
+namespace
+{
+
+[[nodiscard]] std::string
+LookupUserOwner(const std::vector<types::netmap::UserProfile>& profiles, std::uint64_t ownerId)
+{
+    if (ownerId == 0)
+    {
+        return {};
+    }
+    for (const auto& profile : profiles)
+    {
+        if (profile.Id == ownerId)
+        {
+            return !profile.LoginName.empty() ? profile.LoginName : profile.DisplayName;
+        }
+    }
+    return {};
+}
+
+} // namespace
 
 NodeStatus::NodeStatus(Status& status) : m_status(status)
 {
@@ -17,10 +38,24 @@ void NodeStatus::ApplyNetwork(const types::netmap::NetworkConfig& network)
 {
     m_status.BackendState = "Running";
     m_status.Online = true;
+    m_status.NodeId = network.SelfNodeId();
     m_status.Address = network.SelfAddress();
+    m_status.Addresses = network.SelfAddresses();
+    if (m_status.Addresses.empty() && !m_status.Address.empty())
+    {
+        m_status.Addresses.push_back(m_status.Address);
+    }
     m_status.Domain =
         network.MagicDnsDomain().empty() ? network.Domain() : network.MagicDnsDomain();
     m_status.Hostname = network.DisplayName();
+    m_status.DnsName = network.SelfName();
+    m_status.Key = network.SelfKey();
+    m_status.Owner =
+        !network.AccountName().empty() ? network.AccountName() : network.AccountDisplayName();
+    m_status.StunHost = network.StunHost();
+    m_status.StunPort = network.StunPort();
+    m_status.DerpHost = network.DerpHost();
+    m_status.DerpCode = network.DerpCode();
     m_status.Error.clear();
     std::vector<PeerStatus> peers;
     for (const auto& peer : network.Peers())
@@ -32,8 +67,20 @@ void NodeStatus::ApplyNetwork(const types::netmap::NetworkConfig& network)
         const auto previous =
             std::ranges::find(m_status.Peers, peer.Address(), &PeerStatus::Address);
         PeerStatus status = previous == m_status.Peers.end() ? PeerStatus{} : *previous;
+        status.NodeId = peer.NodeId();
         status.Address = peer.Address();
+        status.Addresses = peer.Addresses();
+        if (status.Addresses.empty() && !status.Address.empty())
+        {
+            status.Addresses.push_back(status.Address);
+        }
         status.Hostname = peer.DisplayName();
+        status.DnsName = peer.Name();
+        status.Key = peer.Key();
+        status.Owner = !peer.Owner().empty()
+                           ? peer.Owner()
+                           : LookupUserOwner(network.UserProfiles(), peer.OwnerId());
+        status.Capabilities = peer.Capabilities();
         status.OperatingSystem = peer.OperatingSystem();
         status.Relay =
             peer.DerpCode().empty() ? std::format("derp-{}", peer.DerpRegion()) : peer.DerpCode();

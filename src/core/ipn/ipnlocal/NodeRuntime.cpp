@@ -17,6 +17,7 @@ NodeRuntime::NodeRuntime(LocalServices& services, DnsForwarder& dns, wgengine::p
 void NodeRuntime::SetNetworkConfig(const types::netmap::NetworkConfig& config)
 {
     m_dispatch.SetNetworkConfig(config);
+    m_filter.SetNetworkConfig(config);
     m_network = config;
 }
 
@@ -25,9 +26,15 @@ void NodeRuntime::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept
     m_peerApiPort = port;
 }
 
+void NodeRuntime::SetShieldsUp(bool enabled) noexcept
+{
+    m_filter.SetShieldsUp(enabled);
+}
+
 void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
                                    const PacketDelivery& delivery,
-                                   std::vector<HostDnsQuery>* forwardedDns)
+                                   std::vector<HostDnsQuery>* forwardedDns,
+                                   base::TimeProvider::TimePoint now)
 {
     if (const auto query = net::packet::Ipv4UdpDatagram::Parse(packet);
         query && query->Destination() == net::dns::MagicDnsIpv4Address &&
@@ -58,6 +65,7 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
         }
         return;
     }
+    m_filter.RecordOutbound(packet, now);
     if (!m_dispatch.HandleHostPacket(packet))
     {
         // IPv4 and IPv6 routing both belong to the shared WireGuard router.
@@ -71,6 +79,19 @@ NodeReceiveResult NodeRuntime::HandlePeerPacket(const crypto::Bytes32& peer,
                                                 const PacketDelivery& delivery)
 {
     NodeReceiveResult result;
+    if (const auto pong = net::packet::TsmpPacket::ParsePong(packet))
+    {
+        result.Ping = m_pings.CompleteTsmp(pong->Token(), pong->PeerApiPort(), now);
+        return result;
+    }
+    if ((result.Dns = m_dns.CompletePacket(packet)))
+    {
+        return result;
+    }
+    if (m_filter.CheckInbound(packet, now) == FilterVerdict::Drop)
+    {
+        return result;
+    }
     if (m_dispatch.HandlePeerPacket(peer, packet))
     {
         return result;
@@ -83,16 +104,7 @@ NodeReceiveResult NodeRuntime::HandlePeerPacket(const crypto::Bytes32& peer,
             return result;
         }
     }
-    if (const auto pong = net::packet::TsmpPacket::ParsePong(packet))
-    {
-        result.Ping = m_pings.CompleteTsmp(pong->Token(), pong->PeerApiPort(), now);
-        return result;
-    }
-    result.Dns = m_dns.CompletePacket(packet);
-    if (!result.Dns)
-    {
-        result.HostAvailable = delivery.Host(std::move(packet));
-    }
+    result.HostAvailable = delivery.Host(std::move(packet));
     return result;
 }
 

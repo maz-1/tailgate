@@ -2,6 +2,7 @@ tailgate_add_library(
     tailgate_core_control_base
     STATIC
     ControlHandshake.cpp
+    ControlServerUrl.cpp
     H2.cpp
     Noise.cpp
     NoiseTransport.cpp

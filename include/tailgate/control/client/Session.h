@@ -29,6 +29,7 @@ struct SessionOptions
     std::chrono::seconds PlaintextConnectTimeout{5};
     std::stop_token Cancellation{};
     std::optional<std::reference_wrapper<tailgate::base::EventLoop>> ReadinessEvents{};
+    std::string ControlUrl{};
 };
 
 class Session

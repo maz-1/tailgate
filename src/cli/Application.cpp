@@ -1,11 +1,13 @@
 #include <tailgate/Application.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <format>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -65,6 +67,11 @@ void PrintStatusJson(const Status& status, bool activeOnly)
             {"RxBytes", peer.RxBytes},
         });
     }
+    nlohmann::json selfIps = status.Addresses;
+    if (selfIps.empty() && !status.Address.empty())
+    {
+        selfIps.push_back(status.Address);
+    }
     std::cout << nlohmann::json(
                      {
                          {"Version", status.ClientVersion},
@@ -74,12 +81,16 @@ void PrintStatusJson(const Status& status, bool activeOnly)
                          {"ModeTransition", status.ModeTransition},
                          {"ModeFailure", status.ModeFailure},
                          {"Online", status.Online},
-                         {"TailscaleIPs",
-                          status.Address.empty() ? nlohmann::json::array()
-                                                 : nlohmann::json::array({status.Address})},
+                         {"ShieldsUp", status.ShieldsUp},
+                         {"NodeId", status.NodeId},
+                         {"TailscaleIPs", std::move(selfIps)},
                          {"Domain", status.Domain},
                          {"Self",
-                          {{"HostName", status.Hostname},
+                          {{"NodeId", status.NodeId},
+                           {"HostName", status.Hostname},
+                           {"DnsName", status.DnsName},
+                           {"Owner", status.Owner},
+                           {"Key", status.Key},
                            {"OS", status.OperatingSystem},
                            {"OSVersion", status.OperatingSystemVersion}}},
                          {"AuthURL", status.AuthorizationUrl},
@@ -203,6 +214,285 @@ int RunPing(platform::IPlatformFrontend& frontend, const cli::PingOptions& optio
     return 0;
 }
 
+std::string AsciiLower(std::string_view input)
+{
+    std::string out(input);
+    for (char& ch : out)
+    {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+std::string StripPrefix(std::string_view ip)
+{
+    const std::size_t slash = ip.find('/');
+    return std::string(slash == std::string_view::npos ? ip : ip.substr(0, slash));
+}
+
+bool MatchesPeerNameOrIp(const PeerStatus& peer, std::string_view domain, std::string_view target)
+{
+    const std::string normalizedTarget = AsciiLower(
+        target.ends_with('.') ? target.substr(0, target.size() - 1) : target);
+    const auto matchesName = [&](std::string_view candidate)
+    {
+        if (candidate.empty())
+        {
+            return false;
+        }
+        const std::string normalized = AsciiLower(
+            candidate.ends_with('.') ? candidate.substr(0, candidate.size() - 1) : candidate);
+        if (normalized == normalizedTarget)
+        {
+            return true;
+        }
+        if (!domain.empty() &&
+            std::format("{}.{}", normalized, AsciiLower(domain)) == normalizedTarget)
+        {
+            return true;
+        }
+        const std::size_t dot = normalized.find('.');
+        return dot != std::string::npos && normalized.substr(0, dot) == normalizedTarget;
+    };
+
+    if (StripPrefix(peer.Address) == target || matchesName(peer.Hostname) ||
+        matchesName(peer.DnsName))
+    {
+        return true;
+    }
+    for (const std::string& addr : peer.Addresses)
+    {
+        if (StripPrefix(addr) == target)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+int RunIp(platform::IPlatformFrontend& frontend, const cli::IpOptions& options)
+{
+    const Status status = frontend.ReadStatus();
+    if (!status.Online && status.Address.empty() && status.Addresses.empty())
+    {
+        throw std::runtime_error("Tailgate is not running");
+    }
+
+    std::vector<std::string> candidates;
+    if (options.Peer.empty())
+    {
+        candidates = status.Addresses;
+        if (candidates.empty() && !status.Address.empty())
+        {
+            candidates.push_back(status.Address);
+        }
+    }
+    else
+    {
+        for (const PeerStatus& peer : status.Peers)
+        {
+            if (MatchesPeerNameOrIp(peer, status.Domain, options.Peer))
+            {
+                candidates = peer.Addresses;
+                if (candidates.empty() && !peer.Address.empty())
+                {
+                    candidates.push_back(peer.Address);
+                }
+                break;
+            }
+        }
+        if (candidates.empty())
+        {
+            throw std::runtime_error("no matching peer found for " + options.Peer);
+        }
+    }
+
+    std::vector<std::string> filtered;
+    for (const std::string& raw : candidates)
+    {
+        const std::string clean = StripPrefix(raw);
+        if (clean.empty())
+        {
+            continue;
+        }
+        const bool isV6 = clean.find(':') != std::string::npos;
+        if (options.Four && isV6)
+        {
+            continue;
+        }
+        if (options.Six && !isV6)
+        {
+            continue;
+        }
+        if (std::ranges::find(filtered, clean) == filtered.end())
+        {
+            filtered.push_back(clean);
+        }
+    }
+    if (filtered.empty())
+    {
+        throw std::runtime_error("no matching Tailscale IP address found");
+    }
+    if (options.One)
+    {
+        std::cout << filtered.front() << "\n";
+        return 0;
+    }
+    for (const std::string& ip : filtered)
+    {
+        std::cout << ip << "\n";
+    }
+    return 0;
+}
+
+int RunWhoIs(platform::IPlatformFrontend& frontend, const cli::WhoIsOptions& options)
+{
+    const platform::WhoIsResult result = frontend.WhoIs(options.Target);
+    if (!result.Found)
+    {
+        throw std::runtime_error("no node found for " + options.Target);
+    }
+    const PeerStatus& node = result.Node;
+    std::vector<std::string> ips = node.Addresses;
+    if (ips.empty() && !node.Address.empty())
+    {
+        ips.push_back(node.Address);
+    }
+
+    if (options.Json)
+    {
+        std::cout << nlohmann::json(
+                         {
+                             {"Self", result.Self},
+                             {"Node",
+                              {
+                                  {"NodeId", node.NodeId},
+                                  {"TailscaleIPs", ips},
+                                  {"HostName", node.Hostname},
+                                  {"DnsName", node.DnsName},
+                                  {"Owner", node.Owner},
+                                  {"Key", node.Key},
+                                  {"Capabilities", node.Capabilities},
+                                  {"OS", node.OperatingSystem},
+                                  {"Online", node.Online},
+                                  {"CurAddr", node.Endpoint},
+                                  {"Relay", node.Relay},
+                              }},
+                         })
+                         .dump(2)
+                  << "\n";
+        return 0;
+    }
+
+    const std::string displayName = node.DnsName.empty() ? node.Hostname : node.DnsName;
+    std::cout << std::format("Name:          {}\n", displayName);
+    if (node.NodeId != 0)
+    {
+        std::cout << std::format("ID:            {}\n", node.NodeId);
+    }
+    if (!ips.empty())
+    {
+        std::cout << "Tailscale IPs:\n";
+        for (const std::string& ip : ips)
+        {
+            std::cout << std::format("               {}\n", ip);
+        }
+    }
+    if (!node.Owner.empty())
+    {
+        std::cout << std::format("User:          {}\n", node.Owner);
+    }
+    if (!node.Key.empty())
+    {
+        std::cout << std::format("Key:           {}\n", node.Key);
+    }
+    if (!node.Capabilities.empty())
+    {
+        std::cout << "Capabilities:\n";
+        for (const std::string& cap : node.Capabilities)
+        {
+            std::cout << std::format("               {}\n", cap);
+        }
+    }
+    return 0;
+}
+
+int RunNetcheck(platform::IPlatformFrontend& frontend, const cli::NetcheckOptions& options)
+{
+    const platform::NetcheckReport report = frontend.Netcheck(options.Verbose);
+    if (options.Json)
+    {
+        nlohmann::json regionLatency = nlohmann::json::object();
+        for (const platform::DerpLatencyReport& derp : report.DerpLatencies)
+        {
+            if (derp.Reachable)
+            {
+                const std::string key =
+                    !derp.RegionCode.empty() ? derp.RegionCode : derp.Host;
+                regionLatency[key] = derp.LatencyMs;
+            }
+        }
+        nlohmann::json payload = {
+            {"UDP", report.Udp},
+            {"IPv4", report.Ipv4},
+            {"IPv6", report.Ipv6},
+            {"IPv4CanSend", report.Ipv4CanSend},
+            {"IPv6CanSend", report.Ipv6CanSend},
+            {"GlobalV4", report.GlobalV4},
+            {"GlobalV6", report.GlobalV6},
+            {"PreferredDERP", report.PreferredDerp},
+            {"PreferredDERPCode", report.PreferredDerpCode},
+            {"RegionLatency", std::move(regionLatency)},
+        };
+        if (report.MappingVariesByDestIp.has_value())
+        {
+            payload["MappingVariesByDestIP"] = *report.MappingVariesByDestIp;
+        }
+        else
+        {
+            payload["MappingVariesByDestIP"] = nullptr;
+        }
+        std::cout << payload.dump(2) << "\n";
+        return 0;
+    }
+
+    std::cout << "\nReport:\n";
+    std::cout << std::format("\t* UDP: {}\n", report.Udp ? "true" : "false");
+    std::cout << std::format("\t* IPv4: {}{}\n",
+                             report.Ipv4 ? "yes" : "no",
+                             report.GlobalV4.empty() ? "" : std::format(", {}", report.GlobalV4));
+    std::cout << std::format("\t* IPv6: {}{}\n",
+                             report.Ipv6 ? "yes" : "no",
+                             report.GlobalV6.empty() ? "" : std::format(", {}", report.GlobalV6));
+    std::cout << std::format(
+        "\t* MappingVariesByDestIP: {}\n",
+        report.MappingVariesByDestIp.has_value()
+            ? (*report.MappingVariesByDestIp ? "true" : "false")
+            : "unknown");
+    if (!report.PreferredDerpCode.empty())
+    {
+        std::cout << std::format("\t* Nearest DERP: {}\n", report.PreferredDerpCode);
+    }
+    if (!report.DerpLatencies.empty())
+    {
+        std::cout << "\t* DERP latency:\n";
+        for (const platform::DerpLatencyReport& derp : report.DerpLatencies)
+        {
+            const std::string label = derp.RegionCode.empty() ? derp.Host : derp.RegionCode;
+            if (derp.Reachable)
+            {
+                std::cout << std::format(
+                    "\t\t- {:>4}: {}ms ({})\n", label, derp.LatencyMs, derp.Host);
+            }
+            else if (options.Verbose)
+            {
+                std::cout << std::format("\t\t- {:>4}: unreachable ({})\n", label, derp.Host);
+            }
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
@@ -256,6 +546,12 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return frontend.Funnel(arguments.Funnel);
         case cli::Command::Expose:
             return frontend.Expose(arguments.Expose);
+        case cli::Command::Ip:
+            return RunIp(frontend, arguments.Ip);
+        case cli::Command::WhoIs:
+            return RunWhoIs(frontend, arguments.WhoIs);
+        case cli::Command::Netcheck:
+            return RunNetcheck(frontend, arguments.Netcheck);
         case cli::Command::Help:
             std::cout << (arguments.HelpOutput.empty() ? cli::Arguments::HelpText()
                                                        : arguments.HelpOutput);

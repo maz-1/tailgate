@@ -340,4 +340,29 @@ TEST_F(Given_NodeRuntime, When_HostQueriesMagicDnsWithForwarding_Then_AnswersWit
     EXPECT_TRUE(OldPath.Network.empty());
 }
 
+TEST_F(Given_NodeRuntime, When_AclFilterOrShieldsUpBlocksInbound_Then_ReturnFlowStillPasses)
+{
+    Network.HasPacketFilter(true);
+    Runtime.SetNetworkConfig(Network);
+    Runtime.SetShieldsUp(true);
+
+    const auto unsolicited =
+        Ipv4UdpDatagram::Build(PeerAddress.HostOrder(), SelfAddress.HostOrder(), 5000, 9999, {1});
+    const auto blockedResult = Runtime.HandlePeerPacket(
+        Peer, unsolicited, base::TimeProvider::TimePoint(10s), OldPath.Delivery());
+    EXPECT_TRUE(blockedResult.HostAvailable);
+    EXPECT_TRUE(OldPath.Host.empty());
+
+    const auto outbound =
+        Ipv4UdpDatagram::Build(SelfAddress.HostOrder(), PeerAddress.HostOrder(), 42000, 5353, {2});
+    Runtime.HandleHostPacket(outbound, OldPath.Delivery(), nullptr, base::TimeProvider::TimePoint(10s));
+    EXPECT_EQ(OldPath.Network.size(), 1U);
+
+    const auto reply =
+        Ipv4UdpDatagram::Build(PeerAddress.HostOrder(), SelfAddress.HostOrder(), 5353, 42000, {3});
+    (void)Runtime.HandlePeerPacket(
+        Peer, reply, base::TimeProvider::TimePoint(11s), OldPath.Delivery());
+    EXPECT_EQ(OldPath.Host, (std::vector<std::vector<std::uint8_t>>{reply}));
+}
+
 } // namespace tailgate

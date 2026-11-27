@@ -11,4 +11,6 @@ target_link_libraries(
         tailgate_core_base
         tailgate_core_control_client
         tailgate_core_types_nettype
+    PRIVATE
+        nlohmann_json::nlohmann_json
 )

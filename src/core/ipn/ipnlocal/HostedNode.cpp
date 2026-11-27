@@ -415,9 +415,10 @@ NodeEvents HostedNode::Wait(std::size_t maximumEvents,
         UpdateNetwork(update);
         result.NetworkChanged = true;
     }
+    const auto packetNow = m_time.Now();
     for (const auto& packet : result.Transport.Packets)
     {
-        m_runtime.HandleHostPacket(packet, Delivery(), &result.HostDnsQueries);
+        m_runtime.HandleHostPacket(packet, Delivery(), &result.HostDnsQueries, packetNow);
     }
     for (auto& event : result.Transport.WireGuardEvents)
     {
@@ -481,6 +482,11 @@ void HostedNode::Shutdown()
 void HostedNode::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept
 {
     m_runtime.SetPeerApiPort(port);
+}
+
+void HostedNode::SetShieldsUp(bool enabled) noexcept
+{
+    m_runtime.SetShieldsUp(enabled);
 }
 
 void HostedNode::UpdateStatus(Status& status) const

@@ -14,6 +14,7 @@ tailgate_add_test_executable(
     Given_LinuxTcpStream.cpp
     Given_LinuxUdpSocketFactory.cpp
     Given_LocalApi.cpp
+    Given_Netcheck.cpp
     Given_Network.cpp
     Given_PingIpc.cpp
     Given_Registration.cpp

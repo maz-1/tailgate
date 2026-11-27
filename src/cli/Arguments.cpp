@@ -113,9 +113,70 @@ void NormalizeTailgateUrl(std::string& value)
     }
 }
 
+std::string ValidateLoginServerUrl(std::string& value)
+{
+    if (value.empty())
+    {
+        return {};
+    }
+    const std::size_t schemePos = value.find("://");
+    if (schemePos != std::string::npos)
+    {
+        const std::string_view scheme(value.data(), schemePos);
+        if (scheme != "https" && scheme != "http")
+        {
+            return "login-server URL must use https:// or http://";
+        }
+        if (value.size() <= schemePos + 3 || value[schemePos + 3] == '/')
+        {
+            return "login-server URL must specify a host";
+        }
+    }
+    else if (value.front() == '/' || value.find_first_of(" \t\r\n") != std::string::npos)
+    {
+        return "login-server URL must specify a valid host";
+    }
+    return {};
+}
+
+std::vector<std::string> ParseAdvertiseTags(std::string_view raw)
+{
+    if (raw.empty())
+    {
+        return {};
+    }
+    std::vector<std::string> tags;
+    std::size_t cursor = 0;
+    while (cursor <= raw.size())
+    {
+        const std::size_t comma = raw.find(',', cursor);
+        const std::string_view piece =
+            comma == std::string_view::npos ? raw.substr(cursor) : raw.substr(cursor, comma - cursor);
+        if (piece.empty() || !piece.starts_with("tag:") || piece.size() <= 4 ||
+            piece.find_first_of(" \t\r\n") != std::string_view::npos)
+        {
+            throw CLI::ValidationError(
+                "advertise-tags entries must be non-empty comma-separated tag:<name> values");
+        }
+        tags.emplace_back(piece);
+        if (comma == std::string_view::npos)
+        {
+            break;
+        }
+        cursor = comma + 1;
+    }
+    return tags;
+}
+
+struct SessionFlagsScratch
+{
+    std::string AdvertiseTagsRaw;
+};
+
 void RegisterSessionFlags(CLI::App* command,
                           UpOptions& target,
                           Arguments& result,
+                          SessionFlagsScratch& scratch,
                           Command selectedCommand,
                           bool foreground)
 {
@@ -137,14 +198,46 @@ void RegisterSessionFlags(CLI::App* command,
     CLI::Option* tailgate =
         command->add_option("--tailgate", target.TailgateUrl, "Tailgate expose server URL")
             ->check(CLI::Validator(ValidateTailgateUrl, "HTTPS URL"));
+    CLI::Option* shieldsUp =
+        command->add_flag("--shields-up",
+                          target.ShieldsUp,
+                          "block incoming connections from other devices on the tailnet")
+            ->capture_default_str();
+    CLI::Option* loginServer =
+        command->add_option("--login-server",
+                            target.LoginServer,
+                            "base URL of control server (for Headscale or self-hosted control)")
+            ->check(CLI::Validator(ValidateLoginServerUrl, "HTTP/HTTPS URL"));
+    CLI::Option* advertiseTags =
+        command->add_option("--advertise-tags",
+                            scratch.AdvertiseTagsRaw,
+                            "comma-separated ACL tags to request for this node (e.g. tag:edge)");
     command->add_flag("--reset", target.Reset, "Reset unspecified settings to their defaults");
     command->callback(
-        [&result, &target, hostname, acceptDns, exitNode, tailgate, selectedCommand, foreground]()
+        [&result,
+         &target,
+         &scratch,
+         hostname,
+         acceptDns,
+         exitNode,
+         tailgate,
+         shieldsUp,
+         loginServer,
+         advertiseTags,
+         selectedCommand,
+         foreground]()
         {
             target.HostnameSet = hostname->count() != 0;
             target.AcceptDnsSet = acceptDns->count() != 0;
             target.ExitNodeSet = exitNode->count() != 0;
             target.TailgateUrlSet = tailgate->count() != 0;
+            target.ShieldsUpSet = shieldsUp->count() != 0;
+            target.LoginServerSet = loginServer->count() != 0;
+            target.AdvertiseTagsSet = advertiseTags->count() != 0;
+            if (target.AdvertiseTagsSet)
+            {
+                target.AdvertiseTags = ParseAdvertiseTags(scratch.AdvertiseTagsRaw);
+            }
             if (foreground)
             {
                 target.Foreground = true;
@@ -153,7 +246,15 @@ void RegisterSessionFlags(CLI::App* command,
         });
 }
 
-void Configure(CLI::App& app, Arguments& result)
+struct ParserScratch
+{
+    SessionFlagsScratch UpScratch;
+    SessionFlagsScratch DaemonScratch;
+    bool SetShieldsUp = false;
+    std::string SetAdvertiseTagsRaw;
+};
+
+void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
 {
     app.name("tailgate");
     app.description("The easiest, most secure way to use WireGuard.\n\n"
@@ -199,13 +300,13 @@ void Configure(CLI::App& app, Arguments& result)
     up->add_flag("--foreground",
                  result.Up.Foreground,
                  "Run the daemon in the foreground without forking");
-    RegisterSessionFlags(up, result.Up, result, Command::Up, false);
+    RegisterSessionFlags(up, result.Up, result, scratch.UpScratch, Command::Up, false);
 
     CLI::App* daemon = app.add_subcommand(
         "daemon",
         "Run Tailgate in the foreground for init systems and service managers");
     daemon->usage("tailgate daemon [flags]");
-    RegisterSessionFlags(daemon, result.Up, result, Command::Daemon, true);
+    RegisterSessionFlags(daemon, result.Up, result, scratch.DaemonScratch, Command::Daemon, true);
 
     CLI::App* down = app.add_subcommand("down", "Disconnect from Tailscale");
     down->usage("tailgate down");
@@ -256,10 +357,31 @@ void Configure(CLI::App& app, Arguments& result)
         "--exit-node", result.Set.ExitNode, "Exit node name or Tailscale IP (empty to disable)");
     set->add_option("--tailgate", result.Set.TailgateUrl, "Tailgate expose server URL")
         ->check(CLI::Validator(ValidateTailgateUrl, "HTTPS URL"));
-    set->require_option(1, 3);
+    CLI::Option* setShieldsUpOpt = set->add_flag(
+        "--shields-up",
+        scratch.SetShieldsUp,
+        "block incoming connections from other devices on the tailnet");
+    set->add_option(
+           "--login-server",
+           result.Set.LoginServer,
+           "base URL of control server (empty to restore controlplane.tailscale.com)")
+        ->check(CLI::Validator(ValidateLoginServerUrl, "HTTP/HTTPS URL"));
+    CLI::Option* setTagsOpt = set->add_option(
+        "--advertise-tags",
+        scratch.SetAdvertiseTagsRaw,
+        "comma-separated ACL tags to request for this node (empty to clear)");
+    set->require_option(1, 6);
     set->callback(
-        [&result]()
+        [&result, &scratch, setShieldsUpOpt, setTagsOpt]()
         {
+            if (setShieldsUpOpt->count() != 0)
+            {
+                result.Set.ShieldsUp = scratch.SetShieldsUp;
+            }
+            if (setTagsOpt->count() != 0)
+            {
+                result.Set.AdvertiseTags = ParseAdvertiseTags(scratch.SetAdvertiseTagsRaw);
+            }
             result.SelectedCommand = Command::Set;
         });
 
@@ -300,6 +422,39 @@ void Configure(CLI::App& app, Arguments& result)
             result.SelectedCommand = Command::Expose;
             result.Expose.Off = result.Expose.Action == "off";
         });
+
+    CLI::App* ip = app.add_subcommand("ip", "Show Tailscale IP addresses");
+    ip->add_flag("-1,--one", result.Ip.One, "Only print one IP address");
+    ip->add_flag("-4", result.Ip.Four, "Only print IPv4 address");
+    ip->add_flag("-6", result.Ip.Six, "Only print IPv6 address");
+    ip->add_option("peer", result.Ip.Peer, "Peer hostname or Tailscale IP");
+    ip->callback(
+        [&result]()
+        {
+            if (result.Ip.Four && result.Ip.Six)
+            {
+                throw CLI::ValidationError("-4 and -6 cannot both be specified");
+            }
+            result.SelectedCommand = Command::Ip;
+        });
+
+    CLI::App* whois = app.add_subcommand("whois", "Show the machine and user associated with a Tailscale IP");
+    whois->add_option("target", result.WhoIs.Target, "Tailscale IP (or IP:port)")->required();
+    whois->add_flag("--json", result.WhoIs.Json, "Output JSON");
+    whois->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::WhoIs;
+        });
+
+    CLI::App* netcheck = app.add_subcommand("netcheck", "Print an analysis of local network conditions");
+    netcheck->add_flag("--verbose", result.Netcheck.Verbose, "Show per-DERP probe details");
+    netcheck->add_flag("--json", result.Netcheck.Json, "Output JSON");
+    netcheck->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Netcheck;
+        });
 }
 
 } // namespace
@@ -307,13 +462,15 @@ void Configure(CLI::App& app, Arguments& result)
 Arguments Arguments::Parse(const std::vector<std::string>& arguments)
 {
     Arguments result;
+    ParserScratch scratch;
     CLI::App app;
-    Configure(app, result);
+    Configure(app, result, scratch);
 
     std::vector<std::string> storage{"tailgate"};
     for (const std::string& argument : arguments)
     {
-        if (argument == "--exit-node=" || argument == "--tailgate=")
+        if (argument == "--exit-node=" || argument == "--tailgate=" ||
+            argument == "--login-server=" || argument == "--advertise-tags=")
         {
             storage.emplace_back(argument.substr(0, argument.size() - 1));
             storage.emplace_back("");
@@ -358,8 +515,9 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments)
 std::string Arguments::HelpText()
 {
     Arguments result;
+    ParserScratch scratch;
     CLI::App app;
-    Configure(app, result);
+    Configure(app, result, scratch);
     return app.help();
 }
 

@@ -33,6 +33,7 @@
 #include <tailgate/base/Logging.h>
 #include <tailgate/base/Strings.h>
 #include <tailgate/cli/Arguments.h>
+#include <tailgate/control/base/ControlServerUrl.h>
 #include <tailgate/control/client/Connection.h>
 #include <tailgate/control/client/RetryBackoff.h>
 #include <tailgate/crypto/Crypto.h>
@@ -50,6 +51,7 @@
 #endif
 #include "Lifecycle.h"
 #include "LocalApiServer.h"
+#include "Netcheck.h"
 #include "Network.h"
 #include "PingIpc.h"
 #include "ProcessWait.h"
@@ -209,6 +211,19 @@ std::string AccidentalUpMessage(const tailgate::linux_frontend::SettingsState& s
     {
         command += " --accept-dns=false";
     }
+    if (settings.ShieldsUp)
+    {
+        command += " --shields-up";
+    }
+    if (!settings.LoginServer.empty())
+    {
+        command += std::format(" --login-server={}", settings.LoginServer);
+    }
+    if (!settings.AdvertiseTags.empty())
+    {
+        command += std::format(" --advertise-tags={}",
+                               tailgate::base::Join(settings.AdvertiseTags, ","));
+    }
     if (!settings.TailgateUrl.empty())
     {
         command += std::format(" --tailgate={}", settings.TailgateUrl);
@@ -225,13 +240,17 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
                const tailgate::cli::UpOptions& options)
 {
     const bool anyPreference = options.HostnameSet || options.AcceptDnsSet || options.ExitNodeSet ||
-                               options.TailgateUrlSet || options.Reset;
+                               options.TailgateUrlSet || options.ShieldsUpSet ||
+                               options.LoginServerSet || options.AdvertiseTagsSet || options.Reset;
     if (!anyPreference)
     {
         return current;
     }
     if (!options.Reset && ((!options.ExitNodeSet && !current.ExitNode.empty()) ||
                            (!options.AcceptDnsSet && !current.AcceptDns) ||
+                           (!options.ShieldsUpSet && current.ShieldsUp) ||
+                           (!options.LoginServerSet && !current.LoginServer.empty()) ||
+                           (!options.AdvertiseTagsSet && !current.AdvertiseTags.empty()) ||
                            (!options.TailgateUrlSet && !current.TailgateUrl.empty())))
     {
         throw std::runtime_error(AccidentalUpMessage(current));
@@ -239,6 +258,13 @@ ApplyUpOptions(const tailgate::linux_frontend::SettingsState& current,
     tailgate::linux_frontend::SettingsState result = current;
     result.ExitNode = options.ExitNodeSet ? options.ExitNode : "";
     result.AcceptDns = options.AcceptDnsSet ? options.AcceptDns : true;
+    result.ShieldsUp = options.ShieldsUpSet ? options.ShieldsUp : false;
+    result.LoginServer =
+        options.LoginServerSet && !options.LoginServer.empty()
+            ? tailgate::control::base::ControlServerUrl::Parse(options.LoginServer).NormalizedUrl()
+            : std::string{};
+    result.AdvertiseTags =
+        options.AdvertiseTagsSet ? options.AdvertiseTags : std::vector<std::string>{};
     result.TailgateUrl = options.TailgateUrlSet ? options.TailgateUrl : "";
     if (options.HostnameSet)
     {
@@ -339,6 +365,8 @@ int RunLogout()
 {
     const std::optional<tailgate::linux_frontend::IdentityState> identity =
         tailgate::linux_frontend::ReadIdentity();
+    const std::optional<tailgate::linux_frontend::SettingsState> settings =
+        tailgate::linux_frontend::ReadSettings();
     RunDown();
     if (!identity)
     {
@@ -363,6 +391,7 @@ int RunLogout()
             .ExternalNodePublicKey = std::nullopt,
             .NetworkInterface = DefaultRouteInterface(),
             .ReadinessToken = {},
+            .ControlUrl = settings ? settings->LoginServer : std::string{},
         });
     control->Logout();
     tailgate::linux_frontend::RemoveProfileState();
@@ -470,10 +499,20 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
             {
                 host.SetHostname(settings->Hostname);
             }
+            host.SetRequestTags(settings ? settings->AdvertiseTags : options.AdvertiseTags);
+            const bool shieldsUp = settings ? settings->ShieldsUp : options.ShieldsUp;
+            const std::string loginServer =
+                settings ? settings->LoginServer
+                         : (options.LoginServer.empty()
+                                ? std::string{}
+                                : tailgate::control::base::ControlServerUrl::Parse(
+                                      options.LoginServer)
+                                      .NormalizedUrl());
             Lifecycle::ClearReload();
             tailgate::linux_frontend::RestoreResolverConfiguration();
             const std::string selectedExitNode = settings ? settings->ExitNode : options.ExitNode;
             status.ConfigurationRevision = settings ? settings->Revision : 0;
+            status.ShieldsUp = shieldsUp;
             status.BackendState = "Starting";
             status.Online = false;
             status.Error.clear();
@@ -481,9 +520,10 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
             tailgate::base::Log(
                 tailgate::base::LogLevel::Info,
                 "daemon",
-                std::format("connecting hostname={} accept-dns={} exit-node={}",
+                std::format("connecting hostname={} accept-dns={} shields-up={} exit-node={}",
                             host.Hostname(),
                             (settings ? settings->AcceptDns : options.AcceptDns) ? "true" : "false",
+                            shieldsUp ? "true" : "false",
                             selectedExitNode.empty() ? "none" : selectedExitNode));
             const std::string tailgateUrl = settings ? settings->TailgateUrl : options.TailgateUrl;
             if (!tailgateUrl.empty())
@@ -503,7 +543,9 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     readyFd,
                     relayAddressAttempt++,
                     registration,
-                    fallbackAuthKey);
+                    fallbackAuthKey,
+                    shieldsUp,
+                    loginServer);
 #else
                 throw std::runtime_error("hosted relay mode is disabled in this embedded build");
 #endif
@@ -525,7 +567,9 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     readyFd,
                     pendingAuthorizationUrl,
                     registration,
-                    fallbackAuthKey);
+                    fallbackAuthKey,
+                    shieldsUp,
+                    loginServer);
             }
             if (Lifecycle::Reloading())
             {
@@ -582,7 +626,8 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
         const bool restartWithAuth =
             !options.AuthKey.empty() &&
             (!existing->Error.empty() || !existing->AuthorizationUrl.empty() ||
-             requestedSettings.TailgateUrl != currentSettings.TailgateUrl);
+             requestedSettings.TailgateUrl != currentSettings.TailgateUrl ||
+             requestedSettings.LoginServer != currentSettings.LoginServer);
         tailgate::linux_frontend::WriteSettings(requestedSettings);
         if (restartWithAuth)
         {
@@ -620,6 +665,10 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
     if (!requestedSettings.Hostname.empty())
     {
         host.SetHostname(requestedSettings.Hostname);
+    }
+    if (!requestedSettings.AdvertiseTags.empty())
+    {
+        host.SetRequestTags(requestedSettings.AdvertiseTags);
     }
     const std::string authKey = ResolveAuthKey(options.AuthKey);
     std::optional<tailgate::linux_frontend::IdentityState> identity =
@@ -896,6 +945,22 @@ public:
         {
             settings.ExitNode = *options.ExitNode;
         }
+        if (options.ShieldsUp)
+        {
+            settings.ShieldsUp = *options.ShieldsUp;
+        }
+        if (options.LoginServer)
+        {
+            settings.LoginServer =
+                options.LoginServer->empty()
+                    ? std::string{}
+                    : tailgate::control::base::ControlServerUrl::Parse(*options.LoginServer)
+                          .NormalizedUrl();
+        }
+        if (options.AdvertiseTags)
+        {
+            settings.AdvertiseTags = *options.AdvertiseTags;
+        }
         if (options.TailgateUrl)
         {
 #if !TAILGATE_ENABLE_HOSTED
@@ -1158,6 +1223,92 @@ public:
             return local;
         }
         return tailgate::linux_frontend::RequestDaemonPing(resolved, timeoutSeconds, tsmp);
+    }
+
+    WhoIsResult WhoIs(const std::string& target) override
+    {
+        if (const auto apiWhoIs = tailgate::linux_frontend::TryReadLocalApiWhoIs(target))
+        {
+            return WhoIsResult{.Found = true, .Self = apiWhoIs->Self, .Node = apiWhoIs->Node};
+        }
+
+        const tailgate::Status status = ReadStatus();
+        std::string_view stripped = tailgate::base::Trim(target);
+        if (stripped.starts_with('['))
+        {
+            const std::size_t close = stripped.find(']');
+            if (close != std::string_view::npos)
+            {
+                stripped = stripped.substr(1, close - 1);
+            }
+        }
+        else
+        {
+            const std::size_t firstColon = stripped.find(':');
+            const std::size_t lastColon = stripped.rfind(':');
+            if (firstColon != std::string_view::npos && firstColon == lastColon)
+            {
+                stripped = stripped.substr(0, firstColon);
+            }
+        }
+        if (const std::size_t slash = stripped.find('/'); slash != std::string_view::npos)
+        {
+            stripped = stripped.substr(0, slash);
+        }
+        const auto stripCidr = [](std::string_view addr)
+        {
+            const std::size_t slash = addr.find('/');
+            return slash == std::string_view::npos ? addr : addr.substr(0, slash);
+        };
+        const auto matchesAny = [&](const std::string& primary,
+                                    const std::vector<std::string>& all)
+        {
+            if (!primary.empty() && stripCidr(primary) == stripped)
+            {
+                return true;
+            }
+            for (const std::string& candidate : all)
+            {
+                if (!candidate.empty() && stripCidr(candidate) == stripped)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (matchesAny(status.Address, status.Addresses))
+        {
+            tailgate::PeerStatus self;
+            self.NodeId = status.NodeId;
+            self.Address = status.Address;
+            self.Addresses = status.Addresses;
+            if (self.Addresses.empty() && !self.Address.empty())
+            {
+                self.Addresses.push_back(self.Address);
+            }
+            self.Hostname = status.Hostname;
+            self.DnsName = status.DnsName;
+            self.Owner = status.Owner;
+            self.Key = status.Key;
+            self.OperatingSystem = status.OperatingSystem;
+            self.Relay = status.DerpCode;
+            self.Online = status.Online;
+            return WhoIsResult{.Found = true, .Self = true, .Node = std::move(self)};
+        }
+        for (const tailgate::PeerStatus& peer : status.Peers)
+        {
+            if (matchesAny(peer.Address, peer.Addresses))
+            {
+                return WhoIsResult{.Found = true, .Self = false, .Node = peer};
+            }
+        }
+        return {};
+    }
+
+    NetcheckReport Netcheck(bool verbose) override
+    {
+        return tailgate::linux_frontend::RunNetcheckProbe(ReadStatus(), verbose);
     }
 };
 

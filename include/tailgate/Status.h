@@ -20,6 +20,12 @@ struct PeerStatus
     bool ExitNodeOption = false;
     std::uint64_t TxBytes = 0;
     std::uint64_t RxBytes = 0;
+    std::uint64_t NodeId = 0;
+    std::string DnsName;
+    std::string Owner;
+    std::string Key;
+    std::vector<std::string> Addresses;
+    std::vector<std::string> Capabilities;
 
     bool operator==(const PeerStatus&) const = default;
 };
@@ -43,6 +49,16 @@ struct Status
     unsigned ModeFailure = 0;
     std::uint64_t ConfigurationRevision = 0;
     std::vector<PeerStatus> Peers;
+    std::uint64_t NodeId = 0;
+    std::string DnsName;
+    std::string Key;
+    std::string Owner;
+    std::vector<std::string> Addresses;
+    std::string StunHost;
+    int StunPort = 3478;
+    std::string DerpHost;
+    std::string DerpCode;
+    bool ShieldsUp = false;
 
     bool operator==(const Status&) const = default;
 };

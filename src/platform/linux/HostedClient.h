@@ -25,6 +25,8 @@ void RunHostedClient(const std::string& url,
                      int& readyFd,
                      std::size_t addressAttempt,
                      Registration& registration,
-                     const std::string& reauthorizationKey);
+                     const std::string& reauthorizationKey,
+                     bool shieldsUp = false,
+                     const std::string& loginServer = {});
 
 } // namespace tailgate::linux_frontend

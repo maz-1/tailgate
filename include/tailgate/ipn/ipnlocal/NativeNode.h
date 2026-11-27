@@ -37,6 +37,7 @@ public:
                bool enableDerp = true);
     void UpdateNetwork(types::netmap::NetworkConfig network) override;
     void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept override;
+    void SetShieldsUp(bool enabled) noexcept override;
     [[nodiscard]] DnsForward ForwardDns(const net::Endpoint& client,
                                         std::vector<std::uint8_t> payload,
                                         const std::vector<std::string>& fallbackResolvers) override;

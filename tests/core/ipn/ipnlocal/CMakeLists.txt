@@ -7,6 +7,7 @@ set(TAILGATE_TEST_IPNLOCAL_SOURCES
     Given_NodeRuntime.cpp
     Given_NodeStatus.cpp
     Given_PacketDispatch.cpp
+    Given_PacketFilter.cpp
     Given_PeerTable.cpp
     Given_UnderlayResolver.cpp
     Given_UnderlaySelection.cpp

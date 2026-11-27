@@ -43,6 +43,9 @@ struct SettingsState
     std::string Hostname;
     std::string ExitNode;
     bool AcceptDns = true;
+    bool ShieldsUp = false;
+    std::string LoginServer;
+    std::vector<std::string> AdvertiseTags;
     int FunnelPort = 0;
     int FunnelLocalPort = 0;
     int ExposePort = 0;

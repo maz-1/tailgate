@@ -54,6 +54,7 @@ public:
     [[nodiscard]] virtual const types::netmap::NetworkConfig& Network() const noexcept = 0;
     [[nodiscard]] virtual const NetworkPolicy& Policy() const noexcept = 0;
     virtual void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept = 0;
+    virtual void SetShieldsUp(bool enabled) noexcept = 0;
     virtual void UpdateStatus(Status& status) const = 0;
     virtual void PublishEndpoints(const net::Endpoint& local,
                                   std::optional<net::Endpoint> publicEndpoint) = 0;

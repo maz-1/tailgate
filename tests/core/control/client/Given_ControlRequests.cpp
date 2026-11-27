@@ -330,3 +330,29 @@ TEST(Given_ControlRequests, When_DnsChallengeAndBuildingRequest_Then_CurrentCapa
     EXPECT_NE(request.find("\"Type\":\"TXT\""), std::string::npos);
     EXPECT_NE(request.find("\"Value\":\"txt\""), std::string::npos);
 }
+
+TEST(Given_ControlRequests, When_RequestTagsAndZstdCompressSet_Then_PayloadIncludesThem)
+{
+    tailgate::control::client::HostInfo host = Host();
+    host.SetRequestTags({"tag:router", "tag:linux"});
+
+    const auto bytes = tailgate::control::client::ControlRequest::BuildReadOnlyMap(
+        "nodekey:test", "discokey:test", host, "zstd");
+    const std::string request(bytes.begin(), bytes.end());
+
+    EXPECT_NE(request.find("\"Compress\":\"zstd\""), std::string::npos);
+    EXPECT_NE(request.find("\"RequestTags\":[\"tag:router\",\"tag:linux\"]"), std::string::npos);
+}
+
+TEST(Given_ControlRequests, When_CustomControlServerUrlUsed_Then_AuthAndApprovalUrlsAreAccepted)
+{
+    EXPECT_TRUE(tailgate::control::client::IsValidAuthorizationUrl(
+        "https://headscale.example.com:8443/register/nodekey123",
+        "https://headscale.example.com:8443"));
+    EXPECT_FALSE(tailgate::control::client::IsValidAuthorizationUrl(
+        "https://evil.example.com/register/nodekey123",
+        "https://headscale.example.com:8443"));
+    EXPECT_EQ(tailgate::control::client::MachineApprovalUrl(
+                  "100.64.0.7", "https://headscale.example.com:8443"),
+              "https://headscale.example.com:8443");
+}

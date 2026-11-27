@@ -24,6 +24,7 @@ struct NodeHostOptions
     std::string InterfaceName = "tailgate0";
     std::string UnderlayInterface;
     bool AcceptDns = true;
+    bool ShieldsUp = false;
 #if TAILGATE_ENABLE_FUNNEL
     serve::FunnelConfig Funnel;
     std::string CertificatePem;

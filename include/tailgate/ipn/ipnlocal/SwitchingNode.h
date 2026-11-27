@@ -41,6 +41,7 @@ public:
     [[nodiscard]] const types::netmap::NetworkConfig& Network() const noexcept override;
     [[nodiscard]] const NetworkPolicy& Policy() const noexcept override;
     void SetPeerApiPort(std::optional<std::uint16_t> port) noexcept override;
+    void SetShieldsUp(bool enabled) noexcept override;
     void UpdateStatus(Status& status) const override;
     void PublishEndpoints(const net::Endpoint& local,
                           std::optional<net::Endpoint> publicEndpoint) override;

@@ -363,14 +363,22 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
     result.ModeFailure = json.value("ModeFailure", 0U);
     result.BackendState = json.value("BackendState", "Stopped");
     result.Online = json.value("Online", false);
-    result.Address = json.value("TailscaleIPs", std::vector<std::string>{}).empty()
-                         ? ""
-                         : json.at("TailscaleIPs").at(0).get<std::string>();
+    result.ShieldsUp = json.value("ShieldsUp", false);
+    result.NodeId = json.value("NodeId", std::uint64_t{0});
+    result.Addresses = json.value("TailscaleIPs", std::vector<std::string>{});
+    result.Address = result.Addresses.empty() ? "" : result.Addresses.front();
     result.Domain = json.value("Domain", "");
     result.Hostname = json.value("HostName", "");
+    result.DnsName = json.value("DnsName", "");
+    result.Key = json.value("Key", "");
+    result.Owner = json.value("Owner", "");
     result.OperatingSystem = json.value("OS", "");
     result.OperatingSystemVersion = json.value("OSVersion", "");
     result.ClientVersion = json.value("Version", "Tailgate");
+    result.StunHost = json.value("StunHost", "");
+    result.StunPort = json.value("StunPort", 3478);
+    result.DerpHost = json.value("DerpHost", "");
+    result.DerpCode = json.value("DerpCode", "");
     result.AuthorizationUrl = json.value("AuthURL", "");
     result.Error = json.value("Error", "");
     result.ConfigurationRevision = json.value("ConfigurationRevision", std::uint64_t{0});
@@ -378,17 +386,33 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
     {
         for (const nlohmann::json& peer : json.at("Peer"))
         {
-            result.Peers.push_back(PeerStatus{.Address = peer.value("TailscaleIP", ""),
-                                              .Hostname = peer.value("HostName", ""),
-                                              .OperatingSystem = peer.value("OS", ""),
-                                              .Relay = peer.value("Relay", ""),
-                                              .Endpoint = peer.value("CurAddr", ""),
-                                              .Online = peer.value("Online", false),
-                                              .Active = peer.value("Active", false),
-                                              .Direct = peer.value("Direct", false),
-                                              .ExitNodeOption = peer.value("ExitNodeOption", false),
-                                              .TxBytes = peer.value("TxBytes", std::uint64_t{0}),
-                                              .RxBytes = peer.value("RxBytes", std::uint64_t{0})});
+            PeerStatus entry{.Address = peer.value("TailscaleIP", ""),
+                             .Hostname = peer.value("HostName", ""),
+                             .OperatingSystem = peer.value("OS", ""),
+                             .Relay = peer.value("Relay", ""),
+                             .Endpoint = peer.value("CurAddr", ""),
+                             .Online = peer.value("Online", false),
+                             .Active = peer.value("Active", false),
+                             .Direct = peer.value("Direct", false),
+                             .ExitNodeOption = peer.value("ExitNodeOption", false),
+                             .TxBytes = peer.value("TxBytes", std::uint64_t{0}),
+                             .RxBytes = peer.value("RxBytes", std::uint64_t{0}),
+                             .NodeId = peer.value("NodeId", std::uint64_t{0}),
+                             .DnsName = peer.value("DnsName", ""),
+                             .Owner = peer.value("Owner", ""),
+                             .Key = peer.value("Key", ""),
+                             .Addresses = peer.value("TailscaleIPs", std::vector<std::string>{}),
+                             .Capabilities =
+                                 peer.value("Capabilities", std::vector<std::string>{})};
+            if (entry.Addresses.empty() && !entry.Address.empty())
+            {
+                entry.Addresses.push_back(entry.Address);
+            }
+            if (entry.Address.empty() && !entry.Addresses.empty())
+            {
+                entry.Address = entry.Addresses.front();
+            }
+            result.Peers.push_back(std::move(entry));
         }
     }
     return result;
@@ -399,9 +423,20 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
     nlohmann::json peers = nlohmann::json::array();
     for (const PeerStatus& peer : status.Peers)
     {
+        nlohmann::json peerIps = peer.Addresses;
+        if (peerIps.empty() && !peer.Address.empty())
+        {
+            peerIps.push_back(peer.Address);
+        }
         peers.push_back({
+            {"NodeId", peer.NodeId},
             {"TailscaleIP", peer.Address},
+            {"TailscaleIPs", std::move(peerIps)},
             {"HostName", peer.Hostname},
+            {"DnsName", peer.DnsName},
+            {"Owner", peer.Owner},
+            {"Key", peer.Key},
+            {"Capabilities", peer.Capabilities},
             {"OS", peer.OperatingSystem},
             {"Relay", peer.Relay},
             {"CurAddr", peer.Endpoint},
@@ -413,6 +448,11 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
             {"RxBytes", peer.RxBytes},
         });
     }
+    nlohmann::json selfIps = status.Addresses;
+    if (selfIps.empty() && !status.Address.empty())
+    {
+        selfIps.push_back(status.Address);
+    }
     const nlohmann::json json = {
         {"Version", status.ClientVersion},
         {"TUN", true},
@@ -422,17 +462,28 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
         {"ModeTransition", status.ModeTransition},
         {"ModeFailure", status.ModeFailure},
         {"Online", status.Online},
-        {"TailscaleIPs",
-         status.Address.empty() ? nlohmann::json::array()
-                                : nlohmann::json::array({status.Address})},
+        {"ShieldsUp", status.ShieldsUp},
+        {"NodeId", status.NodeId},
+        {"TailscaleIPs", std::move(selfIps)},
         {"Domain", status.Domain},
         {"Self",
-         {{"HostName", status.Hostname},
+         {{"NodeId", status.NodeId},
+          {"HostName", status.Hostname},
+          {"DnsName", status.DnsName},
+          {"Owner", status.Owner},
+          {"Key", status.Key},
           {"OS", status.OperatingSystem},
           {"OSVersion", status.OperatingSystemVersion}}},
         {"HostName", status.Hostname},
+        {"DnsName", status.DnsName},
+        {"Owner", status.Owner},
+        {"Key", status.Key},
         {"OS", status.OperatingSystem},
         {"OSVersion", status.OperatingSystemVersion},
+        {"StunHost", status.StunHost},
+        {"StunPort", status.StunPort},
+        {"DerpHost", status.DerpHost},
+        {"DerpCode", status.DerpCode},
         {"AuthURL", status.AuthorizationUrl},
         {"Error", status.Error},
         {"ConfigurationRevision", status.ConfigurationRevision},
@@ -589,6 +640,9 @@ std::optional<SettingsState> ReadSettings()
     return SettingsState{.Hostname = json.value("Hostname", ""),
                          .ExitNode = json.value("ExitNode", ""),
                          .AcceptDns = json.value("AcceptDns", true),
+                         .ShieldsUp = json.value("ShieldsUp", false),
+                         .LoginServer = json.value("LoginServer", ""),
+                         .AdvertiseTags = json.value("AdvertiseTags", std::vector<std::string>{}),
                          .FunnelPort = json.value("FunnelPort", 0),
                          .FunnelLocalPort = json.value("FunnelLocalPort", 0),
                          .ExposePort = json.value("ExposePort", 0),
@@ -623,6 +677,9 @@ void WriteSettings(const SettingsState& settings)
                                        {"Hostname", settings.Hostname},
                                        {"ExitNode", settings.ExitNode},
                                        {"AcceptDns", settings.AcceptDns},
+                                       {"ShieldsUp", settings.ShieldsUp},
+                                       {"LoginServer", settings.LoginServer},
+                                       {"AdvertiseTags", settings.AdvertiseTags},
                                        {"FunnelPort", settings.FunnelPort},
                                        {"FunnelLocalPort", settings.FunnelLocalPort},
                                        {"ExposePort", settings.ExposePort},

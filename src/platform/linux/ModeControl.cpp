@@ -20,6 +20,8 @@ bool ModeControl::Reload()
     const auto next = ReadSettings();
     if (!next || !m_settings || next->Hostname != m_settings->Hostname ||
         next->ExitNode != m_settings->ExitNode || next->AcceptDns != m_settings->AcceptDns ||
+        next->ShieldsUp != m_settings->ShieldsUp || next->LoginServer != m_settings->LoginServer ||
+        next->AdvertiseTags != m_settings->AdvertiseTags ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
         next->ExposePort != m_settings->ExposePort ||
@@ -104,6 +106,8 @@ bool ModeControl::Reload()
     const auto next = ReadSettings();
     if (!next || !m_settings || next->Hostname != m_settings->Hostname ||
         next->ExitNode != m_settings->ExitNode || next->AcceptDns != m_settings->AcceptDns ||
+        next->ShieldsUp != m_settings->ShieldsUp || next->LoginServer != m_settings->LoginServer ||
+        next->AdvertiseTags != m_settings->AdvertiseTags ||
         next->FunnelPort != m_settings->FunnelPort ||
         next->FunnelLocalPort != m_settings->FunnelLocalPort ||
         next->ExposePort != m_settings->ExposePort ||

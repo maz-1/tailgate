@@ -398,6 +398,12 @@ void SwitchingNode::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept
     m_hosted.SetPeerApiPort(port);
 }
 
+void SwitchingNode::SetShieldsUp(bool enabled) noexcept
+{
+    m_native.SetShieldsUp(enabled);
+    m_hosted.SetShieldsUp(enabled);
+}
+
 void SwitchingNode::UpdateStatus(Status& status) const
 {
     Active().UpdateStatus(status);

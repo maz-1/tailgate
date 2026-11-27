@@ -3,6 +3,9 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#if TAILGATE_ENABLE_ZSTD
+#include <zstd.h>
+#endif
 
 #include <tailgate/control/base/H2.h>
 
@@ -121,3 +124,51 @@ TEST_F(Given_MapStreamResponse, When_FrameArrivesInParts_Then_OnlyCompleteMapIsR
     EXPECT_EQ(second, "{}");
     EXPECT_FALSE(drained);
 }
+
+#if TAILGATE_ENABLE_ZSTD
+TEST_F(Given_MapStreamResponse, When_PayloadIsZstdCompressed_Then_DecompressionRestoresJson)
+{
+    const std::string json = R"({"Node":{"ID":42},"Domain":"example.ts.net"})";
+    std::vector<std::uint8_t> compressed(ZSTD_compressBound(json.size()));
+    const std::size_t compressedSize =
+        ZSTD_compress(compressed.data(), compressed.size(), json.data(), json.size(), 3);
+    ASSERT_FALSE(ZSTD_isError(compressedSize));
+    compressed.resize(compressedSize);
+
+    const std::uint32_t frameLength = static_cast<std::uint32_t>(compressed.size());
+    std::vector<std::uint8_t> body{
+        static_cast<std::uint8_t>(frameLength & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU),
+    };
+    body.insert(body.end(), compressed.begin(), compressed.end());
+
+    const auto decoded =
+        tailgate::control::client::MapStreamResponse::DecodeMap(body, json.size() + 64);
+
+    EXPECT_EQ(decoded, json);
+}
+
+TEST_F(Given_MapStreamResponse, When_ZstdOutputExceedsMaximum_Then_DecompressionBombRejected)
+{
+    const std::string huge(4096, ' ');
+    std::vector<std::uint8_t> compressed(ZSTD_compressBound(huge.size()));
+    const std::size_t compressedSize =
+        ZSTD_compress(compressed.data(), compressed.size(), huge.data(), huge.size(), 3);
+    ASSERT_FALSE(ZSTD_isError(compressedSize));
+    compressed.resize(compressedSize);
+
+    const std::uint32_t frameLength = static_cast<std::uint32_t>(compressed.size());
+    std::vector<std::uint8_t> body{
+        static_cast<std::uint8_t>(frameLength & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU),
+    };
+    body.insert(body.end(), compressed.begin(), compressed.end());
+
+    EXPECT_THROW((void)tailgate::control::client::MapStreamResponse::DecodeMap(body, 256),
+                 tailgate::control::client::InvalidMapResponse);
+}
+#endif

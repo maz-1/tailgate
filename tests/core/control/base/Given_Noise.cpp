@@ -20,3 +20,18 @@ TEST(Given_Noise, When_NoiseInitiatorAndWritingMessage1_Then_FrameShapeMatchesTs
     EXPECT_EQ(message.size(), 101U);
     EXPECT_EQ(prefix, (std::vector<std::uint8_t>{0, 131, 1, 0, 96}));
 }
+
+TEST(Given_Noise, When_CustomServerPublicKeyUsed_Then_Message1BindsDifferentServerKey)
+{
+    tailgate::crypto::Bytes32 machinePrivate{};
+    tailgate::crypto::Bytes32 ephemeralPrivate{};
+    tailgate::crypto::Bytes32 customServer{};
+    machinePrivate[0] = 1;
+    ephemeralPrivate[0] = 2;
+    customServer[0] = 99;
+
+    tailgate::control::base::NoiseInitiator defaultNoise(machinePrivate, ephemeralPrivate);
+    tailgate::control::base::NoiseInitiator customNoise(machinePrivate, ephemeralPrivate, customServer);
+
+    EXPECT_NE(defaultNoise.WriteMessage1(), customNoise.WriteMessage1());
+}

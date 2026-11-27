@@ -323,3 +323,61 @@ TEST(Given_Arguments, When_ParsingUpForeground_Then_ForegroundFlagIsSet)
     EXPECT_EQ(arguments.SelectedCommand, tailgate::cli::Command::Up);
     EXPECT_TRUE(arguments.Up.Foreground);
 }
+
+TEST(Given_Arguments, When_ParsingShieldsUpLoginServerAndTags_Then_OptionsAreTyped)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"up",
+                                                            "--shields-up",
+                                                            "--login-server=https://hs.example.com:8443",
+                                                            "--advertise-tags=tag:edge,tag:gateway"});
+
+    EXPECT_EQ(arguments.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_TRUE(arguments.Up.ShieldsUp);
+    EXPECT_TRUE(arguments.Up.ShieldsUpSet);
+    EXPECT_EQ(arguments.Up.LoginServer, "https://hs.example.com:8443");
+    EXPECT_TRUE(arguments.Up.LoginServerSet);
+    EXPECT_EQ(arguments.Up.AdvertiseTags, (std::vector<std::string>{"tag:edge", "tag:gateway"}));
+    EXPECT_TRUE(arguments.Up.AdvertiseTagsSet);
+}
+
+TEST(Given_Arguments, When_ParsingSetWithHeadscaleAndClearValues_Then_EmptyResetsPreserved)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse(
+        {"set", "--shields-up", "--login-server=", "--advertise-tags="});
+
+    EXPECT_EQ(arguments.SelectedCommand, tailgate::cli::Command::Set);
+    EXPECT_EQ(arguments.Set.ShieldsUp, true);
+    EXPECT_EQ(arguments.Set.LoginServer, std::optional<std::string>(""));
+    EXPECT_EQ(arguments.Set.AdvertiseTags,
+              std::optional<std::vector<std::string>>(std::vector<std::string>{}));
+}
+
+TEST(Given_Arguments, When_AdvertiseTagsMissingTagPrefix_Then_ParsingFails)
+{
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"up", "--advertise-tags=server"}),
+                 tailgate::cli::ArgumentError);
+}
+
+TEST(Given_Arguments, When_ParsingIpWhoIsAndNetcheck_Then_DiagnosticCommandsAreTyped)
+{
+    const auto ipArgs = tailgate::cli::Arguments::Parse({"ip", "-1", "-4", "router"});
+    EXPECT_EQ(ipArgs.SelectedCommand, tailgate::cli::Command::Ip);
+    EXPECT_TRUE(ipArgs.Ip.One);
+    EXPECT_TRUE(ipArgs.Ip.Four);
+    EXPECT_FALSE(ipArgs.Ip.Six);
+    EXPECT_EQ(ipArgs.Ip.Peer, "router");
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"ip", "-4", "-6"}),
+                 tailgate::cli::ArgumentError);
+
+    const auto whoisArgs = tailgate::cli::Arguments::Parse({"whois", "--json", "100.64.0.2:8080"});
+    EXPECT_EQ(whoisArgs.SelectedCommand, tailgate::cli::Command::WhoIs);
+    EXPECT_TRUE(whoisArgs.WhoIs.Json);
+    EXPECT_EQ(whoisArgs.WhoIs.Target, "100.64.0.2:8080");
+
+    const auto netcheckArgs =
+        tailgate::cli::Arguments::Parse({"netcheck", "--verbose", "--json"});
+    EXPECT_EQ(netcheckArgs.SelectedCommand, tailgate::cli::Command::Netcheck);
+    EXPECT_TRUE(netcheckArgs.Netcheck.Verbose);
+    EXPECT_TRUE(netcheckArgs.Netcheck.Json);
+}

@@ -363,18 +363,30 @@ public:
     Impl(ByteStream& stream,
          const tailgate::crypto::Bytes32& machinePrivateKey,
          const tailgate::crypto::Bytes32& nodePublicKey,
-         tailgate::control::client::HostInfo host)
-        : Host(std::move(host)),
+         tailgate::control::client::HostInfo host,
+         tailgate::control::client::ControlServerConfig server)
+        : Server(std::move(server)),
+          Host(std::move(host)),
           NodePublic(nodePublicKey),
           NodeKey("nodekey:" + tailgate::crypto::BytesToHex(NodePublic.data(), NodePublic.size()))
     {
         const tailgate::crypto::Bytes32 ephemeralKey = tailgate::crypto::GeneratePrivateKey();
-        tailgate::control::base::ControlHandshake handshake(machinePrivateKey, ephemeralKey);
+        tailgate::control::base::ControlHandshake handshake(
+            machinePrivateKey,
+            ephemeralKey,
+            Server.ServerPublicKey.value_or(
+                tailgate::control::base::NoiseInitiator::DefaultServerPublicKey()));
         tailgate::control::base::ControlHandshakeResult result =
-            handshake.Run(stream, tailgate::control::base::ControlHandshake::DefaultHost);
+            handshake.Run(stream, Authority());
         Transport =
             std::make_unique<tailgate::control::base::NoiseTransport>(stream, std::move(result));
         Transport->Send(tailgate::control::base::H2Codec::BuildPreface(InitialH2WindowSize));
+    }
+
+    [[nodiscard]] const std::string& Authority() const noexcept
+    {
+        static const std::string DefaultAuthority(tailgate::control::base::ControlHandshake::DefaultHost);
+        return Server.Authority.empty() ? DefaultAuthority : Server.Authority;
     }
 
     std::vector<std::uint8_t> Request(std::uint32_t streamId,
@@ -385,7 +397,7 @@ public:
         std::vector<std::uint8_t> request = tailgate::control::base::H2Codec::BuildHeaders(
             "POST",
             path,
-            tailgate::control::base::ControlHandshake::DefaultHost,
+            Authority(),
             "application/json",
             {{"ts-lb", NodeKey}},
             streamId,
@@ -498,7 +510,7 @@ public:
         std::vector<std::uint8_t> request = tailgate::control::base::H2Codec::BuildHeaders(
             "POST",
             path,
-            tailgate::control::base::ControlHandshake::DefaultHost,
+            Authority(),
             "application/octet-stream",
             {{"ts-lb", NodeKey}},
             streamId,
@@ -595,6 +607,7 @@ public:
         return std::nullopt;
     }
 
+    tailgate::control::client::ControlServerConfig Server;
     tailgate::control::client::HostInfo Host;
     tailgate::crypto::Bytes32 NodePublic{};
     std::string NodeKey;
@@ -613,20 +626,24 @@ public:
 ControlClient::ControlClient(ByteStream& stream,
                              const tailgate::crypto::Bytes32& machinePrivateKey,
                              const tailgate::crypto::Bytes32& nodePrivateKey,
-                             const tailgate::control::client::HostInfo& host)
+                             const tailgate::control::client::HostInfo& host,
+                             ControlServerConfig server)
     : Implementation(
           std::make_unique<Impl>(stream,
                                  machinePrivateKey,
                                  tailgate::crypto::X25519PublicFromPrivate(nodePrivateKey),
-                                 host))
+                                 host,
+                                 std::move(server)))
 {
 }
 
 ControlClient::ControlClient(ByteStream& stream,
                              const tailgate::crypto::Bytes32& machinePrivateKey,
                              ExternalNodePublicKey nodePublicKey,
-                             const tailgate::control::client::HostInfo& host)
-    : Implementation(std::make_unique<Impl>(stream, machinePrivateKey, nodePublicKey.Value, host))
+                             const tailgate::control::client::HostInfo& host,
+                             ControlServerConfig server)
+    : Implementation(std::make_unique<Impl>(
+          stream, machinePrivateKey, nodePublicKey.Value, host, std::move(server)))
 {
 }
 
@@ -661,7 +678,8 @@ RegistrationResult ControlClient::Register(const std::string& authKey,
     }
     if (!response->AuthUrl().empty())
     {
-        if (!tailgate::control::client::IsValidAuthorizationUrl(response->AuthUrl()))
+        if (!tailgate::control::client::IsValidAuthorizationUrl(response->AuthUrl(),
+                                                                Implementation->Server.Url))
         {
             throw std::runtime_error("Control returned an unsafe node authorization URL.");
         }
@@ -699,7 +717,8 @@ RegistrationResult ControlClient::Register(const std::string& authKey,
         .AuthorizationCode = {},
         .ApprovalUrl = response->MachineAuthorized()
                            ? std::string{}
-                           : tailgate::control::client::MachineApprovalUrl(network.SelfAddress()),
+                           : tailgate::control::client::MachineApprovalUrl(
+                                 network.SelfAddress(), Implementation->Server.Url),
         .Network = std::move(network)};
 }
 
@@ -815,11 +834,16 @@ NetworkConfig ControlClient::RequestNetworkMap()
         Implementation->NextStreamId += 2;
         try
         {
+#if TAILGATE_ENABLE_ZSTD
+            constexpr std::string_view mapCompress = "zstd";
+#else
+            constexpr std::string_view mapCompress = "";
+#endif
             body = Implementation->Request(
                 streamId,
                 "/machine/map",
                 tailgate::control::client::ControlRequest::BuildReadOnlyMap(
-                    Implementation->NodeKey, Implementation->DiscoKey, Implementation->Host),
+                    Implementation->NodeKey, Implementation->DiscoKey, Implementation->Host, mapCompress),
                 true);
             break;
         }
@@ -926,6 +950,11 @@ void ControlClient::SetPreferredDerp(int region)
     const std::uint32_t streamId = Implementation->NextStreamId;
     Implementation->NextStreamId += 2;
     Implementation->MapResponse.Start(streamId);
+#if TAILGATE_ENABLE_ZSTD
+    constexpr std::string_view mapCompress = "zstd";
+#else
+    constexpr std::string_view mapCompress = "";
+#endif
     (void)Implementation->Request(
         streamId,
         "/machine/map",
@@ -935,7 +964,9 @@ void ControlClient::SetPreferredDerp(int region)
                                                             region,
                                                             true,
                                                             false,
-                                                            Implementation->Endpoints),
+                                                            Implementation->Endpoints,
+                                                            true,
+                                                            mapCompress),
         false);
     Log(LogLevel::Info,
         "control",
