@@ -123,7 +123,7 @@ std::string EnvOrEmpty(const char* name)
     return (value != nullptr && value[0] != '\0') ? std::string(value) : std::string{};
 }
 
-std::string BaseStateDirectory()
+std::string OwnBaseStateDirectory()
 {
     {
         std::lock_guard lock(StorageConfigMutex());
@@ -141,6 +141,77 @@ std::string BaseStateDirectory()
         return home + "/.tailgate";
     }
     return "/var/lib/tailgate";
+}
+
+bool HasConfiguredStateOverride()
+{
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (!ActiveStorageConfig().StateDir.empty() || !ActiveStorageConfig().RunDir.empty() ||
+            ActiveStorageConfig().MemoryState)
+        {
+            return true;
+        }
+    }
+    return !EnvOrEmpty("TAILGATE_STATE_DIR").empty() || !EnvOrEmpty("TAILGATE_RUN_DIR").empty() ||
+           EnvOrEmpty("TAILGATE_STATE") == "mem:";
+}
+
+std::string DefaultRuntimeSubdir();
+std::optional<std::string> TryReadFile(const std::string& path);
+bool ProcessIsAlive(pid_t pid);
+
+struct RunningDaemonHint
+{
+    std::string RunDir;
+    std::string StateDir;
+};
+
+std::optional<RunningDaemonHint> DiscoverRunningSystemDaemon()
+{
+    if (HasConfiguredStateOverride())
+    {
+        return std::nullopt;
+    }
+    const std::string home = EnvOrEmpty("HOME");
+    if (!home.empty())
+    {
+        std::error_code ignored;
+        if (std::filesystem::exists(home + "/.tailgate/" + DaemonStatusFileName, ignored))
+        {
+            return std::nullopt;
+        }
+    }
+    const std::string systemRunDir = DefaultRuntimeSubdir();
+    const std::optional<std::string> raw =
+        TryReadFile(systemRunDir + "/" + DaemonStatusFileName);
+    if (!raw)
+    {
+        return std::nullopt;
+    }
+    const nlohmann::json json = nlohmann::json::parse(*raw, nullptr, false);
+    if (!json.is_object())
+    {
+        return std::nullopt;
+    }
+    const pid_t pid = json.value("pid", 0);
+    if (!ProcessIsAlive(pid))
+    {
+        return std::nullopt;
+    }
+    return RunningDaemonHint{
+        .RunDir = systemRunDir,
+        .StateDir = json.value("StateDir", std::string{}),
+    };
+}
+
+std::string BaseStateDirectory()
+{
+    if (const auto hint = DiscoverRunningSystemDaemon(); hint && !hint->StateDir.empty())
+    {
+        return hint->StateDir;
+    }
+    return OwnBaseStateDirectory();
 }
 
 std::string ActiveProfilePath()
@@ -579,6 +650,10 @@ std::string RuntimeDirectory()
     {
         return DefaultRuntimeSubdir();
     }
+    if (const auto hint = DiscoverRunningSystemDaemon())
+    {
+        return hint->RunDir;
+    }
     if (const std::string home = EnvOrEmpty("HOME"); !home.empty())
     {
         return home + "/.tailgate";
@@ -588,18 +663,35 @@ std::string RuntimeDirectory()
 
 std::string LocalApiSocketPath()
 {
+    bool explicitRunOrMem = false;
     {
         std::lock_guard lock(StorageConfigMutex());
         if (!ActiveStorageConfig().SocketPath.empty())
         {
             return ActiveStorageConfig().SocketPath;
         }
+        explicitRunOrMem =
+            !ActiveStorageConfig().RunDir.empty() || ActiveStorageConfig().MemoryState;
     }
     if (const std::string envSocket = EnvOrEmpty("TAILGATE_SOCKET"); !envSocket.empty())
     {
         return envSocket;
     }
-    return RuntimeDirectory() + "/tailscaled.sock";
+    const std::string primary = RuntimeDirectory() + "/tailscaled.sock";
+    if (!explicitRunOrMem && EnvOrEmpty("TAILGATE_RUN_DIR").empty() &&
+        access(primary.c_str(), F_OK) != 0)
+    {
+        for (const char* candidate : {"/var/run/tailscale/tailscaled.sock",
+                                      "/run/tailscale/tailscaled.sock",
+                                      "/run/tailgate/tailscaled.sock"})
+        {
+            if (access(candidate, F_OK) == 0)
+            {
+                return candidate;
+            }
+        }
+    }
+    return primary;
 }
 
 std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
@@ -767,7 +859,9 @@ std::optional<DaemonStatus> ReadDaemonStatus()
 void WriteDaemonStatus(const DaemonStatus& status)
 {
     EnsureRuntimeDirectory();
-    WriteFileAtomic(StatePath(), EncodeDaemonStatusJson(status), 0644, false);
+    nlohmann::json json = nlohmann::json::parse(EncodeDaemonStatusJson(status));
+    json["StateDir"] = OwnBaseStateDirectory();
+    WriteFileAtomic(StatePath(), json.dump(2) + "\n", 0644, false);
 }
 
 void RemoveDaemonStatus()
@@ -1149,7 +1243,7 @@ bool IsProcessRunning(pid_t pid)
     std::ifstream comm(std::format("/proc/{}/comm", pid));
     std::string name;
     std::getline(comm, name);
-    return name == "tailgate";
+    return name == "tailgate" || name == "tailscaled";
 }
 
 void SaveResolverConfiguration()

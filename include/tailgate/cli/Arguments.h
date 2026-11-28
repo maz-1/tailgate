@@ -93,6 +93,7 @@ struct SetOptions
     std::optional<std::string> Hostname;
     std::optional<std::string> ExitNode;
     std::optional<std::string> TailgateUrl;
+    std::optional<bool> AcceptDns;
     std::optional<bool> ShieldsUp;
     std::optional<std::string> LoginServer;
     std::optional<std::vector<std::string>> AdvertiseTags;

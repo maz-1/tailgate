@@ -621,4 +621,9 @@ TEST(Given_Arguments, When_InvokedAsTailscaledOrDropInFlags_Then_GoClientOptions
                  tailgate::cli::ArgumentError);
     EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"--port=70000"}, true),
                  tailgate::cli::ArgumentError);
+
+    const auto setAcceptDns = tailgate::cli::Arguments::Parse({"set", "--accept-dns=false"});
+    EXPECT_EQ(setAcceptDns.SelectedCommand, tailgate::cli::Command::Set);
+    ASSERT_TRUE(setAcceptDns.Set.AcceptDns.has_value());
+    EXPECT_FALSE(*setAcceptDns.Set.AcceptDns);
 }

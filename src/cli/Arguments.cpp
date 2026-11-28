@@ -418,6 +418,7 @@ struct ParserScratch
     SessionFlagsScratch UpScratch;
     SessionFlagsScratch LoginScratch;
     SessionFlagsScratch DaemonScratch;
+    bool SetAcceptDns = true;
     bool SetShieldsUp = false;
     std::string SetAdvertiseTagsRaw;
     std::string SetAdvertiseRoutesRaw;
@@ -573,6 +574,10 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         "--exit-node", result.Set.ExitNode, "Exit node name or Tailscale IP (empty to disable)");
     set->add_option("--tailgate", result.Set.TailgateUrl, "Tailgate expose server URL")
         ->check(CLI::Validator(ValidateTailgateUrl, "HTTPS URL"));
+    CLI::Option* setAcceptDnsOpt = set->add_flag(
+        "--accept-dns",
+        scratch.SetAcceptDns,
+        "accept DNS configuration from the admin panel");
     CLI::Option* setShieldsUpOpt = set->add_flag(
         "--shields-up",
         scratch.SetShieldsUp,
@@ -608,10 +613,11 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         "allow direct access to local LAN when routing traffic via an exit node");
     CLI::Option* setSshOpt =
         set->add_flag("--ssh", scratch.SetSsh, "run a Tailscale SSH server on this node");
-    set->require_option(1, 12);
+    set->require_option(1, 13);
     set->callback(
         [&result,
          &scratch,
+         setAcceptDnsOpt,
          setShieldsUpOpt,
          setTagsOpt,
          setRoutesOpt,
@@ -621,6 +627,10 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
          setAllowLanOpt,
          setSshOpt]()
         {
+            if (setAcceptDnsOpt->count() != 0)
+            {
+                result.Set.AcceptDns = scratch.SetAcceptDns;
+            }
             if (setShieldsUpOpt->count() != 0)
             {
                 result.Set.ShieldsUp = scratch.SetShieldsUp;

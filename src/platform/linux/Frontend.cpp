@@ -634,7 +634,12 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
             const std::string selectedExitNode = settings ? settings->ExitNode : options.ExitNode;
             status.ConfigurationRevision = settings ? settings->Revision : 0;
             status.ShieldsUp = shieldsUp;
-            status.BackendState = "Starting";
+            if (pendingAuthorizationUrl.empty() ||
+                (status.BackendState != "NeedsLogin" && status.BackendState != "NeedsMachineAuth"))
+            {
+                status.BackendState =
+                    status.AuthorizationUrl.empty() ? "Starting" : "NeedsLogin";
+            }
             status.Online = false;
             status.Error.clear();
             tailgate::linux_frontend::WriteDaemonStatus(status);
@@ -1160,6 +1165,10 @@ public:
         if (options.ExitNode)
         {
             settings.ExitNode = *options.ExitNode;
+        }
+        if (options.AcceptDns)
+        {
+            settings.AcceptDns = *options.AcceptDns;
         }
         if (options.ShieldsUp)
         {

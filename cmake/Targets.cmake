@@ -37,6 +37,25 @@ function(tailgate_add_third_party_library target type)
     tailgate_target_add_sanitizers(${target})
 endfunction()
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
+    option(TAILGATE_RISCV_NO_FENCE_TSO
+           "Rewrite RISC-V fence.tso to fence rw,rw for pre-TSO cores such as T-Head C906"
+           ON)
+else()
+    set(TAILGATE_RISCV_NO_FENCE_TSO OFF)
+endif()
+
+if(TAILGATE_RISCV_NO_FENCE_TSO)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    if(NOT CMAKE_OBJDUMP)
+        find_program(TAILGATE_RISCV_OBJDUMP
+                     NAMES "${TAILGATE_CROSS_COMPILER_PREFIX}objdump" riscv64-linux-objdump objdump
+                     REQUIRED)
+    else()
+        set(TAILGATE_RISCV_OBJDUMP "${CMAKE_OBJDUMP}")
+    endif()
+endif()
+
 function(tailgate_add_executable target)
     add_executable(${target} ${ARGN})
     set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
@@ -48,6 +67,17 @@ function(tailgate_add_executable target)
         if(TAILGATE_STATIC_LINKING AND NOT TAILGATE_SANITIZER_PREVENT_STATIC_LINKING)
             target_link_options(${target} PRIVATE -static)
         endif()
+    endif()
+    if(TAILGATE_RISCV_NO_FENCE_TSO)
+        add_custom_command(
+            TARGET ${target}
+            POST_BUILD
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/scripts/patch-riscv-fence-tso.py
+                --objdump ${TAILGATE_RISCV_OBJDUMP}
+                $<TARGET_FILE:${target}>
+            COMMENT "Rewriting fence.tso to fence rw,rw in ${target} for pre-TSO RISC-V cores")
     endif()
 endfunction()
 
