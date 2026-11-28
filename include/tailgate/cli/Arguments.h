@@ -23,6 +23,8 @@ enum class Command
     Ip,
     WhoIs,
     Netcheck,
+    Health,
+    Metrics,
     Help,
 };
 
@@ -150,6 +152,11 @@ struct NetcheckOptions
     bool Json = false;
 };
 
+struct HealthOptions
+{
+    bool Json = false;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -164,6 +171,7 @@ struct Arguments
     IpOptions Ip;
     WhoIsOptions WhoIs;
     NetcheckOptions Netcheck;
+    HealthOptions Health;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

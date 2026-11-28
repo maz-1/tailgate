@@ -685,6 +685,7 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
             }
             if (Lifecycle::Reloading())
             {
+                tailgate::linux_frontend::Lifecycle::NotifyServiceManager("RELOADING=1\n");
                 tailgate::base::Log(tailgate::base::LogLevel::Info,
                                     "daemon",
                                     "settings changed; reconnecting data plane");
@@ -1577,6 +1578,16 @@ public:
     NetcheckReport Netcheck(bool verbose) override
     {
         return tailgate::linux_frontend::RunNetcheckProbe(ReadStatus(), verbose);
+    }
+
+    std::optional<std::string> ReadHealthJson() override
+    {
+        return tailgate::linux_frontend::TryReadLocalApiHealthJson();
+    }
+
+    std::optional<std::string> ReadMetrics() override
+    {
+        return tailgate::linux_frontend::TryReadLocalApiMetrics();
     }
 };
 

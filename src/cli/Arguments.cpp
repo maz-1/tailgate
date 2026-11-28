@@ -627,6 +627,22 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         {
             result.SelectedCommand = Command::Netcheck;
         });
+
+    CLI::App* health = app.add_subcommand("health", "Check running daemon health over LocalAPI");
+    health->add_flag("--json", result.Health.Json, "Output raw health JSON");
+    health->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Health;
+        });
+
+    CLI::App* metrics =
+        app.add_subcommand("metrics", "Print Prometheus metrics exposed by the running daemon");
+    metrics->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Metrics;
+        });
 }
 
 } // namespace

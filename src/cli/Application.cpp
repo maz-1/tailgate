@@ -493,6 +493,54 @@ int RunNetcheck(platform::IPlatformFrontend& frontend, const cli::NetcheckOption
     return 0;
 }
 
+int RunHealth(platform::IPlatformFrontend& frontend, const cli::HealthOptions& options)
+{
+    const std::optional<std::string> healthJson = frontend.ReadHealthJson();
+    if (!healthJson)
+    {
+        throw std::runtime_error("cannot reach Tailgate daemon LocalAPI health endpoint");
+    }
+    const nlohmann::json parsed = nlohmann::json::parse(*healthJson, nullptr, false);
+    if (!parsed.is_object())
+    {
+        throw std::runtime_error("invalid LocalAPI health JSON payload");
+    }
+    const bool online = parsed.value("online", false);
+    if (options.Json)
+    {
+        std::cout << parsed.dump(2) << "\n";
+        return online ? 0 : 1;
+    }
+    std::cout << std::format(
+        "{} state={} uptime={}s peers={}/{} (direct={}, relayed={}) durable_writes={} "
+        "volatile_writes={}\n",
+        online ? "healthy" : "unhealthy",
+        parsed.value("backendState", "Unknown"),
+        parsed.value("uptimeSeconds", std::uint64_t{0}),
+        parsed.value("onlinePeers", std::size_t{0}),
+        parsed.value("peerCount", std::size_t{0}),
+        parsed.value("directPeers", std::size_t{0}),
+        parsed.value("relayedPeers", std::size_t{0}),
+        parsed.value("durableWrites", std::uint64_t{0}),
+        parsed.value("volatileWrites", std::uint64_t{0}));
+    return online ? 0 : 1;
+}
+
+int RunMetrics(platform::IPlatformFrontend& frontend)
+{
+    const std::optional<std::string> metricsText = frontend.ReadMetrics();
+    if (!metricsText)
+    {
+        throw std::runtime_error("cannot reach Tailgate daemon LocalAPI metrics endpoint");
+    }
+    std::cout << *metricsText;
+    if (!metricsText->empty() && metricsText->back() != '\n')
+    {
+        std::cout << '\n';
+    }
+    return 0;
+}
+
 } // namespace
 
 int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
@@ -554,6 +602,10 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return RunWhoIs(frontend, arguments.WhoIs);
         case cli::Command::Netcheck:
             return RunNetcheck(frontend, arguments.Netcheck);
+        case cli::Command::Health:
+            return RunHealth(frontend, arguments.Health);
+        case cli::Command::Metrics:
+            return RunMetrics(frontend);
         case cli::Command::Help:
             std::cout << (arguments.HelpOutput.empty() ? cli::Arguments::HelpText()
                                                        : arguments.HelpOutput);

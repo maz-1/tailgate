@@ -79,6 +79,8 @@ public:
     PingOnce(const std::string& target, int timeoutSeconds, std::uint16_t sequence, bool tsmp) = 0;
     [[nodiscard]] virtual WhoIsResult WhoIs(const std::string& target) = 0;
     [[nodiscard]] virtual NetcheckReport Netcheck(bool verbose) = 0;
+    [[nodiscard]] virtual std::optional<std::string> ReadHealthJson() = 0;
+    [[nodiscard]] virtual std::optional<std::string> ReadMetrics() = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IPlatformFrontend> CreateFrontend();

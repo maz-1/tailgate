@@ -446,3 +446,19 @@ TEST(Given_Arguments, When_ParsingPhase3UserspaceSshAndServeFlags_Then_OptionsAr
     EXPECT_TRUE(serveOff.Serve.Off);
     EXPECT_EQ(serveOff.Serve.Port, 8080);
 }
+
+TEST(Given_Arguments, When_ParsingHealthAndMetricsCommands_Then_FlagsAndCommandSelect)
+{
+    const auto healthDefault = tailgate::cli::Arguments::Parse({"health"});
+    EXPECT_EQ(healthDefault.SelectedCommand, tailgate::cli::Command::Health);
+    EXPECT_FALSE(healthDefault.Health.Json);
+
+    const auto healthJson =
+        tailgate::cli::Arguments::Parse({"--socket=/run/tailgate/custom.sock", "health", "--json"});
+    EXPECT_EQ(healthJson.SelectedCommand, tailgate::cli::Command::Health);
+    EXPECT_EQ(healthJson.Global.SocketPath, "/run/tailgate/custom.sock");
+    EXPECT_TRUE(healthJson.Health.Json);
+
+    const auto metrics = tailgate::cli::Arguments::Parse({"metrics"});
+    EXPECT_EQ(metrics.SelectedCommand, tailgate::cli::Command::Metrics);
+}

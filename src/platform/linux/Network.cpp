@@ -260,33 +260,56 @@ UniqueFd OpenUdpSocket()
 UniqueFd OpenUdpSocket(const std::string& interfaceName)
 {
     const int transportBufferBytes = UdpSocketBufferBytes();
-    UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
-    if (fd.Fd >= 0)
+    const auto configureSocket = [&](int fd)
     {
-        ApplySocketFwMark(fd.Fd);
+        ApplySocketFwMark(fd);
         (void)setsockopt(
-            fd.Fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
+            fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
         (void)setsockopt(
-            fd.Fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
-        const int flags = fcntl(fd.Fd, F_GETFL, 0);
-        if (flags < 0 || fcntl(fd.Fd, F_SETFL, flags | O_NONBLOCK) != 0)
+            fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
+        const int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
         {
             throw std::runtime_error("failed to configure UDP nonblocking mode: " +
                                      std::string(std::strerror(errno)));
         }
-    }
-    if (fd.Fd >= 0 && !interfaceName.empty() &&
-        setsockopt(
-            fd.Fd, SOL_SOCKET, SO_BINDTODEVICE, interfaceName.c_str(), interfaceName.size() + 1) !=
-            0)
+        if (!interfaceName.empty() &&
+            setsockopt(
+                fd, SOL_SOCKET, SO_BINDTODEVICE, interfaceName.c_str(), interfaceName.size() + 1) !=
+                0)
+        {
+            throw std::runtime_error("failed to bind UDP transport to " + interfaceName + ": " +
+                                     std::string(std::strerror(errno)));
+        }
+    };
+
+    UniqueFd fd6(socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
+    if (fd6.Fd >= 0)
     {
-        throw std::runtime_error("failed to bind UDP transport to " + interfaceName + ": " +
-                                 std::string(std::strerror(errno)));
+        const int v6Only = 0;
+        if (setsockopt(fd6.Fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, sizeof(v6Only)) == 0)
+        {
+            configureSocket(fd6.Fd);
+            sockaddr_in6 address6{};
+            address6.sin6_family = AF_INET6;
+            address6.sin6_addr = in6addr_any;
+            if (bind(fd6.Fd, reinterpret_cast<sockaddr*>(&address6), sizeof(address6)) == 0)
+            {
+                return fd6;
+            }
+        }
     }
+
+    UniqueFd fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
+    if (fd.Fd < 0)
+    {
+        throw std::runtime_error("failed to open UDP socket: " + std::string(std::strerror(errno)));
+    }
+    configureSocket(fd.Fd);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (fd.Fd < 0 || bind(fd.Fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
+    if (bind(fd.Fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
     {
         throw std::runtime_error("failed to open UDP socket: " + std::string(std::strerror(errno)));
     }
@@ -375,24 +398,30 @@ tailgate::net::IpAddress InterfaceUnderlayAddress(const std::string& interfaceNa
 
 std::uint16_t SocketPort(int fd)
 {
-    sockaddr_in address{};
+    sockaddr_storage address{};
     socklen_t size = sizeof(address);
     if (getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) != 0)
     {
         throw std::runtime_error("failed to read UDP socket address: " +
                                  std::string(std::strerror(errno)));
     }
-    return ntohs(address.sin_port);
+    if (address.ss_family == AF_INET6)
+    {
+        return ntohs(reinterpret_cast<const sockaddr_in6*>(&address)->sin6_port);
+    }
+    return ntohs(reinterpret_cast<const sockaddr_in*>(&address)->sin_port);
 }
 
-bool TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data)
+namespace
 {
-    const ssize_t sent = sendto(fd,
-                                data.data(),
-                                data.size(),
-                                MSG_DONTWAIT,
-                                reinterpret_cast<const sockaddr*>(&endpoint),
-                                sizeof(endpoint));
+
+bool TrySendUdpRaw(int fd,
+                   const sockaddr* endpoint,
+                   socklen_t endpointLength,
+                   const std::vector<std::uint8_t>& data)
+{
+    const ssize_t sent =
+        sendto(fd, data.data(), data.size(), MSG_DONTWAIT, endpoint, endpointLength);
     if (sent == static_cast<ssize_t>(data.size()))
     {
         return true;
@@ -406,6 +435,81 @@ bool TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint
         return false;
     }
     throw std::runtime_error("UDP send failed: " + std::string(std::strerror(errno)));
+}
+
+tailgate::net::Endpoint DecodeSockaddrStorage(const sockaddr_storage& storage)
+{
+    if (storage.ss_family == AF_INET6)
+    {
+        const auto* addr6 = reinterpret_cast<const sockaddr_in6*>(&storage);
+        const std::uint16_t port = ntohs(addr6->sin6_port);
+        if (IN6_IS_ADDR_V4MAPPED(&addr6->sin6_addr))
+        {
+            const auto* bytes = addr6->sin6_addr.s6_addr;
+            return tailgate::net::Endpoint(
+                tailgate::net::Ipv4Address::FromOctets(bytes[12], bytes[13], bytes[14], bytes[15]),
+                port);
+        }
+        std::array<std::uint8_t, 16> raw{};
+        std::copy_n(addr6->sin6_addr.s6_addr, raw.size(), raw.begin());
+        return tailgate::net::Endpoint(tailgate::net::IpAddress::FromIpv6(raw), port);
+    }
+    const auto* addr4 = reinterpret_cast<const sockaddr_in*>(&storage);
+    return tailgate::net::Endpoint(
+        tailgate::net::Ipv4Address::FromHostOrder(ntohl(addr4->sin_addr.s_addr)),
+        ntohs(addr4->sin_port));
+}
+
+} // namespace
+
+bool TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data)
+{
+    return TrySendUdpRaw(fd, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint), data);
+}
+
+bool TrySendUdp(int fd,
+                const tailgate::net::Endpoint& endpoint,
+                const std::vector<std::uint8_t>& data)
+{
+    int domain = AF_INET;
+    socklen_t domainLength = sizeof(domain);
+    const bool socketIsIpv6 =
+        getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &domainLength) == 0 && domain == AF_INET6;
+
+    sockaddr_storage storage{};
+    socklen_t length = 0;
+    if (socketIsIpv6)
+    {
+        auto* addr6 = reinterpret_cast<sockaddr_in6*>(&storage);
+        addr6->sin6_family = AF_INET6;
+        addr6->sin6_port = htons(endpoint.Port());
+        if (endpoint.Family() == tailgate::net::AddressFamily::Ipv6)
+        {
+            const auto bytes = endpoint.Ip().Bytes();
+            std::copy_n(bytes.begin(), bytes.size(), addr6->sin6_addr.s6_addr);
+        }
+        else
+        {
+            addr6->sin6_addr.s6_addr[10] = 0xff;
+            addr6->sin6_addr.s6_addr[11] = 0xff;
+            const auto octets = endpoint.Address().Octets();
+            std::copy_n(octets.begin(), octets.size(), addr6->sin6_addr.s6_addr + 12);
+        }
+        length = sizeof(sockaddr_in6);
+    }
+    else
+    {
+        if (endpoint.Family() == tailgate::net::AddressFamily::Ipv6)
+        {
+            throw std::runtime_error("cannot send IPv6 datagram over IPv4-only socket");
+        }
+        auto* addr4 = reinterpret_cast<sockaddr_in*>(&storage);
+        addr4->sin_family = AF_INET;
+        addr4->sin_addr.s_addr = htonl(endpoint.Address().HostOrder());
+        addr4->sin_port = htons(endpoint.Port());
+        length = sizeof(sockaddr_in);
+    }
+    return TrySendUdpRaw(fd, reinterpret_cast<const sockaddr*>(&storage), length, data);
 }
 
 void SendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data)
@@ -520,6 +624,29 @@ std::vector<std::uint8_t> ReceiveUdp(int fd, sockaddr_in* source)
     if (received < 0)
     {
         throw std::runtime_error("UDP receive failed: " + std::string(std::strerror(errno)));
+    }
+    data.resize(static_cast<std::size_t>(received));
+    return data;
+}
+
+std::vector<std::uint8_t> ReceiveUdp(int fd, tailgate::net::Endpoint* source)
+{
+    std::vector<std::uint8_t> data(4096);
+    sockaddr_storage storage{};
+    socklen_t length = sizeof(storage);
+    const ssize_t received = recvfrom(
+        fd, data.data(), data.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&storage), &length);
+    if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    {
+        return {};
+    }
+    if (received < 0)
+    {
+        throw std::runtime_error("UDP receive failed: " + std::string(std::strerror(errno)));
+    }
+    if (source != nullptr)
+    {
+        *source = DecodeSockaddrStorage(storage);
     }
     data.resize(static_cast<std::size_t>(received));
     return data;

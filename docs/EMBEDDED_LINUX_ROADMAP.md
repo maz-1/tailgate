@@ -88,6 +88,11 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Workstream 10.2 (LocalAPI Health Telemetry & Prometheus `/localapi/v0/metrics`):** Enriched `GET /localapi/v0/health` with `uptimeSeconds`, `derpCode`, `shieldsUp`, `peerCount`, `onlinePeers`, `activePeers`, `directPeers`, `relayedPeers`, `txBytes`, and `rxBytes`, and added `GET /localapi/v0/metrics` serving Prometheus text format (`tailgate_up`, `tailgate_peers_*`, `tailgate_tx_bytes_total`, `tailgate_rx_bytes_total`, `tailgate_state_*_writes_total`, `tailgate_mode_*_total`) in [LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp) with unit coverage in [Given_LocalApi.cpp](../tests/linux/Given_LocalApi.cpp).
   - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, confirmed zero `lwip` dirs in `_deps`): **652/652** `ctest` (`6.88 s`, stripped `2,626,464` bytes / `2.50 MiB`); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **769/769** `ctest` (`6.40 s`, stripped `2,950,096` bytes / `2.81 MiB`); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **652/652** `ctest` (`6.82 s`, stripped `3,261,600` bytes / `3185 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
 
+- **Completed (`Phase 11 — Workstreams 11.1 & 11.2` / Dual-Stack DNS Forwarding & CLI Observability):**
+  - **Workstream 11.1 (Dual-Stack IPv4/IPv6 Upstream DNS Sockets):** Upgraded `OpenUdpSocket()`, `SocketPort()`, `TrySendUdp()`, and `ReceiveUdp()` in [Network.h](../src/platform/linux/Network.h) / [Network.cpp](../src/platform/linux/Network.cpp) to use dual-stack `AF_INET6` (`IPV6_V6ONLY=0` with `AF_INET` fallback), `SO_DOMAIN` detection for `::ffff:a.b.c.d` mapping, and `sockaddr_storage` decode with `IN6_IS_ADDR_V4MAPPED` normalization; updated [NodeHost.cpp](../src/platform/linux/NodeHost.cpp) (`Ip().IsLoopback()` and `Endpoint`-native upstream DNS send/receive) and added IPv4/IPv6 loopback round-trip coverage in [Given_Network.cpp](../tests/linux/Given_Network.cpp).
+  - **Workstream 11.2 (Zero-Dependency `health` & `metrics` CLI Subcommands + `RELOADING=1` Notify):** Added `tailgate health [--json]` (reads `/localapi/v0/health`, exits `0` when online / `1` when offline or unreachable) and `tailgate metrics` (prints `/localapi/v0/metrics` Prometheus exposition) across [Arguments.h](../include/tailgate/cli/Arguments.h), [Arguments.cpp](../src/cli/Arguments.cpp), [PlatformFrontend.h](../include/tailgate/PlatformFrontend.h), [Application.cpp](../src/cli/Application.cpp), and [Frontend.cpp](../src/platform/linux/Frontend.cpp) (which also emits `RELOADING=1` on `SIGUSR1`/LocalAPI reload reconnects), with CLI test coverage in [Given_Arguments.cpp](../tests/cli/Given_Arguments.cpp).
+  - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, `lwIP`-free): **654/654** `ctest` (`6.33 s`, stripped `2,630,560` bytes); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **771/771** `ctest` (`6.42 s`, stripped `2,958,288` bytes); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **654/654** `ctest` (`6.34 s`, stripped `3,269,792` bytes / `3193 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
+
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
@@ -101,6 +106,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 8** | Exit node forwarding, `dnsmasq` coexistence & interop | **Implemented** *(Ubuntu 26.04 unit tests passed; Docker interop CI pending)* |
 | **Phase 9** | Dual-stack IPv6 underlay & `ipv6` interop | **Implemented** *(Ubuntu 26.04 unit tests passed; Docker interop CI pending)* |
 | **Phase 10** | `lwIP`-free minimal build, LocalAPI metrics & static musl verification | **Completed** *(Workstreams 10.1 & 10.2 Verified)* |
+| **Phase 11** | Dual-stack DNS forwarding, `health`/`metrics` CLI & `RELOADING=1` | **Completed** *(Workstreams 11.1 & 11.2 Verified)* |
 
 ---
 
@@ -307,6 +313,7 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1–8** | Production client + exit-node & `dnsmasq` coexistence | **Implemented** | `zstd` *(zero new deps in Phases 2–8)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 | **Phase 1–9** | Production client + dual-stack IPv6 underlay | **Implemented** | `zstd` *(zero new deps in Phases 2–9)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 | **Phase 1–10** | `lwIP`-free minimal build + LocalAPI metrics & static musl check | **Completed** | `zstd` *(zero new deps in Phases 2–10)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
+| **Phase 1–11** | Dual-stack DNS forwarding + `health`/`metrics` CLI & `RELOADING=1` | **Completed** | `zstd` *(zero new deps in Phases 2–11)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 
 ### Verification Criteria
 

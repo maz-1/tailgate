@@ -192,21 +192,6 @@ private:
     std::jthread m_worker;
 };
 
-sockaddr_in Address(const net::Endpoint& endpoint)
-{
-    sockaddr_in result{};
-    result.sin_family = AF_INET;
-    result.sin_addr.s_addr = htonl(endpoint.Address().HostOrder());
-    result.sin_port = htons(endpoint.Port());
-    return result;
-}
-
-net::Endpoint Endpoint(const sockaddr_in& address)
-{
-    return net::Endpoint(net::Ipv4Address::FromHostOrder(ntohl(address.sin_addr.s_addr)),
-                         ntohs(address.sin_port));
-}
-
 struct PingClient
 {
     sockaddr_un Address{};
@@ -625,10 +610,10 @@ void NodeHost::Run(const NodeHostOptions& options,
                      !forward.TunnelPacket)
             {
                 const int targetFd =
-                    forward.Resolver.Address().IsLoopback() ? loopbackDns.Fd : upstreamDns.Fd;
+                    forward.Resolver.Ip().IsLoopback() ? loopbackDns.Fd : upstreamDns.Fd;
                 if (targetFd >= 0)
                 {
-                    (void)TrySendUdp(targetFd, Address(forward.Resolver), forward.Payload);
+                    (void)TrySendUdp(targetFd, forward.Resolver, forward.Payload);
                 }
             }
             if (forward.LocalReply)
@@ -713,9 +698,9 @@ void NodeHost::Run(const NodeHostOptions& options,
                             DataplaneEvent::Kind::LoopbackDns
                         ? loopbackDns.Fd
                         : upstreamDns.Fd;
-                sockaddr_in source{};
+                net::Endpoint source{};
                 auto payload = ReceiveUdp(dnsFd, &source);
-                if (const auto reply = m_node.CompleteDns(Endpoint(source), std::move(payload)))
+                if (const auto reply = m_node.CompleteDns(source, std::move(payload)))
                 {
                     InjectDnsReply(m_node, *reply);
                 }

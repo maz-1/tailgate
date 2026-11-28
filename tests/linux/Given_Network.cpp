@@ -1,6 +1,9 @@
+#include <array>
 #include <cerrno>
+#include <chrono>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -68,4 +71,65 @@ TEST(Given_Network, When_QueryingUnderlayAddress_Then_LoopbackResolvesAndMissing
     EXPECT_THROW(
         (void)tailgate::linux_frontend::InterfaceUnderlayAddress("tailgate-missing-if0"),
         std::runtime_error);
+}
+
+TEST(Given_Network, When_SendingAndReceivingWithOpenUdpSocket_Then_Ipv4AndIpv6LoopbackRoundTrip)
+{
+    const auto server = tailgate::linux_frontend::OpenUdpSocket();
+    const auto client = tailgate::linux_frontend::OpenUdpSocket();
+    const std::uint16_t serverPort = tailgate::linux_frontend::SocketPort(server.Fd);
+    const std::uint16_t clientPort = tailgate::linux_frontend::SocketPort(client.Fd);
+    ASSERT_GT(serverPort, 0);
+    ASSERT_GT(clientPort, 0);
+
+    const std::vector<std::uint8_t> v4Payload{'d', 'n', 's', '4'};
+    const tailgate::net::Endpoint v4Server(tailgate::net::Ipv4Address::FromOctets(127, 0, 0, 1),
+                                           serverPort);
+    ASSERT_TRUE(tailgate::linux_frontend::TrySendUdp(client.Fd, v4Server, v4Payload));
+
+    tailgate::net::Endpoint source{};
+    std::vector<std::uint8_t> received;
+    for (int attempt = 0; attempt < 20 && received.empty(); ++attempt)
+    {
+        received = tailgate::linux_frontend::ReceiveUdp(server.Fd, &source);
+        if (received.empty())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    EXPECT_EQ(received, v4Payload);
+    EXPECT_EQ(source.Family(), tailgate::net::AddressFamily::Ipv4);
+    EXPECT_EQ(source.Port(), clientPort);
+
+    std::array<std::uint8_t, 16> loopback6Bytes{};
+    loopback6Bytes[15] = 1;
+    const tailgate::net::Endpoint v6Server(tailgate::net::IpAddress::FromIpv6(loopback6Bytes),
+                                           serverPort);
+    bool sentIpv6 = false;
+    try
+    {
+        sentIpv6 = tailgate::linux_frontend::TrySendUdp(client.Fd, v6Server, {'d', 'n', 's', '6'});
+    }
+    catch (const std::runtime_error&)
+    {
+        // Environments with IPv6 disabled fall back to IPv4-only OpenUdpSocket().
+        return;
+    }
+    if (sentIpv6)
+    {
+        tailgate::net::Endpoint v6Source{};
+        std::vector<std::uint8_t> v6Received;
+        for (int attempt = 0; attempt < 20 && v6Received.empty(); ++attempt)
+        {
+            v6Received = tailgate::linux_frontend::ReceiveUdp(server.Fd, &v6Source);
+            if (v6Received.empty())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        EXPECT_EQ(v6Received, (std::vector<std::uint8_t>{'d', 'n', 's', '6'}));
+        EXPECT_EQ(v6Source.Family(), tailgate::net::AddressFamily::Ipv6);
+        EXPECT_TRUE(v6Source.Ip().IsLoopback());
+        EXPECT_EQ(v6Source.Port(), clientPort);
+    }
 }

@@ -49,11 +49,14 @@ TryInterfaceUnderlayAddress(const std::string& interfaceName);
 [[nodiscard]] std::uint16_t SocketPort(int fd);
 [[nodiscard]] bool
 TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data);
+[[nodiscard]] bool
+TrySendUdp(int fd, const tailgate::net::Endpoint& endpoint, const std::vector<std::uint8_t>& data);
 void SendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data);
 [[nodiscard]] std::optional<sockaddr_in> TryParseIpv4Endpoint(const std::string& endpoint);
 [[nodiscard]] sockaddr_in ParseIpv4Endpoint(const std::string& endpoint);
 [[nodiscard]] tailgate::net::Endpoint ResolveIpv4UdpEndpoint(const std::string& host, int port);
 [[nodiscard]] tailgate::net::Endpoint ResolveUdpEndpoint(const std::string& host, int port);
 [[nodiscard]] std::vector<std::uint8_t> ReceiveUdp(int fd, sockaddr_in* source);
+[[nodiscard]] std::vector<std::uint8_t> ReceiveUdp(int fd, tailgate::net::Endpoint* source);
 
 } // namespace tailgate::linux_frontend
