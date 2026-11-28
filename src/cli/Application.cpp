@@ -847,6 +847,8 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return frontend.Serve(arguments.Serve);
         case cli::Command::Expose:
             return frontend.Expose(arguments.Expose);
+        case cli::Command::Cert:
+            return frontend.Cert(arguments.Cert);
         case cli::Command::Ip:
             return RunIp(frontend, arguments.Ip);
         case cli::Command::WhoIs:

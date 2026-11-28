@@ -1,6 +1,8 @@
 #include <tailgate/cli/Arguments.h>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <format>
 #include <memory>
 #include <string>
@@ -338,6 +340,7 @@ struct ParserScratch
     bool SetSnatSubnetRoutes = true;
     bool SetExitNodeAllowLanAccess = false;
     bool SetSsh = false;
+    std::string CertMinValidityRaw = "720h";
 };
 
 void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
@@ -562,13 +565,29 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
 
     CLI::App* serve =
         app.add_subcommand("serve", "Reverse-proxy a local HTTP service on the tailnet");
-    serve->add_option("--http", result.Serve.Port, "Tailnet HTTP port to listen on")
-        ->check(CLI::Range(1, 65535));
+    auto* serveHttpOpt =
+        serve->add_option("--http", result.Serve.Port, "Tailnet HTTP port to listen on")
+            ->check(CLI::Range(1, 65535));
+    auto* serveHttpsOpt =
+        serve->add_option("--https", result.Serve.Port, "Tailnet HTTPS port to listen on")
+            ->check(CLI::Range(1, 65535));
     serve->add_flag("--bg", result.Serve.Background, "Run in the background");
     serve->add_option("target", result.Serve.Target, "Local port or URL (e.g. 8080, http://127.0.0.1:8080, or off)");
     serve->callback(
-        [&result]()
+        [&result, serveHttpOpt, serveHttpsOpt]()
         {
+            if (serveHttpOpt->count() > 0 && serveHttpsOpt->count() > 0)
+            {
+                throw CLI::ValidationError("--http and --https cannot both be specified");
+            }
+            if (serveHttpsOpt->count() > 0)
+            {
+                result.Serve.Tls = true;
+                if (serveHttpsOpt->count() == 1 && result.Serve.Port == 80)
+                {
+                    result.Serve.Port = 443;
+                }
+            }
             result.SelectedCommand = Command::Serve;
             if (result.Serve.Target == "off")
             {
@@ -580,6 +599,78 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
                 throw CLI::ValidationError(
                     "serve requires a target port/URL (e.g. 8080) or 'off'");
             }
+        });
+
+    CLI::App* cert = app.add_subcommand("cert", "Get TLS certificates for a domain");
+    cert->add_option("--cert-file",
+                     result.Cert.CertFile,
+                     "Path to write PEM certificate ('-' for stdout; default <domain>.crt)");
+    cert->add_option("--key-file",
+                     result.Cert.KeyFile,
+                     "Path to write PEM private key ('-' for stdout; default <domain>.key)");
+    auto* certValidityOpt =
+        cert->add_option("--min-validity",
+                         scratch.CertMinValidityRaw,
+                         "Minimum remaining certificate validity (e.g. 720h or 30d)")
+            ->capture_default_str();
+    cert->add_option("domain", result.Cert.Domain, "Authorized tailnet FQDN for TLS certificate")
+        ->required();
+    cert->callback(
+        [&result, &scratch, certValidityOpt]()
+        {
+            std::string normalized = result.Cert.Domain;
+            while (!normalized.empty() &&
+                   (normalized.front() == ' ' || normalized.front() == '\t'))
+            {
+                normalized.erase(normalized.begin());
+            }
+            while (!normalized.empty() &&
+                   (normalized.back() == ' ' || normalized.back() == '\t' ||
+                    normalized.back() == '.'))
+            {
+                normalized.pop_back();
+            }
+            std::transform(normalized.begin(),
+                           normalized.end(),
+                           normalized.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (normalized.empty())
+            {
+                throw CLI::ValidationError("domain must not be empty");
+            }
+            result.Cert.Domain = normalized;
+            if (result.Cert.CertFile.empty())
+            {
+                result.Cert.CertFile = normalized + ".crt";
+            }
+            if (result.Cert.KeyFile.empty())
+            {
+                result.Cert.KeyFile = normalized + ".key";
+            }
+            if (certValidityOpt->count() > 0)
+            {
+                std::string_view raw = scratch.CertMinValidityRaw;
+                int multiplier = 1;
+                if (raw.ends_with('d') || raw.ends_with('D'))
+                {
+                    multiplier = 24;
+                    raw.remove_suffix(1);
+                }
+                else if (raw.ends_with('h') || raw.ends_with('H'))
+                {
+                    raw.remove_suffix(1);
+                }
+                int value = -1;
+                const auto [ptr, ec] =
+                    std::from_chars(raw.data(), raw.data() + raw.size(), value);
+                if (ec != std::errc{} || ptr != raw.data() + raw.size() || value < 0 ||
+                    value > 100000)
+                {
+                    throw CLI::ValidationError("invalid --min-validity duration; use e.g. 720h or 30d");
+                }
+                result.Cert.MinValidityHours = value * multiplier;
+            }
+            result.SelectedCommand = Command::Cert;
         });
 
     CLI::App* expose = app.add_subcommand("expose", "Host remote Tailgate profiles with Funnel");

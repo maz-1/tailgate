@@ -378,7 +378,16 @@ void NodeHost::Run(const NodeHostOptions& options,
     {
         try
         {
+#if TAILGATE_ENABLE_FUNNEL
+            serveServer = std::make_unique<ServeServer>(
+                network.SelfAddress(),
+                options.Serve,
+                ServeServer::PeerIdentityFn{},
+                options.CertificatePem,
+                options.PrivateKeyPem);
+#else
             serveServer = std::make_unique<ServeServer>(network.SelfAddress(), options.Serve);
+#endif
             serveServer->UpdateNetwork(network);
         }
         catch (const std::exception& error)

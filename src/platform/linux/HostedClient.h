@@ -34,6 +34,7 @@ void RunHostedClient(const std::string& url,
                      bool snatSubnetRoutes = true,
                      bool ssh = false,
                      int servePort = 0,
-                     const std::string& serveTarget = {});
+                     const std::string& serveTarget = {},
+                     bool serveTls = false);
 
 } // namespace tailgate::linux_frontend

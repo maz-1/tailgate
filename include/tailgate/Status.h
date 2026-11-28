@@ -58,6 +58,7 @@ struct Status
     int StunPort = 3478;
     std::string DerpHost;
     std::string DerpCode;
+    std::vector<std::string> CertDomains;
     bool ShieldsUp = false;
 
     bool operator==(const Status&) const = default;

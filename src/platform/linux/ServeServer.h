@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -12,6 +13,13 @@
 #include <tailgate/types/netmap/NetworkMap.h>
 
 #include "UniqueFd.h"
+
+#if TAILGATE_ENABLE_FUNNEL
+namespace tailgate::serve
+{
+class TlsServerContext;
+}
+#endif
 
 namespace tailgate::linux_frontend
 {
@@ -24,7 +32,9 @@ public:
 
     ServeServer(const std::string& listenAddress,
                 serve::ServeConfig config,
-                PeerIdentityFn peerLookup = {});
+                PeerIdentityFn peerLookup = {},
+                std::string certificatePem = {},
+                std::string privateKeyPem = {});
     ~ServeServer();
 
     ServeServer(const ServeServer&) = delete;
@@ -54,6 +64,9 @@ private:
     std::mutex m_clientsMutex;
     std::condition_variable m_clientsIdle;
     std::size_t m_activeClients = 0;
+#if TAILGATE_ENABLE_FUNNEL
+    std::unique_ptr<serve::TlsServerContext> m_tlsContext;
+#endif
     std::jthread m_worker;
 };
 

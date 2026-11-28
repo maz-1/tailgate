@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -15,6 +17,10 @@
 #include <unistd.h>
 
 #include <tailgate/net/IpAddress.h>
+#if TAILGATE_ENABLE_FUNNEL
+#include <tailgate/serve/TlsServer.h>
+#include "FdStream.h"
+#endif
 
 namespace tailgate::linux_frontend
 {
@@ -108,9 +114,26 @@ UniqueFd ConnectLocalBackend(const std::string& host, std::uint16_t port)
 
 ServeServer::ServeServer(const std::string& listenAddress,
                          serve::ServeConfig config,
-                         PeerIdentityFn peerLookup)
+                         PeerIdentityFn peerLookup,
+                         std::string certificatePem,
+                         std::string privateKeyPem)
     : m_config(std::move(config)), m_peerLookup(std::move(peerLookup))
 {
+    if (m_config.UseTls)
+    {
+#if !TAILGATE_ENABLE_FUNNEL
+        (void)certificatePem;
+        (void)privateKeyPem;
+        throw std::runtime_error("TLS Serve (--https) requires TLS/ACME support in this build");
+#else
+        m_tlsContext = std::make_unique<serve::TlsServerContext>(certificatePem, privateKeyPem);
+#endif
+    }
+    else
+    {
+        (void)certificatePem;
+        (void)privateKeyPem;
+    }
     const auto ip = net::IpAddress::TryParse(listenAddress);
     if (!ip)
     {
@@ -302,22 +325,90 @@ void ServeServer::RunAcceptLoop()
 
 void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
 {
+#if TAILGATE_ENABLE_FUNNEL
+    std::optional<FdStream> fdStream;
+    std::optional<serve::TlsServerSession> tlsSession;
+    if (m_tlsContext)
+    {
+        fdStream.emplace(clientFd.Fd);
+        fdStream->SetReadTimeout(std::chrono::milliseconds(ClientTimeoutMs));
+        tlsSession.emplace(*m_tlsContext, *fdStream);
+        if (!tlsSession->Handshake())
+        {
+            return;
+        }
+    }
+    const auto readClient = [&](std::span<std::uint8_t> dst) -> std::optional<std::size_t>
+    {
+        if (tlsSession)
+        {
+            return tlsSession->Read(dst);
+        }
+        const ssize_t n = recv(clientFd.Fd, dst.data(), dst.size(), 0);
+        if (n < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            {
+                return std::nullopt;
+            }
+            return std::size_t{0};
+        }
+        return static_cast<std::size_t>(n);
+    };
+    const auto writeClient = [&](std::span<const std::uint8_t> src) -> bool
+    {
+        if (tlsSession)
+        {
+            return tlsSession->WriteAll(src);
+        }
+        return WriteAll(clientFd.Fd, src);
+    };
+#else
+    const auto readClient = [&](std::span<std::uint8_t> dst) -> std::optional<std::size_t>
+    {
+        const ssize_t n = recv(clientFd.Fd, dst.data(), dst.size(), 0);
+        if (n < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            {
+                return std::nullopt;
+            }
+            return std::size_t{0};
+        }
+        return static_cast<std::size_t>(n);
+    };
+    const auto writeClient = [&](std::span<const std::uint8_t> src) -> bool
+    {
+        return WriteAll(clientFd.Fd, src);
+    };
+#endif
+
     std::string request;
-    std::array<char, 4096> chunk{};
+    std::array<std::uint8_t, 4096> chunk{};
     std::size_t headerEnd = std::string::npos;
     while (headerEnd == std::string::npos && request.size() < 65536)
     {
-        pollfd pfd{.fd = clientFd.Fd, .events = POLLIN, .revents = 0};
-        if (poll(&pfd, 1, ClientTimeoutMs) <= 0 || (pfd.revents & POLLIN) == 0)
+#if TAILGATE_ENABLE_FUNNEL
+        const bool alreadyBuffered = tlsSession && tlsSession->HasBufferedBytes();
+        if (!alreadyBuffered)
+#endif
+        {
+            pollfd pfd{.fd = clientFd.Fd, .events = POLLIN, .revents = 0};
+            if (poll(&pfd, 1, ClientTimeoutMs) <= 0 || (pfd.revents & POLLIN) == 0)
+            {
+                return;
+            }
+        }
+        const std::optional<std::size_t> n = readClient(chunk);
+        if (!n)
+        {
+            continue;
+        }
+        if (*n == 0)
         {
             return;
         }
-        const ssize_t n = recv(clientFd.Fd, chunk.data(), chunk.size(), 0);
-        if (n <= 0)
-        {
-            return;
-        }
-        request.append(chunk.data(), static_cast<std::size_t>(n));
+        request.append(reinterpret_cast<const char*>(chunk.data()), *n);
         headerEnd = request.find("\r\n\r\n");
     }
     if (headerEnd == std::string::npos)
@@ -330,10 +421,8 @@ void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
     {
         constexpr std::string_view badGateway =
             "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-        (void)WriteAll(clientFd.Fd,
-                       std::span<const std::uint8_t>(
-                           reinterpret_cast<const std::uint8_t*>(badGateway.data()),
-                           badGateway.size()));
+        (void)writeClient(std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(badGateway.data()), badGateway.size()));
         return;
     }
 
@@ -341,7 +430,7 @@ void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
     const std::string rewritten = serve::RewriteForwardedHttpRequest(
         std::string_view(request.data(), headerEnd),
         remoteIp,
-        "http",
+        m_config.UseTls ? "https" : "http",
         userLogin,
         userName,
         m_config.PathPrefix);
@@ -369,6 +458,26 @@ void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
     std::array<std::uint8_t, 8192> relayBuf{};
     while (!m_stopping.load(std::memory_order_relaxed) && backendOpen)
     {
+#if TAILGATE_ENABLE_FUNNEL
+        while (clientOpen && tlsSession && tlsSession->HasBufferedBytes())
+        {
+            const std::optional<std::size_t> n = readClient(relayBuf);
+            if (!n || *n == 0)
+            {
+                clientOpen = false;
+                (void)shutdown(backend.Fd, SHUT_WR);
+                break;
+            }
+            if (!WriteAll(backend.Fd, std::span<const std::uint8_t>(relayBuf.data(), *n)))
+            {
+                return;
+            }
+        }
+        if (!backendOpen)
+        {
+            break;
+        }
+#endif
         std::array<pollfd, 2> fds{};
         nfds_t nfds = 0;
         if (clientOpen)
@@ -387,29 +496,46 @@ void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
             {
                 continue;
             }
-            const int src = fds[idx].fd;
-            const int dst = (src == clientFd.Fd) ? backend.Fd : clientFd.Fd;
-            const ssize_t n = recv(src, relayBuf.data(), relayBuf.size(), 0);
-            if (n <= 0)
+            if (fds[idx].fd == clientFd.Fd)
             {
-                if (src == clientFd.Fd)
+                const std::optional<std::size_t> n = readClient(relayBuf);
+                if (!n)
+                {
+                    continue;
+                }
+                if (*n == 0)
                 {
                     clientOpen = false;
                     (void)shutdown(backend.Fd, SHUT_WR);
+                    continue;
                 }
-                else
+                if (!WriteAll(backend.Fd, std::span<const std::uint8_t>(relayBuf.data(), *n)))
+                {
+                    return;
+                }
+            }
+            else
+            {
+                const ssize_t n = recv(backend.Fd, relayBuf.data(), relayBuf.size(), 0);
+                if (n <= 0)
                 {
                     backendOpen = false;
+                    continue;
                 }
-                continue;
-            }
-            if (!WriteAll(dst,
-                          std::span<const std::uint8_t>(relayBuf.data(), static_cast<std::size_t>(n))))
-            {
-                return;
+                if (!writeClient(
+                        std::span<const std::uint8_t>(relayBuf.data(), static_cast<std::size_t>(n))))
+                {
+                    return;
+                }
             }
         }
     }
+#if TAILGATE_ENABLE_FUNNEL
+    if (tlsSession)
+    {
+        tlsSession->CloseNotify();
+    }
+#endif
 }
 
 } // namespace tailgate::linux_frontend

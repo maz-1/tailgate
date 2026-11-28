@@ -410,3 +410,44 @@ TEST(Given_State, When_SwitchingBetweenNamedProfiles_Then_IdentitiesAndSettingsA
     EXPECT_THROW(tailgate::linux_frontend::SwitchProfile("../escape"), std::invalid_argument);
     tailgate::linux_frontend::ResetStorageForTesting();
 }
+
+TEST(Given_State, When_DaemonStatusHasCertDomains_Then_JsonRoundTrips)
+{
+    tailgate::linux_frontend::DaemonStatus status;
+    status.ProcessId = 4242;
+    status.Online = true;
+    status.CertDomains = {"node.example.ts.net", "alias.example.ts.net"};
+
+    const std::string json = tailgate::linux_frontend::EncodeDaemonStatusJson(status);
+    const std::optional<tailgate::linux_frontend::DaemonStatus> decoded =
+        tailgate::linux_frontend::DecodeDaemonStatusJson(json);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->CertDomains, status.CertDomains);
+}
+
+#if TAILGATE_ENABLE_FUNNEL
+TEST(Given_State, When_WritingCertificateFiles_Then_CertAndRestrictedKeyAreWritten)
+{
+    tailgate::test::LinuxTestHome home("linux-cert-files");
+    const std::filesystem::path certPath = home.Path() / "certs" / "node.crt";
+    const std::filesystem::path keyPath = home.Path() / "certs" / "node.key";
+
+    tailgate::linux_frontend::WriteCertificateFiles(certPath.string(),
+                                                    keyPath.string(),
+                                                    "-----BEGIN CERTIFICATE-----\nABC",
+                                                    "-----BEGIN PRIVATE KEY-----\nXYZ");
+
+    std::ifstream certIn(certPath);
+    std::ifstream keyIn(keyPath);
+    ASSERT_TRUE(certIn.good());
+    ASSERT_TRUE(keyIn.good());
+    std::string certContent((std::istreambuf_iterator<char>(certIn)), {});
+    std::string keyContent((std::istreambuf_iterator<char>(keyIn)), {});
+    EXPECT_EQ(certContent, "-----BEGIN CERTIFICATE-----\nABC\n");
+    EXPECT_EQ(keyContent, "-----BEGIN PRIVATE KEY-----\nXYZ\n");
+
+    const auto keyPerms = std::filesystem::status(keyPath).permissions();
+    EXPECT_EQ(keyPerms & std::filesystem::perms::group_all, std::filesystem::perms::none);
+    EXPECT_EQ(keyPerms & std::filesystem::perms::others_all, std::filesystem::perms::none);
+}
+#endif

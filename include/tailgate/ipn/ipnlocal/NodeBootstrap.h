@@ -54,6 +54,15 @@ public:
                   BootstrapPlatform& platform);
 #if TAILGATE_ENABLE_FUNNEL
     static void ConfigureHost(const serve::FunnelConfig& funnel, control::client::HostInfo& host);
+    [[nodiscard]] static serve::acme::CertificateState IssueOrReuseCertificate(
+        control::client::Connection& control,
+        const types::netmap::NetworkConfig& network,
+        net::http::Client& http,
+        crypto::Certificate& crypto,
+        const std::optional<serve::acme::CertificateState>& cached,
+        std::string_view domain,
+        std::chrono::hours minimumValidity,
+        bool& usedCache);
 #endif
 #if TAILGATE_ENABLE_HOSTED
     [[nodiscard]] static HostedBootstrapResult

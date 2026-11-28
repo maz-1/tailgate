@@ -56,6 +56,7 @@ void NodeStatus::ApplyNetwork(const types::netmap::NetworkConfig& network)
     m_status.StunPort = network.StunPort();
     m_status.DerpHost = network.DerpHost();
     m_status.DerpCode = network.DerpCode();
+    m_status.CertDomains = network.CertDomains();
     m_status.Error.clear();
     std::vector<PeerStatus> peers;
     for (const auto& peer : network.Peers())

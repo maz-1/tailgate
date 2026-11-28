@@ -36,8 +36,11 @@
 #include <tailgate/control/base/ControlServerUrl.h>
 #include <tailgate/control/client/Connection.h>
 #include <tailgate/control/client/RetryBackoff.h>
+#include <tailgate/crypto/Certificate.h>
 #include <tailgate/crypto/Crypto.h>
+#include <tailgate/ipn/ipnlocal/NodeBootstrap.h>
 #include <tailgate/net/Ipv4Address.h>
+#include <tailgate/net/http/Client.h>
 #if TAILGATE_ENABLE_QR
 #include <tailgate/qr/QrCode.h>
 #endif
@@ -615,6 +618,7 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
 #endif
             const int servePort = settings ? settings->ServePort : 0;
             const std::string serveTarget = settings ? settings->ServeTarget : std::string{};
+            const bool serveTls = settings ? settings->ServeTls : false;
             const std::string loginServer =
                 settings ? settings->LoginServer
                          : (options.LoginServer.empty()
@@ -666,7 +670,8 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     snatSubnetRoutes,
                     sshEnabled,
                     servePort,
-                    serveTarget);
+                    serveTarget,
+                    serveTls);
 #else
                 throw std::runtime_error("hosted relay mode is disabled in this embedded build");
 #endif
@@ -697,7 +702,8 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                     snatSubnetRoutes,
                     sshEnabled,
                     servePort,
-                    serveTarget);
+                    serveTarget,
+                    serveTls);
             }
             if (Lifecycle::Reloading())
             {
@@ -1300,6 +1306,12 @@ public:
         (void)options;
         throw std::runtime_error("Serve support is disabled in this embedded build");
 #else
+        if (options.Tls)
+        {
+#if !TAILGATE_ENABLE_FUNNEL
+            throw std::runtime_error("HTTPS Serve (--https) requires TLS/ACME support in this build");
+#endif
+        }
         tailgate::linux_frontend::DaemonStatus existing = RequireRunningDaemon();
         tailgate::linux_frontend::SettingsState settings =
             tailgate::linux_frontend::ReadSettings().value_or(
@@ -1310,6 +1322,7 @@ public:
             {
                 settings.ServePort = 0;
                 settings.ServeTarget.clear();
+                settings.ServeTls = false;
                 tailgate::linux_frontend::WriteSettings(settings);
                 ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
                 (void)WaitForDaemonReload(static_cast<pid_t>(existing.ProcessId), existing.Error);
@@ -1326,6 +1339,7 @@ public:
         const tailgate::linux_frontend::SettingsState previousSettings = settings;
         settings.ServePort = static_cast<int>(parsedTarget->ListenPort);
         settings.ServeTarget = options.Target;
+        settings.ServeTls = options.Tls;
         tailgate::linux_frontend::WriteSettings(settings);
         ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
         try
@@ -1355,7 +1369,8 @@ public:
             existing.Domain.empty() ? existing.Address
                                     : std::format("{}.{}", existing.Hostname, existing.Domain);
         std::cout << std::format(
-            "Available within your tailnet at: http://{}:{} -> {}\n",
+            "Available within your tailnet at: {}://{}:{} -> {}\n",
+            options.Tls ? "https" : "http",
             hostLabel,
             parsedTarget->ListenPort,
             options.Target);
@@ -1376,6 +1391,7 @@ public:
         {
             settings.ServePort = 0;
             settings.ServeTarget.clear();
+            settings.ServeTls = false;
             tailgate::linux_frontend::WriteSettings(settings);
             existing = RequireRunningDaemon();
             ReloadDaemon(static_cast<pid_t>(existing.ProcessId));
@@ -1653,6 +1669,124 @@ public:
     std::optional<std::string> ReadMetrics() override
     {
         return tailgate::linux_frontend::TryReadLocalApiMetrics();
+    }
+
+    int Cert(const cli::CertOptions& options) override
+    {
+#if !TAILGATE_ENABLE_FUNNEL
+        (void)options;
+        throw std::runtime_error(
+            "TLS certificate issuance (tailgate cert) is disabled in this embedded build");
+#else
+        std::string domain = tailgate::base::ToLower(tailgate::base::Trim(options.Domain));
+        while (!domain.empty() && domain.back() == '.')
+        {
+            domain.pop_back();
+        }
+        if (domain.empty())
+        {
+            throw std::invalid_argument("certificate domain must not be empty");
+        }
+        const std::optional<tailgate::linux_frontend::IdentityState> identity =
+            tailgate::linux_frontend::ReadIdentity();
+        if (!identity || !identity->RegistrationComplete)
+        {
+            throw std::runtime_error("this node is not logged in; run 'tailgate up' first");
+        }
+
+        if (const std::optional<tailgate::linux_frontend::DaemonStatus> status =
+                tailgate::linux_frontend::ReadDaemonStatus();
+            status && status->Online && !status->CertDomains.empty())
+        {
+            const bool authorized = std::any_of(
+                status->CertDomains.begin(),
+                status->CertDomains.end(),
+                [&](const std::string& candidate)
+                { return tailgate::base::ToLower(candidate) == domain; });
+            if (!authorized)
+            {
+                throw std::runtime_error("control did not authorize an HTTPS certificate for " +
+                                         domain);
+            }
+        }
+
+        tailgate::di::Injector injector;
+        tailgate::linux_frontend::InstallBindings(injector);
+        auto& crypto = injector.create<tailgate::crypto::Certificate&>();
+        const std::chrono::hours minValidity(std::max(0, options.MinValidityHours));
+        const std::optional<tailgate::serve::acme::CertificateState> cached =
+            tailgate::linux_frontend::ReadAcmeState();
+
+        tailgate::serve::acme::CertificateState state;
+        bool usedCache = false;
+        if (cached && tailgate::base::ToLower(cached->Domain) == domain &&
+            !cached->CertificatePem.empty() && !cached->PrivateKeyPem.empty() &&
+            crypto.CertificateValidFor(cached->CertificatePem, minValidity))
+        {
+            state = *cached;
+            usedCache = true;
+        }
+        else
+        {
+            const std::optional<tailgate::linux_frontend::SettingsState> settings =
+                tailgate::linux_frontend::ReadSettings();
+            tailgate::control::client::HostInfo host;
+            const std::string configuredHost = settings && !settings->Hostname.empty()
+                                                   ? settings->Hostname
+                                                   : identity->Hostname;
+            if (!configuredHost.empty())
+            {
+                host.SetHostname(configuredHost);
+            }
+            tailgate::control::client::ConnectionFactory& factory =
+                injector.create<tailgate::control::client::ConnectionFactory&>();
+            std::unique_ptr<tailgate::control::client::Connection> control =
+                factory.CreateConnection(tailgate::control::client::SessionOptions{
+                    .Host = std::move(host),
+                    .MachinePrivateKey = identity->MachinePrivateKey,
+                    .NodePrivateKey = identity->NodePrivateKey,
+                    .ExternalNodePublicKey = std::nullopt,
+                    .NetworkInterface = DefaultRouteInterface(),
+                    .ReadinessToken = {},
+                    .ControlUrl = settings ? settings->LoginServer : std::string{},
+                });
+            const tailgate::control::client::RegistrationResult registration =
+                control->RegisterUntilAuthorized("", {});
+            if (!registration.Network)
+            {
+                throw std::runtime_error("control session returned without a network map");
+            }
+            state = tailgate::ipn::ipnlocal::NodeBootstrap::IssueOrReuseCertificate(
+                *control,
+                *registration.Network,
+                injector.create<tailgate::net::http::Client&>(),
+                crypto,
+                cached,
+                domain,
+                minValidity,
+                usedCache);
+            if (!usedCache)
+            {
+                tailgate::linux_frontend::WriteAcmeState(state);
+            }
+        }
+
+        const std::string certFile =
+            options.CertFile.empty() ? domain + ".crt" : options.CertFile;
+        const std::string keyFile = options.KeyFile.empty() ? domain + ".key" : options.KeyFile;
+        tailgate::linux_frontend::WriteCertificateFiles(
+            certFile, keyFile, state.CertificatePem, state.PrivateKeyPem);
+        if (certFile != "-" && keyFile != "-")
+        {
+            std::cout << std::format(
+                "Wrote certificate for {} ({}) to {} and {}\n",
+                domain,
+                usedCache ? "cached" : "issued",
+                certFile,
+                keyFile);
+        }
+        return 0;
+#endif
     }
 
     std::string ActiveProfile() override

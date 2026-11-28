@@ -14,6 +14,7 @@ struct ServeConfig
     std::string LocalHost = "127.0.0.1";
     std::uint16_t LocalPort = 0;
     std::string PathPrefix = "/";
+    bool UseTls = false;
 };
 
 [[nodiscard]] std::optional<ServeConfig> ParseServeTarget(std::string_view target,

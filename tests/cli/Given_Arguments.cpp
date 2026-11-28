@@ -503,3 +503,39 @@ TEST(Given_Arguments, When_ParsingSwitchCommand_Then_ProfileOrListIsValidated)
     EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"switch", "--list", "work"}),
                  tailgate::cli::ArgumentError);
 }
+
+TEST(Given_Arguments, When_ParsingServeHttpsAndCertCommands_Then_OptionsAreValidated)
+{
+    const auto serveHttps =
+        tailgate::cli::Arguments::Parse({"serve", "--https=8443", "--bg", "8080"});
+    EXPECT_EQ(serveHttps.SelectedCommand, tailgate::cli::Command::Serve);
+    EXPECT_TRUE(serveHttps.Serve.Tls);
+    EXPECT_EQ(serveHttps.Serve.Port, 8443);
+    EXPECT_TRUE(serveHttps.Serve.Background);
+    EXPECT_EQ(serveHttps.Serve.Target, "8080");
+
+    EXPECT_THROW(
+        (void)tailgate::cli::Arguments::Parse({"serve", "--http=80", "--https=443", "8080"}),
+        tailgate::cli::ArgumentError);
+
+    const auto certDefault = tailgate::cli::Arguments::Parse({"cert", "Node.Example.ts.net."});
+    EXPECT_EQ(certDefault.SelectedCommand, tailgate::cli::Command::Cert);
+    EXPECT_EQ(certDefault.Cert.Domain, "node.example.ts.net");
+    EXPECT_EQ(certDefault.Cert.CertFile, "node.example.ts.net.crt");
+    EXPECT_EQ(certDefault.Cert.KeyFile, "node.example.ts.net.key");
+    EXPECT_EQ(certDefault.Cert.MinValidityHours, 720);
+
+    const auto certCustom = tailgate::cli::Arguments::Parse({"cert",
+                                                             "--cert-file=/tmp/node.crt",
+                                                             "--key-file=-",
+                                                             "--min-validity=7d",
+                                                             "node.example.ts.net"});
+    EXPECT_EQ(certCustom.Cert.CertFile, "/tmp/node.crt");
+    EXPECT_EQ(certCustom.Cert.KeyFile, "-");
+    EXPECT_EQ(certCustom.Cert.MinValidityHours, 168);
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"cert"}), tailgate::cli::ArgumentError);
+    EXPECT_THROW(
+        (void)tailgate::cli::Arguments::Parse({"cert", "--min-validity=bad", "node.example.ts.net"}),
+        tailgate::cli::ArgumentError);
+}

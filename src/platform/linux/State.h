@@ -63,6 +63,7 @@ struct SettingsState
     int FunnelLocalPort = 0;
     int ServePort = 0;
     std::string ServeTarget;
+    bool ServeTls = false;
     int ExposePort = 0;
     std::string TailgateUrl;
     std::uint64_t Revision = 0;
@@ -107,6 +108,10 @@ void WriteSettings(const SettingsState& settings);
 #if TAILGATE_ENABLE_FUNNEL
 [[nodiscard]] std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState();
 void WriteAcmeState(const tailgate::serve::acme::CertificateState& state);
+void WriteCertificateFiles(const std::string& certPath,
+                           const std::string& keyPath,
+                           const std::string& certificatePem,
+                           const std::string& privateKeyPem);
 #endif
 
 #if TAILGATE_ENABLE_HOSTED

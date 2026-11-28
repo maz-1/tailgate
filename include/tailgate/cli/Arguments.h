@@ -20,6 +20,7 @@ enum class Command
     Funnel,
     Serve,
     Expose,
+    Cert,
     Ip,
     WhoIs,
     Netcheck,
@@ -123,9 +124,18 @@ struct FunnelOptions
 struct ServeOptions
 {
     int Port = 80;
+    bool Tls = false;
     std::string Target;
     bool Off = false;
     bool Background = false;
+};
+
+struct CertOptions
+{
+    std::string Domain;
+    std::string CertFile;
+    std::string KeyFile;
+    int MinValidityHours = 720;
 };
 
 struct ExposeOptions
@@ -189,6 +199,7 @@ struct Arguments
     FunnelOptions Funnel;
     ServeOptions Serve;
     ExposeOptions Expose;
+    CertOptions Cert;
     IpOptions Ip;
     WhoIsOptions WhoIs;
     NetcheckOptions Netcheck;

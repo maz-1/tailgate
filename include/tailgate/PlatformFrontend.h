@@ -74,6 +74,7 @@ public:
     virtual int Funnel(const cli::FunnelOptions& options) = 0;
     virtual int Serve(const cli::ServeOptions& options) = 0;
     virtual int Expose(const cli::ExposeOptions& options) = 0;
+    virtual int Cert(const cli::CertOptions& options) = 0;
     [[nodiscard]] virtual tailgate::Status ReadStatus() = 0;
     [[nodiscard]] virtual PingResult
     PingOnce(const std::string& target, int timeoutSeconds, std::uint16_t sequence, bool tsmp) = 0;

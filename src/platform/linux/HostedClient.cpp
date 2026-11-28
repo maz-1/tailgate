@@ -59,7 +59,8 @@ void RunHostedClient(const std::string& url,
                      bool snatSubnetRoutes,
                      bool ssh,
                      int servePort,
-                     const std::string& serveTarget)
+                     const std::string& serveTarget,
+                     bool serveTls)
 {
     const auto proxyRuntime = CurrentProxyRuntime();
     const std::string underlayInterface = DefaultRouteInterface();
@@ -239,10 +240,24 @@ void RunHostedClient(const std::string& url,
         serveConfig =
             tailgate::serve::ParseServeTarget(serveTarget, static_cast<std::uint16_t>(servePort))
                 .value_or(tailgate::serve::ServeConfig{});
+        serveConfig.UseTls = serveTls;
     }
 #else
     (void)servePort;
     (void)serveTarget;
+    (void)serveTls;
+#endif
+#if TAILGATE_ENABLE_FUNNEL
+    std::string certificatePem;
+    std::string privateKeyPem;
+    if (serveConfig.UseTls)
+    {
+        if (const auto cached = ReadAcmeState())
+        {
+            certificatePem = cached->CertificatePem;
+            privateKeyPem = cached->PrivateKeyPem;
+        }
+    }
 #endif
     hostAdapter.Run({.InterfaceName = proxyRuntime.TunInterface,
                      .UnderlayInterface = underlayInterface,
@@ -257,8 +272,13 @@ void RunHostedClient(const std::string& url,
                      .Socks5Server = proxyRuntime.Socks5Server,
                      .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,
                      .Funnel = {},
+#if TAILGATE_ENABLE_FUNNEL
+                     .CertificatePem = certificatePem,
+                     .PrivateKeyPem = privateKeyPem,
+#else
                      .CertificatePem = {},
                      .PrivateKeyPem = {},
+#endif
 #if TAILGATE_ENABLE_SERVE
                      .Serve = serveConfig,
 #endif

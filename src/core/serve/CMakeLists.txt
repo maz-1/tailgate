@@ -8,6 +8,7 @@ if(TAILGATE_ENABLE_FUNNEL)
         HandshakeLimiter.cpp
         PeerApiConnection.cpp
         PeerApiIngress.cpp
+        TlsServer.cpp
     )
 endif()
 

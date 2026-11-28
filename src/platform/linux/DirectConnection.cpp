@@ -82,7 +82,8 @@ void RunDirectConnection(const std::string& authKey,
                          bool snatSubnetRoutes,
                          bool ssh,
                          int servePort,
-                         const std::string& serveTarget)
+                         const std::string& serveTarget,
+                         bool serveTls)
 {
     const auto proxyRuntime = CurrentProxyRuntime();
 #if TAILGATE_ENABLE_FUNNEL
@@ -276,10 +277,39 @@ void RunDirectConnection(const std::string& authKey,
         serveConfig =
             tailgate::serve::ParseServeTarget(serveTarget, static_cast<std::uint16_t>(servePort))
                 .value_or(tailgate::serve::ServeConfig{});
+        serveConfig.UseTls = serveTls;
     }
 #else
     (void)servePort;
     (void)serveTarget;
+    (void)serveTls;
+#endif
+#if TAILGATE_ENABLE_FUNNEL
+    std::string certificatePem = prepared.CertificatePem;
+    std::string privateKeyPem = prepared.PrivateKeyPem;
+#if TAILGATE_ENABLE_SERVE
+    if (serveConfig.UseTls && (certificatePem.empty() || privateKeyPem.empty()))
+    {
+        const std::string certDomain = config.CertDomains().empty() ? config.SelfName()
+                                                                    : config.CertDomains().front();
+        bool usedCache = false;
+        const auto issued = tailgate::ipn::ipnlocal::NodeBootstrap::IssueOrReuseCertificate(
+            control,
+            config,
+            networkInjector.create<tailgate::net::http::Client&>(),
+            networkInjector.create<tailgate::crypto::Certificate&>(),
+            ReadAcmeState(),
+            certDomain,
+            std::chrono::hours(24 * 30),
+            usedCache);
+        if (!usedCache)
+        {
+            WriteAcmeState(issued);
+        }
+        certificatePem = issued.CertificatePem;
+        privateKeyPem = issued.PrivateKeyPem;
+    }
+#endif
 #endif
     hostSession.Run({.InterfaceName = proxyRuntime.TunInterface,
                      .UnderlayInterface = underlayInterface,
@@ -295,8 +325,8 @@ void RunDirectConnection(const std::string& authKey,
                      .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,
 #if TAILGATE_ENABLE_FUNNEL
                      .Funnel = funnel,
-                     .CertificatePem = prepared.CertificatePem,
-                     .PrivateKeyPem = prepared.PrivateKeyPem,
+                     .CertificatePem = certificatePem,
+                     .PrivateKeyPem = privateKeyPem,
 #endif
 #if TAILGATE_ENABLE_SERVE
                      .Serve = serveConfig,

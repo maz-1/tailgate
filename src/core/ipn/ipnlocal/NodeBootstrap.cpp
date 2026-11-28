@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/Strings.h>
 #include <tailgate/ipn/ipnlocal/NodeError.h>
 #if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/acme/Client.h>
@@ -84,6 +85,64 @@ NodeBootstrap::NodeBootstrap(control::client::Connection& control,
 }
 
 #if TAILGATE_ENABLE_FUNNEL
+serve::acme::CertificateState NodeBootstrap::IssueOrReuseCertificate(
+    control::client::Connection& control,
+    const types::netmap::NetworkConfig& network,
+    net::http::Client& http,
+    crypto::Certificate& crypto,
+    const std::optional<serve::acme::CertificateState>& cached,
+    std::string_view domain,
+    std::chrono::hours minimumValidity,
+    bool& usedCache)
+{
+    std::string normalizedDomain = base::ToLower(base::Trim(domain));
+    while (!normalizedDomain.empty() && normalizedDomain.back() == '.')
+    {
+        normalizedDomain.pop_back();
+    }
+    if (!network.HasCapability("https"))
+    {
+        base::Log(base::LogLevel::Error,
+                  "control",
+                  "HTTPS capability is not enabled; capabilities=" + network.CapabilitySummary());
+        throw NodeError(NodeFailure::HttpsUnavailable);
+    }
+    const bool authorized = std::any_of(network.CertDomains().begin(),
+                                        network.CertDomains().end(),
+                                        [&](const std::string& candidate)
+                                        { return base::ToLower(candidate) == normalizedDomain; });
+    if (normalizedDomain.empty() || !authorized)
+    {
+        base::Log(base::LogLevel::Error,
+                  "control",
+                  "control did not authorize an HTTPS certificate for " + normalizedDomain);
+        throw NodeError(NodeFailure::CertificateDenied);
+    }
+
+    if (cached && base::ToLower(cached->Domain) == normalizedDomain &&
+        !cached->CertificatePem.empty() && !cached->PrivateKeyPem.empty() &&
+        crypto.CertificateValidFor(cached->CertificatePem, minimumValidity))
+    {
+        usedCache = true;
+        base::Log(base::LogLevel::Info, "acme", "using cached certificate for " + normalizedDomain);
+        return *cached;
+    }
+
+    usedCache = false;
+    ControlDnsPublisher publisher(control);
+    tailgate::serve::acme::AcmeClient acme(http, crypto, publisher);
+    const std::optional<std::string> accountKey =
+        cached && !cached->AccountPrivateKey.empty()
+            ? std::optional<std::string>(cached->AccountPrivateKey)
+            : std::nullopt;
+    base::Log(base::LogLevel::Info, "acme", "requesting certificate for " + normalizedDomain);
+    const tailgate::serve::acme::Certificate issued = acme.Issue(normalizedDomain, accountKey);
+    return serve::acme::CertificateState{.Domain = normalizedDomain,
+                                         .AccountPrivateKey = acme.AccountPrivateKey(),
+                                         .CertificatePem = issued.CertificatePem,
+                                         .PrivateKeyPem = issued.PrivateKeyPem};
+}
+
 void NodeBootstrap::ConfigureHost(const serve::FunnelConfig& funnel,
                                   control::client::HostInfo& host)
 {
@@ -241,53 +300,23 @@ NodeBootstrap::Start(const std::string& authKey,
         }
 
         std::string certificateDomain = config.SelfName();
-        while (!certificateDomain.empty() && certificateDomain.back() == '.')
-        {
-            certificateDomain.pop_back();
-        }
-        if (std::find(config.CertDomains().begin(),
-                      config.CertDomains().end(),
-                      certificateDomain) == config.CertDomains().end())
-        {
-            tailgate::base::Log(tailgate::base::LogLevel::Error,
-                                "control",
-                                "control did not authorize an HTTPS certificate for " +
-                                    certificateDomain);
-            throw NodeError(NodeFailure::CertificateDenied);
-        }
         constexpr std::chrono::hours RenewalWindow = std::chrono::hours(24 * 30);
-        auto& crypto = m_crypto;
-        std::optional<serve::acme::CertificateState> cached = m_platform.ReadCertificate();
-        if (cached && cached->Domain == certificateDomain &&
-            crypto.CertificateValidFor(cached->CertificatePem, RenewalWindow))
+        const std::optional<serve::acme::CertificateState> cached = m_platform.ReadCertificate();
+        bool usedCache = false;
+        const serve::acme::CertificateState certificate =
+            IssueOrReuseCertificate(control,
+                                    config,
+                                    m_http,
+                                    m_crypto,
+                                    cached,
+                                    certificateDomain,
+                                    RenewalWindow,
+                                    usedCache);
+        funnelCertificatePem = certificate.CertificatePem;
+        funnelPrivateKeyPem = certificate.PrivateKeyPem;
+        if (!usedCache)
         {
-            funnelCertificatePem = cached->CertificatePem;
-            funnelPrivateKeyPem = cached->PrivateKeyPem;
-            tailgate::base::Log(tailgate::base::LogLevel::Info,
-                                "acme",
-                                "using cached certificate for " + certificateDomain);
-        }
-        else
-        {
-            auto& http = m_http;
-            ControlDnsPublisher publisher(control);
-            tailgate::serve::acme::AcmeClient acme(http, crypto, publisher);
-            const std::optional<std::string> accountKey =
-                cached && !cached->AccountPrivateKey.empty()
-                    ? std::optional<std::string>(cached->AccountPrivateKey)
-                    : std::nullopt;
-            tailgate::base::Log(tailgate::base::LogLevel::Info,
-                                "acme",
-                                "requesting certificate for " + certificateDomain);
-            const tailgate::serve::acme::Certificate issued =
-                acme.Issue(certificateDomain, accountKey);
-            funnelCertificatePem = issued.CertificatePem;
-            funnelPrivateKeyPem = issued.PrivateKeyPem;
-            m_platform.WriteCertificate(
-                serve::acme::CertificateState{.Domain = certificateDomain,
-                                              .AccountPrivateKey = acme.AccountPrivateKey(),
-                                              .CertificatePem = funnelCertificatePem,
-                                              .PrivateKeyPem = funnelPrivateKeyPem});
+            m_platform.WriteCertificate(certificate);
         }
     }
 #endif

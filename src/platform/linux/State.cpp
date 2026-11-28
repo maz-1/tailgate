@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <ranges>
@@ -626,6 +627,7 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
     result.DnsName = json.value("DnsName", "");
     result.Key = json.value("Key", "");
     result.Owner = json.value("Owner", "");
+    result.CertDomains = json.value("CertDomains", std::vector<std::string>{});
     result.OperatingSystem = json.value("OS", "");
     result.OperatingSystemVersion = json.value("OSVersion", "");
     result.ClientVersion = json.value("Version", "Tailgate");
@@ -732,6 +734,7 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
         {"DnsName", status.DnsName},
         {"Owner", status.Owner},
         {"Key", status.Key},
+        {"CertDomains", status.CertDomains},
         {"OS", status.OperatingSystem},
         {"OSVersion", status.OperatingSystemVersion},
         {"StunHost", status.StunHost},
@@ -910,6 +913,7 @@ std::optional<SettingsState> ReadSettings()
                          .FunnelLocalPort = json.value("FunnelLocalPort", 0),
                          .ServePort = json.value("ServePort", 0),
                          .ServeTarget = json.value("ServeTarget", ""),
+                         .ServeTls = json.value("ServeTls", false),
                          .ExposePort = json.value("ExposePort", 0),
                          .TailgateUrl = json.value("TailgateUrl", ""),
                          .Revision = json.value("Revision", std::uint64_t{0})};
@@ -954,6 +958,7 @@ void WriteSettings(const SettingsState& settings)
                                        {"FunnelLocalPort", settings.FunnelLocalPort},
                                        {"ServePort", settings.ServePort},
                                        {"ServeTarget", settings.ServeTarget},
+                                       {"ServeTls", settings.ServeTls},
                                        {"ExposePort", settings.ExposePort},
                                        {"TailgateUrl", settings.TailgateUrl},
                                        {"Revision", revision},
@@ -1009,6 +1014,36 @@ void WriteAcmeState(const tailgate::serve::acme::CertificateState& state)
                         "\n",
                     0600,
                     true);
+}
+
+void WriteCertificateFiles(const std::string& certPath,
+                           const std::string& keyPath,
+                           const std::string& certificatePem,
+                           const std::string& privateKeyPem)
+{
+    if (certificatePem.empty() || privateKeyPem.empty())
+    {
+        throw std::runtime_error("certificate or private key PEM is empty");
+    }
+    const auto ensureNewline = [](const std::string& pem)
+    { return (!pem.empty() && pem.back() == '\n') ? pem : pem + "\n"; };
+    const auto writeTarget =
+        [](const std::string& targetPath, const std::string& content, mode_t mode, bool restrictive)
+    {
+        if (targetPath == "-")
+        {
+            std::cout << content << std::flush;
+            return;
+        }
+        const std::filesystem::path parent = std::filesystem::path(targetPath).parent_path();
+        if (!parent.empty())
+        {
+            EnsureDirectoryWithMode(parent.string());
+        }
+        WriteFileAtomic(targetPath, content, mode, restrictive);
+    };
+    writeTarget(certPath, ensureNewline(certificatePem), 0644, false);
+    writeTarget(keyPath, ensureNewline(privateKeyPem), 0600, true);
 }
 #endif
 

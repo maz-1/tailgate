@@ -49,17 +49,17 @@ Key Linux daemon, storage, and resilience flags:
 - DNS (in-TUN `100.100.100.100:53` MagicDNS, split DNS, RFC 8484 DoH over TLS 1.3, and `dnsmasq`/`systemd-resolved` bridges)
 - Subnet Routing & Exit Nodes (`--advertise-routes`, `--advertise-exit-node`, `--accept-routes`, `--snat-subnet-routes`, `--exit-node-allow-lan-access`, `rtnetlink` `table 52`, `nftables`/`iptables` SNAT)
 - Stateful L3/L4 ACL packet filtering & `--shields-up`
-- Tailscale SSH (`--ssh` with `SSHPolicy` ACL authorization) and tailnet HTTP `serve` reverse proxy
+- Tailscale SSH (`--ssh` with `SSHPolicy` ACL authorization) and tailnet HTTP/HTTPS `serve` reverse proxy (`--http`, `--https`, `cert`)
 - Presence
 3. Data & NAT Traversal
 - WireGuard direct (`recvmmsg`/`sendmmsg`, fixed `PacketPool`, under-load cookie replies, IPv6 underlay & STUN)
 - Userspace networking (`--tun=userspace-networking`, SOCKS5 & HTTP outbound proxy listeners)
 - DERP, concurrent Netcheck, NAT-PMP/PCP/UPnP port mapping, symmetric NAT birthday probing, and HTTP proxy `CONNECT`
 - Ping
-- Funnel & Serve (`serve`, `funnel`)
+- Funnel, Serve & TLS Certificates (`serve`, `funnel`, `cert`)
 - Taildrive
 4. Diagnostics & Interface
-- CLI resembling the official `tailscale` client (`up`, `daemon`, `down`, `logout`, `switch`, `status`, `ping`, `set`, `funnel`, `serve`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`).
+- CLI resembling the official `tailscale` client (`up`, `daemon`, `down`, `logout`, `switch`, `status`, `ping`, `set`, `funnel`, `serve`, `cert`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`).
 
 ## Limitations
 
