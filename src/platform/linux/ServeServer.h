@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -50,6 +51,9 @@ private:
     UniqueFd m_wakeWrite;
     std::uint16_t m_listenPort = 0;
     std::atomic<bool> m_stopping{false};
+    std::mutex m_clientsMutex;
+    std::condition_variable m_clientsIdle;
+    std::size_t m_activeClients = 0;
     std::jthread m_worker;
 };
 

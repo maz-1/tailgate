@@ -86,6 +86,10 @@ void ResetStorageForTesting();
 [[nodiscard]] std::string RuntimeDirectory();
 [[nodiscard]] std::string LocalApiSocketPath();
 [[nodiscard]] bool IsMemoryStateEnabled();
+[[nodiscard]] bool IsValidProfileName(std::string_view name) noexcept;
+[[nodiscard]] std::string ActiveProfileName();
+[[nodiscard]] std::vector<std::string> ListProfiles();
+void SwitchProfile(std::string_view name);
 
 [[nodiscard]] std::string EncodeDaemonStatusJson(const DaemonStatus& status);
 [[nodiscard]] std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded);

@@ -23,6 +23,7 @@ struct ServeConfig
                                                       std::string_view clientIp,
                                                       std::string_view proto,
                                                       std::string_view tailscaleUserLogin,
-                                                      std::string_view tailscaleUserName);
+                                                      std::string_view tailscaleUserName,
+                                                      std::string_view targetBasePath = "/");
 
 } // namespace tailgate::serve

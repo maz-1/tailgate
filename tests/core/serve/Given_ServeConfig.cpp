@@ -54,3 +54,23 @@ TEST(Given_ServeConfig, When_RewritingForwardedHttpRequest_Then_IdentityHeadersA
     EXPECT_NE(rewritten.find("Tailscale-User-Name: Alice Example\r\n"), std::string::npos);
     EXPECT_NE(rewritten.find("Accept: */*\r\n"), std::string::npos);
 }
+
+TEST(Given_ServeConfig, When_TargetBasePathIsSet_Then_RequestUriPrefixIsPrepended)
+{
+    const std::string raw =
+        "GET /health?verbose=1 HTTP/1.1\r\n"
+        "Host: gw.tailnet.ts.net\r\n\r\n";
+
+    const std::string prefixed = RewriteForwardedHttpRequest(
+        raw, "100.64.0.2", "http", "bob@example.com", "Bob", "/api");
+    EXPECT_TRUE(prefixed.starts_with("GET /api/health?verbose=1 HTTP/1.1\r\n"));
+
+    const std::string rootReq = RewriteForwardedHttpRequest(
+        "GET / HTTP/1.1\r\nHost: gw.tailnet.ts.net\r\n\r\n",
+        "100.64.0.2",
+        "http",
+        {},
+        {},
+        "/api/");
+    EXPECT_TRUE(rootReq.starts_with("GET /api HTTP/1.1\r\n"));
+}

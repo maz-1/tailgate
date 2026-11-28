@@ -81,6 +81,9 @@ public:
     [[nodiscard]] virtual NetcheckReport Netcheck(bool verbose) = 0;
     [[nodiscard]] virtual std::optional<std::string> ReadHealthJson() = 0;
     [[nodiscard]] virtual std::optional<std::string> ReadMetrics() = 0;
+    [[nodiscard]] virtual std::string ActiveProfile() = 0;
+    [[nodiscard]] virtual std::vector<std::string> ListProfiles() = 0;
+    virtual int SwitchProfile(const std::string& name) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IPlatformFrontend> CreateFrontend();

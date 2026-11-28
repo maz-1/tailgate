@@ -766,6 +766,32 @@ int RunBugReport(platform::IPlatformFrontend& frontend)
     return 0;
 }
 
+int RunSwitch(platform::IPlatformFrontend& frontend, const cli::SwitchOptions& options)
+{
+    if (options.List)
+    {
+        const std::string active = frontend.ActiveProfile();
+        const std::vector<std::string> profiles = frontend.ListProfiles();
+        if (options.Json)
+        {
+            std::cout << nlohmann::json({{"active", active}, {"profiles", profiles}}).dump(2)
+                      << "\n";
+            return 0;
+        }
+        for (const std::string& profile : profiles)
+        {
+            std::cout << std::format("{} {}\n", profile == active ? '*' : ' ', profile);
+        }
+        return 0;
+    }
+    const int rc = frontend.SwitchProfile(options.Profile);
+    if (rc == 0)
+    {
+        std::cout << std::format("Switched active Tailgate profile to '{}'.\n", options.Profile);
+    }
+    return rc;
+}
+
 } // namespace
 
 int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
@@ -837,6 +863,8 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return RunExitNodeList(frontend, arguments.ExitNodeList);
         case cli::Command::BugReport:
             return RunBugReport(frontend);
+        case cli::Command::Switch:
+            return RunSwitch(frontend, arguments.Switch);
         case cli::Command::Help:
             std::cout << (arguments.HelpOutput.empty() ? cli::Arguments::HelpText()
                                                        : arguments.HelpOutput);
@@ -854,6 +882,32 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
         return 1;
     }
     return 0;
+}
+
+int RunSwitch(platform::IPlatformFrontend& frontend, const cli::SwitchOptions& options)
+{
+    if (options.List)
+    {
+        const std::string active = frontend.ActiveProfile();
+        const std::vector<std::string> profiles = frontend.ListProfiles();
+        if (options.Json)
+        {
+            std::cout << nlohmann::json({{"active", active}, {"profiles", profiles}}).dump(2)
+                      << "\n";
+            return 0;
+        }
+        for (const std::string& profile : profiles)
+        {
+            std::cout << std::format("{} {}\n", profile == active ? '*' : ' ', profile);
+        }
+        return 0;
+    }
+    const int rc = frontend.SwitchProfile(options.Profile);
+    if (rc == 0)
+    {
+        std::cout << std::format("Switched active Tailgate profile to '{}'.\n", options.Profile);
+    }
+    return rc;
 }
 
 } // namespace tailgate

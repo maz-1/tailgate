@@ -28,6 +28,7 @@ enum class Command
     Version,
     ExitNodeList,
     BugReport,
+    Switch,
     Help,
 };
 
@@ -170,6 +171,13 @@ struct ExitNodeListOptions
     bool Json = false;
 };
 
+struct SwitchOptions
+{
+    std::string Profile;
+    bool List = false;
+    bool Json = false;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -187,6 +195,7 @@ struct Arguments
     HealthOptions Health;
     VersionOptions Version;
     ExitNodeListOptions ExitNodeList;
+    SwitchOptions Switch;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

@@ -95,13 +95,44 @@ std::string RewriteForwardedHttpRequest(std::string_view rawHttpHead,
                                         std::string_view clientIp,
                                         std::string_view proto,
                                         std::string_view tailscaleUserLogin,
-                                        std::string_view tailscaleUserName)
+                                        std::string_view tailscaleUserName,
+                                        std::string_view targetBasePath)
 {
     const std::size_t firstLineEnd = rawHttpHead.find("\r\n");
     const std::string_view requestLine =
         firstLineEnd == std::string_view::npos ? rawHttpHead : rawHttpHead.substr(0, firstLineEnd);
 
-    std::string result(requestLine);
+    std::string result;
+    const std::size_t firstSpace = requestLine.find(' ');
+    const std::size_t secondSpace =
+        firstSpace == std::string_view::npos ? std::string_view::npos : requestLine.find(' ', firstSpace + 1);
+    const std::string_view cleanBase = tailgate::base::Trim(targetBasePath);
+    if (!cleanBase.empty() && cleanBase != "/" && firstSpace != std::string_view::npos &&
+        secondSpace != std::string_view::npos && secondSpace > firstSpace + 1)
+    {
+        const std::string_view method = requestLine.substr(0, firstSpace);
+        const std::string_view target =
+            requestLine.substr(firstSpace + 1, secondSpace - firstSpace - 1);
+        const std::string_view rest = requestLine.substr(secondSpace);
+        std::string_view prefix = cleanBase;
+        while (prefix.size() > 1 && prefix.back() == '/')
+        {
+            prefix.remove_suffix(1);
+        }
+        if (target.starts_with('/') && !target.starts_with(prefix))
+        {
+            const std::string_view suffix = target == "/" ? std::string_view{} : target;
+            result = std::format("{} {}{}{}", method, prefix, suffix, rest);
+        }
+        else
+        {
+            result = std::string(requestLine);
+        }
+    }
+    else
+    {
+        result = std::string(requestLine);
+    }
     result += "\r\n";
 
     if (firstLineEnd != std::string_view::npos)

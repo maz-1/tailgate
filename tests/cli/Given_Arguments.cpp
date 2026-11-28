@@ -485,3 +485,21 @@ TEST(Given_Arguments, When_ParsingVersionExitNodeListAndBugReport_Then_CommandsS
     const auto bugreport = tailgate::cli::Arguments::Parse({"bugreport"});
     EXPECT_EQ(bugreport.SelectedCommand, tailgate::cli::Command::BugReport);
 }
+
+TEST(Given_Arguments, When_ParsingSwitchCommand_Then_ProfileOrListIsValidated)
+{
+    const auto listProfiles = tailgate::cli::Arguments::Parse({"switch", "--list", "--json"});
+    EXPECT_EQ(listProfiles.SelectedCommand, tailgate::cli::Command::Switch);
+    EXPECT_TRUE(listProfiles.Switch.List);
+    EXPECT_TRUE(listProfiles.Switch.Json);
+
+    const auto switchWork = tailgate::cli::Arguments::Parse({"switch", "work"});
+    EXPECT_EQ(switchWork.SelectedCommand, tailgate::cli::Command::Switch);
+    EXPECT_FALSE(switchWork.Switch.List);
+    EXPECT_EQ(switchWork.Switch.Profile, "work");
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"switch"}),
+                 tailgate::cli::ArgumentError);
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"switch", "--list", "work"}),
+                 tailgate::cli::ArgumentError);
+}

@@ -670,6 +670,24 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         {
             result.SelectedCommand = Command::BugReport;
         });
+
+    CLI::App* sw = app.add_subcommand("switch", "Switch between Tailgate identity profiles");
+    sw->add_option("profile", result.Switch.Profile, "Profile name to switch to");
+    sw->add_flag("--list", result.Switch.List, "List available Tailgate profiles");
+    sw->add_flag("--json", result.Switch.Json, "Output JSON (with --list)");
+    sw->callback(
+        [&result]()
+        {
+            if (!result.Switch.List && result.Switch.Profile.empty())
+            {
+                throw CLI::ValidationError("specify a profile name or --list");
+            }
+            if (result.Switch.List && !result.Switch.Profile.empty())
+            {
+                throw CLI::ValidationError("--list cannot be combined with a profile name");
+            }
+            result.SelectedCommand = Command::Switch;
+        });
 }
 
 } // namespace

@@ -198,6 +198,8 @@ void ServeServer::Stop() noexcept
         m_worker.join();
     }
     m_listenFd.Reset();
+    std::unique_lock lock(m_clientsMutex);
+    m_clientsIdle.wait(lock, [this]() { return m_activeClients == 0; });
 }
 
 std::pair<std::string, std::string> ServeServer::LookupPeer(const std::string& remoteIp)
@@ -270,8 +272,29 @@ void ServeServer::RunAcceptLoop()
                 break;
             }
             std::string remoteIp = IpFromSockaddr(ss);
-            std::thread([this, fd = std::move(client), ip = std::move(remoteIp)]() mutable
-                        { HandleClient(std::move(fd), ip); })
+            {
+                std::lock_guard lock(m_clientsMutex);
+                ++m_activeClients;
+            }
+            std::thread(
+                [this, fd = std::move(client), ip = std::move(remoteIp)]() mutable
+                {
+                    struct ActiveGuard
+                    {
+                        std::mutex& Mutex;
+                        std::condition_variable& Idle;
+                        std::size_t& Count;
+                        ~ActiveGuard()
+                        {
+                            std::lock_guard lock(Mutex);
+                            if (--Count == 0)
+                            {
+                                Idle.notify_all();
+                            }
+                        }
+                    } guard{m_clientsMutex, m_clientsIdle, m_activeClients};
+                    HandleClient(std::move(fd), ip);
+                })
                 .detach();
         }
     }
@@ -316,7 +339,12 @@ void ServeServer::HandleClient(UniqueFd clientFd, std::string remoteIp)
 
     const auto [userLogin, userName] = LookupPeer(remoteIp);
     const std::string rewritten = serve::RewriteForwardedHttpRequest(
-        std::string_view(request.data(), headerEnd), remoteIp, "http", userLogin, userName);
+        std::string_view(request.data(), headerEnd),
+        remoteIp,
+        "http",
+        userLogin,
+        userName,
+        m_config.PathPrefix);
     if (!WriteAll(backend.Fd,
                   std::span<const std::uint8_t>(
                       reinterpret_cast<const std::uint8_t*>(rewritten.data()), rewritten.size())))

@@ -566,6 +566,22 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                 machineKey = currentIdentity->MachinePrivateKey;
                 nodePrivateKey = currentIdentity->NodePrivateKey;
                 discoPrivateKey = currentIdentity->DiscoPrivateKey;
+                pendingAuthKey = currentIdentity->RegistrationComplete ? std::string{} : authKey;
+            }
+            else
+            {
+                tailgate::linux_frontend::IdentityState freshIdentity{
+                    .MachinePrivateKey = tailgate::crypto::GeneratePrivateKey(),
+                    .NodePrivateKey = tailgate::crypto::GeneratePrivateKey(),
+                    .DiscoPrivateKey = tailgate::crypto::GeneratePrivateKey(),
+                    .Hostname = settings && !settings->Hostname.empty() ? settings->Hostname
+                                                                         : host.Hostname(),
+                };
+                tailgate::linux_frontend::WriteIdentity(freshIdentity);
+                machineKey = freshIdentity.MachinePrivateKey;
+                nodePrivateKey = freshIdentity.NodePrivateKey;
+                discoPrivateKey = freshIdentity.DiscoPrivateKey;
+                pendingAuthKey = authKey;
             }
             if (settings && !settings->Hostname.empty())
             {
@@ -1637,6 +1653,30 @@ public:
     std::optional<std::string> ReadMetrics() override
     {
         return tailgate::linux_frontend::TryReadLocalApiMetrics();
+    }
+
+    std::string ActiveProfile() override
+    {
+        return tailgate::linux_frontend::ActiveProfileName();
+    }
+
+    std::vector<std::string> ListProfiles() override
+    {
+        return tailgate::linux_frontend::ListProfiles();
+    }
+
+    int SwitchProfile(const std::string& name) override
+    {
+        tailgate::linux_frontend::SwitchProfile(name);
+        if (!tailgate::linux_frontend::TryRequestLocalApiReload())
+        {
+            const tailgate::linux_frontend::DaemonStatus status = ReadStatus();
+            if (status.ProcessId > 0 && tailgate::linux_frontend::IsProcessRunning(status.ProcessId))
+            {
+                ReloadDaemon(static_cast<pid_t>(status.ProcessId));
+            }
+        }
+        return 0;
     }
 };
 

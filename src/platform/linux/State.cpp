@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <ranges>
 #include <stdexcept>
@@ -26,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/Strings.h>
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/net/dns/ResolverConfig.h>
 
@@ -41,7 +43,6 @@ std::atomic<std::uint64_t> VolatileWrites{0};
 
 struct InMemoryProfileState
 {
-    std::mutex Mutex;
     std::optional<IdentityState> Identity;
     std::optional<SettingsState> Settings;
 #if TAILGATE_ENABLE_FUNNEL
@@ -50,6 +51,46 @@ struct InMemoryProfileState
 #if TAILGATE_ENABLE_HOSTED
     std::optional<RelaySessionState> RelaySession;
 #endif
+};
+
+struct InMemoryProfileStore
+{
+    std::mutex Mutex;
+    std::string ActiveProfile = "default";
+    std::map<std::string, InMemoryProfileState> Profiles;
+};
+
+InMemoryProfileStore& MemoryStore()
+{
+    static InMemoryProfileStore store;
+    return store;
+}
+
+std::string ActiveMemoryProfileLocked(InMemoryProfileStore& store)
+{
+    if (store.ActiveProfile.empty())
+    {
+        store.ActiveProfile = "default";
+    }
+    return store.ActiveProfile;
+}
+
+class LockedMemoryProfile final
+{
+public:
+    LockedMemoryProfile() : m_lock(MemoryStore().Mutex)
+    {
+        m_profile = &MemoryStore().Profiles[ActiveMemoryProfileLocked(MemoryStore())];
+    }
+
+    InMemoryProfileState* operator->() noexcept
+    {
+        return m_profile;
+    }
+
+private:
+    std::lock_guard<std::mutex> m_lock;
+    InMemoryProfileState* m_profile = nullptr;
 };
 
 std::mutex& StorageConfigMutex()
@@ -70,16 +111,45 @@ ProxyRuntimeConfig& ActiveProxyRuntime()
     return config;
 }
 
-InMemoryProfileState& MemoryProfile()
+InMemoryProfileStore& MemoryStoreRef()
 {
-    static InMemoryProfileState state;
-    return state;
+    return MemoryStore();
 }
 
 std::string EnvOrEmpty(const char* name)
 {
     const char* value = std::getenv(name);
     return (value != nullptr && value[0] != '\0') ? std::string(value) : std::string{};
+}
+
+std::string BaseStateDirectory()
+{
+    {
+        std::lock_guard lock(StorageConfigMutex());
+        if (!ActiveStorageConfig().StateDir.empty())
+        {
+            return ActiveStorageConfig().StateDir;
+        }
+    }
+    if (const std::string envDir = EnvOrEmpty("TAILGATE_STATE_DIR"); !envDir.empty())
+    {
+        return envDir;
+    }
+    if (const std::string home = EnvOrEmpty("HOME"); !home.empty())
+    {
+        return home + "/.tailgate";
+    }
+    return "/var/lib/tailgate";
+}
+
+std::string ActiveProfilePath()
+{
+    return BaseStateDirectory() + "/active-profile";
+}
+
+std::string ProfilesRootDirectory()
+{
+    return BaseStateDirectory() + "/profiles";
 }
 
 std::string DefaultRuntimeSubdir()
@@ -369,16 +439,10 @@ void ResetStorageForTesting()
         ActiveProxyRuntime() = ProxyRuntimeConfig{};
     }
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.Identity.reset();
-        memory.Settings.reset();
-#if TAILGATE_ENABLE_FUNNEL
-        memory.Acme.reset();
-#endif
-#if TAILGATE_ENABLE_HOSTED
-        memory.RelaySession.reset();
-#endif
+        auto& store = MemoryStoreRef();
+        std::lock_guard lock(store.Mutex);
+        store.ActiveProfile = "default";
+        store.Profiles.clear();
     }
 }
 
@@ -394,24 +458,103 @@ bool IsMemoryStateEnabled()
     return EnvOrEmpty("TAILGATE_STATE") == "mem:";
 }
 
-std::string StateDirectory()
+bool IsValidProfileName(std::string_view name) noexcept
 {
+    if (name.empty() || name.size() > 64 || name == "." || name == "..")
     {
-        std::lock_guard lock(StorageConfigMutex());
-        if (!ActiveStorageConfig().StateDir.empty())
+        return false;
+    }
+    return std::ranges::all_of(name,
+                               [](unsigned char ch)
+                               {
+                                   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                                          (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                                          ch == '.';
+                               });
+}
+
+std::string ActiveProfileName()
+{
+    if (IsMemoryStateEnabled())
+    {
+        auto& store = MemoryStoreRef();
+        std::lock_guard lock(store.Mutex);
+        return ActiveMemoryProfileLocked(store);
+    }
+    const std::optional<std::string> stored = TryReadFile(ActiveProfilePath());
+    if (!stored)
+    {
+        return "default";
+    }
+    const std::string trimmed = std::string(tailgate::base::Trim(*stored));
+    return IsValidProfileName(trimmed) ? trimmed : std::string("default");
+}
+
+std::vector<std::string> ListProfiles()
+{
+    std::vector<std::string> profiles{"default"};
+    if (IsMemoryStateEnabled())
+    {
+        auto& store = MemoryStoreRef();
+        std::lock_guard lock(store.Mutex);
+        for (const auto& [name, _] : store.Profiles)
         {
-            return ActiveStorageConfig().StateDir;
+            if (name != "default" && IsValidProfileName(name))
+            {
+                profiles.push_back(name);
+            }
+        }
+        std::sort(profiles.begin() + 1, profiles.end());
+        return profiles;
+    }
+    std::error_code ignored;
+    if (std::filesystem::is_directory(ProfilesRootDirectory(), ignored))
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(ProfilesRootDirectory(), ignored))
+        {
+            if (!entry.is_directory(ignored))
+            {
+                continue;
+            }
+            const std::string name = entry.path().filename().string();
+            if (name != "default" && IsValidProfileName(name))
+            {
+                profiles.push_back(name);
+            }
         }
     }
-    if (const std::string envDir = EnvOrEmpty("TAILGATE_STATE_DIR"); !envDir.empty())
+    std::sort(profiles.begin() + 1, profiles.end());
+    return profiles;
+}
+
+void SwitchProfile(std::string_view name)
+{
+    const std::string_view normalized = tailgate::base::Trim(name);
+    if (!IsValidProfileName(normalized))
     {
-        return envDir;
+        throw std::invalid_argument("invalid Tailgate profile name");
     }
-    if (const std::string home = EnvOrEmpty("HOME"); !home.empty())
+    if (IsMemoryStateEnabled())
     {
-        return home + "/.tailgate";
+        auto& store = MemoryStoreRef();
+        std::lock_guard lock(store.Mutex);
+        store.ActiveProfile = std::string(normalized);
+        (void)store.Profiles[store.ActiveProfile];
+        return;
     }
-    return "/var/lib/tailgate";
+    EnsureDirectoryWithMode(BaseStateDirectory());
+    WriteFileAtomic(ActiveProfilePath(), std::string(normalized) + "\n", 0600, true);
+    if (normalized != "default")
+    {
+        EnsureDirectoryWithMode(ProfilesRootDirectory() + "/" + std::string(normalized));
+    }
+}
+
+std::string StateDirectory()
+{
+    const std::string baseDir = BaseStateDirectory();
+    const std::string profile = ActiveProfileName();
+    return (profile.empty() || profile == "default") ? baseDir : baseDir + "/profiles/" + profile;
 }
 
 std::string RuntimeDirectory()
@@ -630,9 +773,8 @@ std::optional<IdentityState> ReadIdentity()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        return memory.Identity;
+        LockedMemoryProfile memory;
+        return memory->Identity;
     }
     std::ifstream stream(IdentityPath());
     if (!stream)
@@ -675,9 +817,8 @@ void WriteIdentity(const IdentityState& identity)
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.Identity = identity;
+        LockedMemoryProfile memory;
+        memory->Identity = identity;
         return;
     }
     EnsureStateDirectory();
@@ -701,15 +842,14 @@ void RemoveProfileState()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.Identity.reset();
-        memory.Settings.reset();
+        LockedMemoryProfile memory;
+        memory->Identity.reset();
+        memory->Settings.reset();
 #if TAILGATE_ENABLE_FUNNEL
-        memory.Acme.reset();
+        memory->Acme.reset();
 #endif
 #if TAILGATE_ENABLE_HOSTED
-        memory.RelaySession.reset();
+        memory->RelaySession.reset();
 #endif
         return;
     }
@@ -738,9 +878,8 @@ std::optional<SettingsState> ReadSettings()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        return memory.Settings;
+        LockedMemoryProfile memory;
+        return memory->Settings;
     }
     std::ifstream stream(SettingsPath());
     if (!stream)
@@ -780,12 +919,11 @@ void WriteSettings(const SettingsState& settings)
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
+        LockedMemoryProfile memory;
         SettingsState next = settings;
-        next.Revision = memory.Settings ? std::max(next.Revision, memory.Settings->Revision + 1)
-                                        : std::max(next.Revision, std::uint64_t{1});
-        memory.Settings = std::move(next);
+        next.Revision = memory->Settings ? std::max(next.Revision, memory->Settings->Revision + 1)
+                                         : std::max(next.Revision, std::uint64_t{1});
+        memory->Settings = std::move(next);
         return;
     }
     EnsureStateDirectory();
@@ -831,9 +969,8 @@ std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        return memory.Acme;
+        LockedMemoryProfile memory;
+        return memory->Acme;
     }
     std::ifstream stream(AcmePath());
     if (!stream)
@@ -858,9 +995,8 @@ void WriteAcmeState(const tailgate::serve::acme::CertificateState& state)
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.Acme = state;
+        LockedMemoryProfile memory;
+        memory->Acme = state;
         return;
     }
     EnsureStateDirectory();
@@ -881,9 +1017,8 @@ std::optional<RelaySessionState> ReadRelaySession()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        return memory.RelaySession;
+        LockedMemoryProfile memory;
+        return memory->RelaySession;
     }
     std::ifstream stream(RelaySessionPath());
     if (!stream)
@@ -917,9 +1052,8 @@ void WriteRelaySession(const RelaySessionState& state)
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.RelaySession = state;
+        LockedMemoryProfile memory;
+        memory->RelaySession = state;
         return;
     }
     EnsureStateDirectory();
@@ -939,9 +1073,8 @@ void RemoveRelaySession()
 {
     if (IsMemoryStateEnabled())
     {
-        auto& memory = MemoryProfile();
-        std::lock_guard lock(memory.Mutex);
-        memory.RelaySession.reset();
+        LockedMemoryProfile memory;
+        memory->RelaySession.reset();
         return;
     }
     std::error_code error;

@@ -370,3 +370,43 @@ TEST(Given_State, When_SteadyStateStatusUpdates_Then_NoDurableFlashWrites)
     tailgate::linux_frontend::ResetStorageForTesting();
     tailgate::linux_frontend::ResetWriteCountersForTesting();
 }
+
+TEST(Given_State, When_SwitchingBetweenNamedProfiles_Then_IdentitiesAndSettingsAreIsolated)
+{
+    tailgate::test::LinuxTestHome home("linux-profile-switch");
+    const auto baseDir = (home.Path() / "state").string();
+    tailgate::linux_frontend::ConfigureStorage(tailgate::linux_frontend::StorageConfig{
+        .StateDir = baseDir,
+        .RunDir = (home.Path() / "run").string(),
+        .SocketPath = {},
+        .MemoryState = false,
+    });
+
+    EXPECT_EQ(tailgate::linux_frontend::ActiveProfileName(), "default");
+    EXPECT_EQ(tailgate::linux_frontend::ListProfiles(), (std::vector<std::string>{"default"}));
+
+    tailgate::linux_frontend::SettingsState defaultSettings;
+    defaultSettings.Hostname = "home-gw";
+    tailgate::linux_frontend::WriteSettings(defaultSettings);
+
+    tailgate::linux_frontend::SwitchProfile("work");
+    EXPECT_EQ(tailgate::linux_frontend::ActiveProfileName(), "work");
+    EXPECT_FALSE(tailgate::linux_frontend::ReadSettings().has_value());
+    tailgate::linux_frontend::SettingsState workSettings;
+    workSettings.Hostname = "work-node";
+    tailgate::linux_frontend::WriteSettings(workSettings);
+
+    const auto profiles = tailgate::linux_frontend::ListProfiles();
+    EXPECT_EQ(profiles, (std::vector<std::string>{"default", "work"}));
+
+    tailgate::linux_frontend::SwitchProfile("default");
+    ASSERT_TRUE(tailgate::linux_frontend::ReadSettings().has_value());
+    EXPECT_EQ(tailgate::linux_frontend::ReadSettings()->Hostname, "home-gw");
+
+    tailgate::linux_frontend::SwitchProfile("work");
+    ASSERT_TRUE(tailgate::linux_frontend::ReadSettings().has_value());
+    EXPECT_EQ(tailgate::linux_frontend::ReadSettings()->Hostname, "work-node");
+
+    EXPECT_THROW(tailgate::linux_frontend::SwitchProfile("../escape"), std::invalid_argument);
+    tailgate::linux_frontend::ResetStorageForTesting();
+}
