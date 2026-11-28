@@ -10,31 +10,34 @@ using tailgate::linux_frontend::BuildNftablesSnatScript;
 
 TEST(Given_GatewayForwarding, When_GeneratingNftablesSnatScript_Then_MatchesRequestedModes)
 {
-    const std::string disabled = BuildNftablesSnatScript("tailscale0", "eth0", false, false);
+    const std::string disabled = BuildNftablesSnatScript("tailscale0", false, false);
     EXPECT_NE(disabled.find("delete table inet tailgate"), std::string::npos);
 
-    const std::string subnetSnat = BuildNftablesSnatScript("tailscale0", "eth0", true, false);
+    const std::string subnetSnat = BuildNftablesSnatScript("tailscale0", true, false);
     EXPECT_NE(subnetSnat.find("iifname \"tailscale0\" accept"), std::string::npos);
-    EXPECT_NE(subnetSnat.find("iifname \"tailscale0\" oifname \"eth0\" masquerade"),
+    EXPECT_NE(subnetSnat.find("iifname \"tailscale0\" oifname != \"tailscale0\" masquerade"),
               std::string::npos);
 
-    const std::string exitOnly = BuildNftablesSnatScript("tailscale0", "eth0", false, true);
+    const std::string exitOnly = BuildNftablesSnatScript("tailscale0", false, true);
     EXPECT_NE(exitOnly.find("iifname \"tailscale0\" accept"), std::string::npos);
     EXPECT_EQ(exitOnly.find("masquerade"), std::string::npos);
 }
 
 TEST(Given_GatewayForwarding, When_GeneratingIptablesCommands_Then_IncludesForwardAndNatRules)
 {
-    EXPECT_TRUE(BuildIptablesSnatCommands("tailscale0", "eth0", false, false).empty());
+    EXPECT_TRUE(BuildIptablesSnatCommands("tailscale0", false, false).empty());
 
-    const auto cmds = BuildIptablesSnatCommands("tailscale0", "eth0", true, true);
+    const auto cmds = BuildIptablesSnatCommands("tailscale0", true, true);
     ASSERT_EQ(cmds.size(), 6U);
     EXPECT_EQ(cmds[0],
-              (std::vector<std::string>{"iptables", "-C", "FORWARD", "-i", "tailscale0", "-j", "ACCEPT"}));
+              (std::vector<std::string>{
+                  "iptables", "-C", "FORWARD", "-i", "tailscale0", "-j", "ACCEPT"}));
     EXPECT_EQ(cmds[2],
-              (std::vector<std::string>{
-                  "iptables", "-t", "nat", "-C", "POSTROUTING", "-i", "tailscale0", "-o", "eth0", "-j", "MASQUERADE"}));
+              (std::vector<std::string>{"iptables", "-t", "nat", "-C", "POSTROUTING", "-i",
+                                        "tailscale0", "!", "-o", "tailscale0", "-j",
+                                        "MASQUERADE"}));
     EXPECT_EQ(cmds[4],
-              (std::vector<std::string>{
-                  "ip6tables", "-t", "nat", "-C", "POSTROUTING", "-i", "tailscale0", "-o", "eth0", "-j", "MASQUERADE"}));
+              (std::vector<std::string>{"ip6tables", "-t", "nat", "-C", "POSTROUTING", "-i",
+                                        "tailscale0", "!", "-o", "tailscale0", "-j",
+                                        "MASQUERADE"}));
 }

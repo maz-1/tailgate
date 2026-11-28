@@ -99,7 +99,6 @@ void TryEnableIpForwarding() noexcept
 } // namespace
 
 std::string BuildNftablesSnatScript(std::string_view tunInterface,
-                                    std::string_view underlayInterface,
                                     bool snatSubnetRoutes,
                                     bool advertiseExitNode)
 {
@@ -122,12 +121,14 @@ std::string BuildNftablesSnatScript(std::string_view tunInterface,
         script += std::format(
             "add rule inet tailgate forward oifname \"{}\" ct state related,established accept\n",
             tunInterface);
-        if (!underlayInterface.empty() && snatSubnetRoutes)
+        if (snatSubnetRoutes)
         {
+            // Subnet routes can egress any interface (LAN, WAN), so masquerade everything that
+            // leaves the tunnel instead of only the default-route underlay.
             script += std::format(
-                "add rule inet tailgate postrouting iifname \"{}\" oifname \"{}\" masquerade\n",
+                "add rule inet tailgate postrouting iifname \"{}\" oifname != \"{}\" masquerade\n",
                 tunInterface,
-                underlayInterface);
+                tunInterface);
         }
     }
     return script;
@@ -135,7 +136,6 @@ std::string BuildNftablesSnatScript(std::string_view tunInterface,
 
 std::vector<std::vector<std::string>>
 BuildIptablesSnatCommands(std::string_view tunInterface,
-                          std::string_view underlayInterface,
                           bool snatSubnetRoutes,
                           bool advertiseExitNode)
 {
@@ -148,7 +148,7 @@ BuildIptablesSnatCommands(std::string_view tunInterface,
         {"iptables", "-C", "FORWARD", "-i", std::string(tunInterface), "-j", "ACCEPT"});
     commands.push_back(
         {"iptables", "-A", "FORWARD", "-i", std::string(tunInterface), "-j", "ACCEPT"});
-    if (!underlayInterface.empty() && snatSubnetRoutes)
+    if (snatSubnetRoutes)
     {
         for (const char* tool : {"iptables", "ip6tables"})
         {
@@ -159,8 +159,9 @@ BuildIptablesSnatCommands(std::string_view tunInterface,
                                 "POSTROUTING",
                                 "-i",
                                 std::string(tunInterface),
+                                "!",
                                 "-o",
-                                std::string(underlayInterface),
+                                std::string(tunInterface),
                                 "-j",
                                 "MASQUERADE"});
             commands.push_back({tool,
@@ -170,8 +171,9 @@ BuildIptablesSnatCommands(std::string_view tunInterface,
                                 "POSTROUTING",
                                 "-i",
                                 std::string(tunInterface),
+                                "!",
                                 "-o",
-                                std::string(underlayInterface),
+                                std::string(tunInterface),
                                 "-j",
                                 "MASQUERADE"});
         }
@@ -185,7 +187,6 @@ GatewayForwarding::~GatewayForwarding()
 }
 
 void GatewayForwarding::Apply(const std::string& tunInterface,
-                              const std::string& underlayInterface,
                               bool advertiseRoutes,
                               bool advertiseExitNode,
                               bool snatSubnetRoutes)
@@ -197,10 +198,9 @@ void GatewayForwarding::Apply(const std::string& tunInterface,
     }
     TryEnableIpForwarding();
     m_tunInterface = tunInterface;
-    m_underlayInterface = underlayInterface;
 
     const std::string nftScript =
-        BuildNftablesSnatScript(tunInterface, underlayInterface, snatSubnetRoutes, advertiseExitNode);
+        BuildNftablesSnatScript(tunInterface, snatSubnetRoutes, advertiseExitNode);
     if (RunProcess({"nft", "-f", "-"}, nftScript))
     {
         m_active = true;
@@ -208,8 +208,8 @@ void GatewayForwarding::Apply(const std::string& tunInterface,
         return;
     }
 
-    const auto commands = BuildIptablesSnatCommands(
-        tunInterface, underlayInterface, snatSubnetRoutes, advertiseExitNode);
+    const auto commands =
+        BuildIptablesSnatCommands(tunInterface, snatSubnetRoutes, advertiseExitNode);
     for (std::size_t index = 0; index + 1 < commands.size(); index += 2)
     {
         if (!RunProcess(commands[index]))
@@ -238,22 +238,20 @@ void GatewayForwarding::Cleanup() noexcept
     else if (!m_tunInterface.empty())
     {
         (void)RunProcess({"iptables", "-D", "FORWARD", "-i", m_tunInterface, "-j", "ACCEPT"});
-        if (!m_underlayInterface.empty())
+        for (const char* tool : {"iptables", "ip6tables"})
         {
-            for (const char* tool : {"iptables", "ip6tables"})
-            {
-                (void)RunProcess({tool,
-                                  "-t",
-                                  "nat",
-                                  "-D",
-                                  "POSTROUTING",
-                                  "-i",
-                                  m_tunInterface,
-                                  "-o",
-                                  m_underlayInterface,
-                                  "-j",
-                                  "MASQUERADE"});
-            }
+            (void)RunProcess({tool,
+                              "-t",
+                              "nat",
+                              "-D",
+                              "POSTROUTING",
+                              "-i",
+                              m_tunInterface,
+                              "!",
+                              "-o",
+                              m_tunInterface,
+                              "-j",
+                              "MASQUERADE"});
         }
     }
     m_active = false;

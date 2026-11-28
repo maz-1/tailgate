@@ -330,7 +330,6 @@ void NodeHost::Run(const NodeHostOptions& options,
             netlinkRouter.AddRoute(options.InterfaceName, routeV6);
         }
         gatewayForwarding.Apply(options.InterfaceName,
-                                underlayInterface,
                                 options.AdvertiseRoutes,
                                 options.AdvertiseExitNode,
                                 options.SnatSubnetRoutes);
@@ -539,7 +538,6 @@ void NodeHost::Run(const NodeHostOptions& options,
                 if (!userspaceOnly)
                 {
                     gatewayForwarding.Apply(options.InterfaceName,
-                                            underlayInterface,
                                             options.AdvertiseRoutes,
                                             options.AdvertiseExitNode,
                                             options.SnatSubnetRoutes);

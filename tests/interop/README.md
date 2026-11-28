@@ -9,10 +9,13 @@ runs Tailgate nodes against it inside Docker. Scenarios are selected by the firs
 | `baseline` | Registration, netmap visibility, `100.64.0.0/10` routing, and bidirectional ICMP over the TUN |
 | `acl` | Destination-side ACL enforcement from a Headscale policy (`alice -> bob` allowed, `bob -> alice` dropped) |
 | `magicdns` | The `100.100.100.100` route and MagicDNS answers for peer names, including peers owned by another Headscale user |
+| `subnet` | A router advertising `192.168.50.0/24` on a second Docker network; the client learns the route and reaches `192.168.50.10` through the router, exercising subnet SNAT on the LAN egress |
 
 Each scenario gets a fresh control server (TLS from a throwaway CA), two users (`alice`, `bob`),
 and two nodes in TUN mode. Nodes use `--accept-dns=false`; MagicDNS is queried directly so the
-test never rewrites the container's `/etc/resolv.conf`.
+test never rewrites the container's `/etc/resolv.conf`. The `subnet` scenario also runs a LAN
+host, a second Docker network for `192.168.50.0/24`, and auto-approves the prefix through
+[`subnet-policy.hujson`](subnet-policy.hujson).
 
 ## Requirements
 

@@ -5,6 +5,7 @@
 #   baseline  registration, netmap visibility, and bidirectional ICMP over the TUN
 #   acl       destination-side ACL enforcement (alice -> bob allowed, bob -> alice denied)
 #   magicdns  100.100.100.100 answers peer names from the netmap
+#   subnet    a router advertises 192.168.50.0/24 and a client reaches a LAN host through it
 #
 # Requirements:
 #   - docker with permission to run --cap-add=NET_ADMIN --device /dev/net/tun
@@ -12,12 +13,13 @@
 #   - a Linux Tailgate binary (TUN mode; the default build works)
 #
 # Usage:
-#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns]
+#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns|subnet]
 #
 # Environment:
 #   TAILGATE_BINARY   Linux tailgate binary (default: build/tailgate)
 #   HEADSCALE_IMAGE   control server image (default: headscale/headscale:0.22.3)
 #   CLIENT_IMAGE      client image; built from tests/interop/Dockerfile.client when unset
+#   LAN_IMAGE         subnet host image (default: alpine:3.20)
 #   KEEP=1            keep containers and the working directory for debugging
 set -euo pipefail
 
@@ -26,6 +28,7 @@ repo_root=$(cd "$script_dir/../.." && pwd)
 binary=${TAILGATE_BINARY:-$repo_root/build/tailgate}
 headscale_image=${HEADSCALE_IMAGE:-headscale/headscale:0.22.3}
 client_image=${CLIENT_IMAGE:-tailgate-interop-client:local}
+lan_image=${LAN_IMAGE:-alpine:3.20}
 scenario=${1:-baseline}
 
 suffix=$$
@@ -101,6 +104,11 @@ start_headscale() {
         sed -i 's/^  magic_dns: false/  magic_dns: true/; s/^  nameservers: \[\]/  nameservers: [1.1.1.1]/' \
             "$dir/config.yaml"
         ;;
+    subnet)
+        cp "$repo_root/tests/interop/subnet-policy.hujson" "$dir/subnet.hujson"
+        sed -i 's|^acl_policy_path: ""|acl_policy_path: /etc/headscale/subnet.hujson|' \
+            "$dir/config.yaml"
+        ;;
     esac
 
     docker network create "$network" >/dev/null
@@ -112,7 +120,7 @@ start_headscale() {
 
     for _ in $(seq 1 60); do
         if docker exec "$container" headscale nodes list >/dev/null 2>&1; then
-            printf '%s' "$container"
+            HEADSCALE=$container
             return 0
         fi
         sleep 1
@@ -130,6 +138,7 @@ create_key() {
 
 start_node() {
     local name=$1 network=$2 dir=$3 hostname=$4 key=$5
+    shift 5
     docker run -d --name "$name" --network "$network" \
         --cap-add=NET_ADMIN --device /dev/net/tun \
         -v "$binary:/usr/local/bin/tailgate:ro" \
@@ -138,8 +147,44 @@ start_node() {
         --ca-bundle=/etc/headscale/certs/ca.crt \
         --state=mem: \
         up --login-server=https://headscale --auth-key="$key" \
-        --hostname="$hostname" --accept-dns=false --foreground >/dev/null
+        --hostname="$hostname" --accept-dns=false "$@" --foreground >/dev/null
     containers+=("$name")
+}
+
+start_lan_host() {
+    local name=$1 lan=$2
+    docker run -d --name "$name" --network "$lan" --ip 192.168.50.10 \
+        "$lan_image" sleep 3600 >/dev/null
+    containers+=("$name")
+}
+
+start_router() {
+    local name=$1 network=$2 lan=$3 dir=$4 hostname=$5 key=$6
+    local wan_gateway
+    wan_gateway=$(docker network inspect "$network" --format '{{(index .IPAM.Config 0).Gateway}}')
+    # Connecting a second Docker network replaces the default route, so restore the WAN default
+    # before the daemon selects its underlay interface.
+    docker create --name "$name" --network "$network" \
+        --cap-add=NET_ADMIN --device /dev/net/tun \
+        -v "$binary:/usr/local/bin/tailgate:ro" \
+        -v "$dir:/etc/headscale:ro" \
+        "$client_image" sh -c \
+        "ip route replace default via ${wan_gateway} dev eth0; exec /usr/local/bin/tailgate --ca-bundle=/etc/headscale/certs/ca.crt --state=mem: up --login-server=https://headscale --auth-key=${key} --hostname=${hostname} --accept-dns=false --advertise-routes=192.168.50.0/24 --foreground" \
+        >/dev/null
+    containers+=("$name")
+    docker network connect "$lan" "$name" >/dev/null
+    docker start "$name" >/dev/null
+}
+
+wait_for_route() {
+    local node=$1 prefix=$2
+    for _ in $(seq 1 120); do
+        if docker exec "$node" ip route show table 52 | grep -q "$prefix"; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
 }
 
 wait_for_ip() {
@@ -194,19 +239,30 @@ NODE1=""
 NODE2=""
 IP1=""
 IP2=""
+HEADSCALE=""
 
 start_pair() {
-    local name=$1
-    local headscale dir network key1 key2
-    headscale=$(start_headscale "$name")
+    local name=$1 mode=${2:-plain}
+    local dir network key1 key2
+    HEADSCALE=""
+    start_headscale "$name"
     dir="$workdir/$name"
     network="tailgate-interop-$name-$suffix"
-    key1=$(create_key "$headscale" alice)
-    key2=$(create_key "$headscale" bob)
+    key1=$(create_key "$HEADSCALE" alice)
+    key2=$(create_key "$HEADSCALE" bob)
     NODE1="tailgate-node1-$name-$suffix"
     NODE2="tailgate-node2-$name-$suffix"
-    start_node "$NODE1" "$network" "$dir" node1 "$key1"
-    start_node "$NODE2" "$network" "$dir" node2 "$key2"
+    if [ "$mode" = "subnet" ]; then
+        local lan="tailgate-lan-$name-$suffix"
+        docker network create --subnet 192.168.50.0/24 "$lan" >/dev/null
+        networks+=("$lan")
+        start_lan_host "tailgate-lanhost-$name-$suffix" "$lan"
+        start_router "$NODE2" "$network" "$lan" "$dir" node2 "$key2"
+        start_node "$NODE1" "$network" "$dir" node1 "$key1" --accept-routes
+    else
+        start_node "$NODE1" "$network" "$dir" node1 "$key1"
+        start_node "$NODE2" "$network" "$dir" node2 "$key2"
+    fi
     IP1=$(wait_for_ip "$NODE1") || {
         docker logs "$NODE1" >&2 || true
         fail "$name: node1 did not become ready"
@@ -260,16 +316,29 @@ run_magicdns() {
     log "magicdns: $dns_name -> $answer"
 }
 
+run_subnet() {
+    start_pair subnet subnet
+
+    # Headscale's autoApprovers policy enables the advertised prefix, but its route table is
+    # refreshed on the node update interval, so allow a generous propagation window.
+    wait_for_route "$NODE1" '192.168.50.0/24' ||
+        fail "subnet: 192.168.50.0/24 route is missing from the client's table 52"
+
+    assert_ping_ok "$NODE1" "192.168.50.10" subnet
+}
+
 case "$scenario" in
 baseline) run_baseline ;;
 acl) run_acl ;;
 magicdns) run_magicdns ;;
+subnet) run_subnet ;;
 all)
     run_baseline
     run_acl
     run_magicdns
+    run_subnet
     ;;
-*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, or all)" ;;
+*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, subnet, or all)" ;;
 esac
 
 log "Headscale interop checks passed: $scenario"
