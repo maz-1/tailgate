@@ -12,6 +12,7 @@ runs Tailgate nodes against it inside Docker. Scenarios are selected by the firs
 | `subnet` | A router advertising `192.168.50.0/24` on a second Docker network; the client learns the route and reaches `192.168.50.10` through the router, exercising subnet SNAT on the LAN egress |
 | `exitnode` | An exit node advertising default routes with `--snat-subnet-routes=false` on a second WAN network; the client selects it with `--exit-node=node2` and reaches `192.168.60.10` via `table 52` |
 | `dnsmasq` | Coexistence with a local `dnsmasq` stub on `127.0.0.1:53`; `--accept-dns=true` writes `/etc/dnsmasq.d/99-tailgate.conf`, reloads `dnsmasq`, preserves `/etc/resolv.conf`, and resolves peer MagicDNS through `127.0.0.1` |
+| `ipv6` | IPv6-only underlay (`fd00:60::/64`, IPv4 flushed on `eth0`), verifying IPv6 control, DERP/STUN, dual-stack UDP sockets, and bidirectional TUN ICMP (skipped in `all` if Docker lacks `--ipv6` bridge support) |
 
 Each scenario gets a fresh control server (TLS from a throwaway CA), two users (`alice`, `bob`),
 and two nodes in TUN mode. Nodes use `--accept-dns=false`; MagicDNS is queried directly so the

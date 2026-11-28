@@ -241,3 +241,61 @@ TEST(Given_LinuxUdpSocketFactory, When_SendingAndReceivingBatches_Then_AllDatagr
     EXPECT_EQ(recvStatus, tailgate::types::nettype::SocketIoResult::WouldBlock);
     EXPECT_FALSE(tailgate::linux_frontend::impl::ProbeUdpGsoSupport(-1));
 }
+
+TEST(Given_LinuxUdpSocketFactory, When_UsingIpv6AndDualStackSockets_Then_DatagramsRoundTrip)
+{
+    auto registry = std::make_shared<tailgate::linux_frontend::event::EventRegistry>();
+    tailgate::linux_frontend::impl::UdpSocketFactory factory(registry);
+    const auto loopbackV6 = tailgate::net::IpAddress::Parse("::1");
+    std::unique_ptr<tailgate::types::nettype::UdpSocket> receiver;
+    try
+    {
+        receiver = factory.OpenUdpSocket(tailgate::types::nettype::UdpSocketOptions{
+            .BindEndpoint = tailgate::net::Endpoint(tailgate::net::IpAddress::FromIpv6({}), 0),
+            .NetworkInterface = std::nullopt,
+            .ReadinessToken = {},
+        });
+    }
+    catch (const std::system_error&)
+    {
+        GTEST_SKIP() << "IPv6 sockets are unavailable in this kernel environment";
+    }
+    std::unique_ptr<tailgate::types::nettype::UdpSocket> senderV6;
+    try
+    {
+        senderV6 = factory.OpenUdpSocket(tailgate::types::nettype::UdpSocketOptions{
+            .BindEndpoint = tailgate::net::Endpoint(loopbackV6, 0),
+            .NetworkInterface = std::nullopt,
+            .ReadinessToken = {},
+        });
+    }
+    catch (const std::system_error&)
+    {
+        GTEST_SKIP() << "IPv6 loopback ::1 is unavailable in this kernel environment";
+    }
+    auto senderV4 = factory.OpenUdpSocket(tailgate::types::nettype::UdpSocketOptions{
+        .BindEndpoint = tailgate::net::Endpoint(Loopback, 0),
+        .NetworkInterface = std::nullopt,
+        .ReadinessToken = {},
+    });
+    ASSERT_NE(receiver, nullptr);
+    ASSERT_NE(senderV6, nullptr);
+    ASSERT_NE(senderV4, nullptr);
+
+    const std::uint16_t port = receiver->LocalEndpoint().Port();
+    const std::vector<std::uint8_t> v6Payload{1, 3, 5};
+    const std::vector<std::uint8_t> v4Payload{2, 4, 6};
+    ASSERT_EQ(senderV6->TrySendTo(tailgate::net::Endpoint(loopbackV6, port), v6Payload),
+              tailgate::types::nettype::SocketIoResult::Complete);
+    ASSERT_EQ(senderV4->TrySendTo(tailgate::net::Endpoint(Loopback, port), v4Payload),
+              tailgate::types::nettype::SocketIoResult::Complete);
+
+    const auto first = receiver->TryReceive(MaximumDatagramSize);
+    const auto second = receiver->TryReceive(MaximumDatagramSize);
+    ASSERT_EQ(first.Result, tailgate::types::nettype::SocketIoResult::Complete);
+    ASSERT_EQ(second.Result, tailgate::types::nettype::SocketIoResult::Complete);
+    EXPECT_EQ(first.Datagram.Payload, v6Payload);
+    EXPECT_EQ(first.Datagram.Source, senderV6->LocalEndpoint());
+    EXPECT_EQ(second.Datagram.Payload, v4Payload);
+    EXPECT_EQ(second.Datagram.Source, senderV4->LocalEndpoint());
+}

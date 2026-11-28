@@ -43,6 +43,9 @@ void WriteResolver(const std::string& dnsResolver, const std::vector<std::string
 [[nodiscard]] UniqueFd OpenUdpSocket(const std::string& interfaceName);
 [[nodiscard]] std::string DefaultRouteInterface();
 [[nodiscard]] std::uint32_t InterfaceIpv4Address(const std::string& interfaceName);
+[[nodiscard]] std::optional<tailgate::net::IpAddress>
+TryInterfaceUnderlayAddress(const std::string& interfaceName);
+[[nodiscard]] tailgate::net::IpAddress InterfaceUnderlayAddress(const std::string& interfaceName);
 [[nodiscard]] std::uint16_t SocketPort(int fd);
 [[nodiscard]] bool
 TrySendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t>& data);
@@ -50,6 +53,7 @@ void SendUdp(int fd, const sockaddr_in& endpoint, const std::vector<std::uint8_t
 [[nodiscard]] std::optional<sockaddr_in> TryParseIpv4Endpoint(const std::string& endpoint);
 [[nodiscard]] sockaddr_in ParseIpv4Endpoint(const std::string& endpoint);
 [[nodiscard]] tailgate::net::Endpoint ResolveIpv4UdpEndpoint(const std::string& host, int port);
+[[nodiscard]] tailgate::net::Endpoint ResolveUdpEndpoint(const std::string& host, int port);
 [[nodiscard]] std::vector<std::uint8_t> ReceiveUdp(int fd, sockaddr_in* source);
 
 } // namespace tailgate::linux_frontend

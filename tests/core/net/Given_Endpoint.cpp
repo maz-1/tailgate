@@ -41,3 +41,20 @@ TEST(Given_Endpoint, When_InvalidTextIsParsedWithThrowingApi_Then_TypedFailureIs
 
     EXPECT_THROW(parse(), tailgate::net::EndpointParseError);
 }
+
+TEST(Given_Endpoint, When_ValidIpv6EndpointIsParsed_Then_AddressPortAndTextRoundTrip)
+{
+    const std::string text = "[2001:db8::1]:41641";
+
+    const std::optional<tailgate::net::Endpoint> endpoint = tailgate::net::Endpoint::TryParse(text);
+    ASSERT_TRUE(endpoint.has_value());
+    EXPECT_EQ(endpoint->Family(), tailgate::net::AddressFamily::Ipv6);
+    EXPECT_FALSE(endpoint->Ipv4().has_value());
+    EXPECT_EQ(endpoint->Ip(), tailgate::net::IpAddress::Parse("2001:db8::1"));
+    EXPECT_EQ(endpoint->Port(), 41641);
+    EXPECT_EQ(endpoint->ToString(), text);
+    EXPECT_FALSE(tailgate::net::Endpoint::TryParse("2001:db8::1:41641").has_value());
+    EXPECT_FALSE(tailgate::net::Endpoint::TryParse("[192.0.2.1]:41641").has_value());
+    EXPECT_TRUE(tailgate::net::IpAddress::Parse("fd00::1").IsPrivate());
+    EXPECT_TRUE(tailgate::net::IpAddress::Parse("::1").IsLoopback());
+}

@@ -15,6 +15,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <netinet/udp.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -31,22 +32,71 @@ namespace tailgate::linux_frontend::impl
 namespace
 {
 
-constexpr std::size_t MaximumIpv4DatagramSize = std::numeric_limits<std::uint16_t>::max();
+constexpr std::size_t MaximumUdpDatagramSize = std::numeric_limits<std::uint16_t>::max();
 
-sockaddr_in NativeEndpoint(const tailgate::net::Endpoint& endpoint)
+bool NativeEndpoint(const tailgate::net::Endpoint& endpoint,
+                    bool socketIsIpv6,
+                    sockaddr_storage& storage,
+                    socklen_t& length) noexcept
 {
-    sockaddr_in result{};
-    result.sin_family = AF_INET;
-    result.sin_addr.s_addr = htonl(endpoint.Address().HostOrder());
-    result.sin_port = htons(endpoint.Port());
-    return result;
+    std::memset(&storage, 0, sizeof(storage));
+    if (socketIsIpv6)
+    {
+        auto* addr6 = reinterpret_cast<sockaddr_in6*>(&storage);
+        addr6->sin6_family = AF_INET6;
+        addr6->sin6_port = htons(endpoint.Port());
+        if (endpoint.Family() == tailgate::net::AddressFamily::Ipv6)
+        {
+            const auto bytes = endpoint.Ip().Bytes();
+            std::copy_n(bytes.begin(), 16, addr6->sin6_addr.s6_addr);
+        }
+        else if (endpoint.Ip().IsUnspecified())
+        {
+            addr6->sin6_addr = in6addr_any;
+        }
+        else
+        {
+            // Dual-stack AF_INET6 socket sends IPv4 via ::ffff:a.b.c.d.
+            addr6->sin6_addr.s6_addr[10] = 0xff;
+            addr6->sin6_addr.s6_addr[11] = 0xff;
+            const auto octets = endpoint.Address().Octets();
+            std::copy_n(octets.begin(), 4, addr6->sin6_addr.s6_addr + 12);
+        }
+        length = sizeof(sockaddr_in6);
+        return true;
+    }
+    if (endpoint.Family() == tailgate::net::AddressFamily::Ipv6)
+    {
+        return false;
+    }
+    auto* addr4 = reinterpret_cast<sockaddr_in*>(&storage);
+    addr4->sin_family = AF_INET;
+    addr4->sin_addr.s_addr = htonl(endpoint.Address().HostOrder());
+    addr4->sin_port = htons(endpoint.Port());
+    length = sizeof(sockaddr_in);
+    return true;
 }
 
-tailgate::net::Endpoint PortableEndpoint(const sockaddr_in& endpoint)
+tailgate::net::Endpoint PortableEndpoint(const sockaddr_storage& storage)
 {
+    if (storage.ss_family == AF_INET6)
+    {
+        const auto* addr6 = reinterpret_cast<const sockaddr_in6*>(&storage);
+        const std::uint16_t port = ntohs(addr6->sin6_port);
+        if (IN6_IS_ADDR_V4MAPPED(&addr6->sin6_addr))
+        {
+            const auto* b = addr6->sin6_addr.s6_addr;
+            return tailgate::net::Endpoint(
+                tailgate::net::Ipv4Address::FromOctets(b[12], b[13], b[14], b[15]), port);
+        }
+        std::array<std::uint8_t, 16> raw{};
+        std::copy_n(addr6->sin6_addr.s6_addr, raw.size(), raw.begin());
+        return tailgate::net::Endpoint(tailgate::net::IpAddress::FromIpv6(raw), port);
+    }
+    const auto* addr4 = reinterpret_cast<const sockaddr_in*>(&storage);
     return tailgate::net::Endpoint(
-        tailgate::net::Ipv4Address::FromHostOrder(ntohl(endpoint.sin_addr.s_addr)),
-        ntohs(endpoint.sin_port));
+        tailgate::net::Ipv4Address::FromHostOrder(ntohl(addr4->sin_addr.s_addr)),
+        ntohs(addr4->sin_port));
 }
 
 bool IsUnavailableSendError(int error) noexcept
@@ -67,13 +117,20 @@ bool IsUnavailableSendError(int error) noexcept
     }
 }
 
+struct BoundDescriptor
+{
+    UniqueFd Descriptor;
+    bool IsIpv6 = false;
+};
+
 class UdpSocket final : public tailgate::types::nettype::UdpSocket
 {
 public:
-    UdpSocket(UniqueFd descriptor,
+    UdpSocket(BoundDescriptor bound,
               std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> eventRegistry,
               tailgate::base::EventToken readinessToken)
-        : m_descriptor(std::move(descriptor)),
+        : m_descriptor(std::move(bound.Descriptor)),
+          m_isIpv6(bound.IsIpv6),
           m_eventRegistry(std::move(eventRegistry)),
           m_readinessToken(readinessToken)
     {
@@ -99,13 +156,18 @@ public:
         {
             return tailgate::types::nettype::SocketIoResult::Closed;
         }
-        const sockaddr_in endpoint = NativeEndpoint(destination);
+        sockaddr_storage endpoint{};
+        socklen_t endpointLength = 0;
+        if (!NativeEndpoint(destination, m_isIpv6, endpoint, endpointLength))
+        {
+            return tailgate::types::nettype::SocketIoResult::Unavailable;
+        }
         const ssize_t sent = sendto(m_descriptor.Fd,
                                     payload.data(),
                                     payload.size(),
                                     MSG_DONTWAIT,
                                     reinterpret_cast<const sockaddr*>(&endpoint),
-                                    sizeof(endpoint));
+                                    endpointLength);
         if (sent == static_cast<ssize_t>(payload.size()))
         {
             return tailgate::types::nettype::SocketIoResult::Complete;
@@ -134,14 +196,14 @@ public:
                 .Datagram = {},
             };
         }
-        const std::size_t readSize = std::min(maximumSize, MaximumIpv4DatagramSize);
-        // IPv4 bounds the datagram size. Keep scratch storage rather than initializing
+        const std::size_t readSize = std::min(maximumSize, MaximumUdpDatagramSize);
+        // Datagram sizes are bounded at 64 KiB. Keep scratch storage rather than initializing
         // and destroying the full receive budget for every short datagram or idle read.
         if (m_readBuffer.size() < readSize)
         {
             m_readBuffer.resize(readSize);
         }
-        sockaddr_in source{};
+        sockaddr_storage source{};
         socklen_t sourceSize = sizeof(source);
         const ssize_t received = recvfrom(m_descriptor.Fd,
                                           m_readBuffer.data(),
@@ -185,7 +247,7 @@ public:
             terminalResult = tailgate::types::nettype::SocketIoResult::Closed;
             return 0;
         }
-        const std::size_t readSize = std::min(maximumSize, MaximumIpv4DatagramSize);
+        const std::size_t readSize = std::min(maximumSize, MaximumUdpDatagramSize);
         if (readSize == 0 || maximumDatagrams == 0)
         {
             terminalResult = tailgate::types::nettype::SocketIoResult::Complete;
@@ -266,24 +328,40 @@ public:
         while (totalSent < datagrams.size())
         {
             const std::size_t batchCount = std::min(BatchCapacity, datagrams.size() - totalSent);
-            std::array<sockaddr_in, BatchCapacity> destinations{};
+            std::array<sockaddr_storage, BatchCapacity> destinations{};
             std::array<iovec, BatchCapacity> iovecs{};
             std::array<mmsghdr, BatchCapacity> headers{};
             for (std::size_t index = 0; index < batchCount; ++index)
             {
                 const auto& item = datagrams[totalSent + index];
-                destinations[index] = NativeEndpoint(item.Destination);
+                socklen_t destinationLength = 0;
+                if (!NativeEndpoint(
+                        item.Destination, m_isIpv6, destinations[index], destinationLength))
+                {
+                    if (index == 0)
+                    {
+                        lastResult = tailgate::types::nettype::SocketIoResult::Unavailable;
+                        return totalSent;
+                    }
+                    // Flush the compatible prefix first; the next iteration rejects the incompatible item.
+                    break;
+                }
                 iovecs[index].iov_base = const_cast<std::uint8_t*>(item.Payload.data());
                 iovecs[index].iov_len = item.Payload.size();
                 std::memset(&headers[index], 0, sizeof(headers[index]));
                 headers[index].msg_hdr.msg_name = &destinations[index];
-                headers[index].msg_hdr.msg_namelen = sizeof(destinations[index]);
+                headers[index].msg_hdr.msg_namelen = destinationLength;
                 headers[index].msg_hdr.msg_iov = &iovecs[index];
                 headers[index].msg_hdr.msg_iovlen = 1;
             }
+            std::size_t preparedCount = 0;
+            while (preparedCount < batchCount && headers[preparedCount].msg_hdr.msg_namelen != 0)
+            {
+                ++preparedCount;
+            }
             const int sentCount = sendmmsg(m_descriptor.Fd,
                                            headers.data(),
-                                           static_cast<unsigned int>(batchCount),
+                                           static_cast<unsigned int>(preparedCount),
                                            MSG_DONTWAIT);
             if (sentCount < 0)
             {
@@ -305,7 +383,7 @@ public:
                 throw std::system_error(errno, std::generic_category());
             }
             totalSent += static_cast<std::size_t>(sentCount);
-            if (static_cast<std::size_t>(sentCount) < batchCount)
+            if (static_cast<std::size_t>(sentCount) < preparedCount)
             {
                 tailgate::types::nettype::SocketIoResult probeResult =
                     tailgate::types::nettype::SocketIoResult::Complete;
@@ -330,7 +408,7 @@ public:
         {
             return {};
         }
-        sockaddr_in endpoint{};
+        sockaddr_storage endpoint{};
         socklen_t endpointSize = sizeof(endpoint);
         if (getsockname(m_descriptor.Fd, reinterpret_cast<sockaddr*>(&endpoint), &endpointSize) !=
             0)
@@ -375,55 +453,94 @@ private:
     }
 
     UniqueFd m_descriptor;
+    bool m_isIpv6 = false;
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> m_eventRegistry;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
     tailgate::base::EventToken m_readinessToken;
     std::vector<std::uint8_t> m_readBuffer;
     std::array<std::vector<std::uint8_t>, BatchCapacity> m_batchReadBuffers;
-    std::array<sockaddr_in, BatchCapacity> m_recvSources{};
+    std::array<sockaddr_storage, BatchCapacity> m_recvSources{};
     std::array<iovec, BatchCapacity> m_recvIovecs{};
     std::array<mmsghdr, BatchCapacity> m_recvHeaders{};
     bool m_writeInterest = false;
 };
 
-UniqueFd OpenDescriptor(const tailgate::types::nettype::UdpSocketOptions& options)
+void ConfigureSocketOptions(int fd, const tailgate::types::nettype::UdpSocketOptions& options)
 {
+    tailgate::linux_frontend::ApplySocketFwMark(fd);
+    const int transportBufferBytes = tailgate::linux_frontend::UdpSocketBufferBytes();
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
+#ifdef UDP_GRO
+    int groEnabled = 1;
+    (void)setsockopt(fd, IPPROTO_UDP, UDP_GRO, &groEnabled, sizeof(groEnabled));
+#endif
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
+    {
+        throw std::system_error(errno, std::generic_category());
+    }
+    if (options.NetworkInterface &&
+        setsockopt(fd,
+                   SOL_SOCKET,
+                   SO_BINDTODEVICE,
+                   options.NetworkInterface->c_str(),
+                   options.NetworkInterface->size() + 1) != 0)
+    {
+        throw std::system_error(errno, std::generic_category());
+    }
+}
+
+BoundDescriptor OpenDescriptor(const tailgate::types::nettype::UdpSocketOptions& options)
+{
+    const bool wantsIpv6 = options.BindEndpoint.Family() == tailgate::net::AddressFamily::Ipv6;
+    const bool wildcardBind = options.BindEndpoint.Ip().IsUnspecified();
+    if (wantsIpv6 || wildcardBind)
+    {
+        UniqueFd descriptor6(socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
+        if (descriptor6.Fd >= 0)
+        {
+            const int v6Only = 0;
+            const bool dualStackOk =
+                setsockopt(descriptor6.Fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, sizeof(v6Only)) == 0;
+            if (wantsIpv6 || dualStackOk)
+            {
+                ConfigureSocketOptions(descriptor6.Fd, options);
+                sockaddr_storage bindEndpoint{};
+                socklen_t bindLength = 0;
+                (void)NativeEndpoint(options.BindEndpoint, true, bindEndpoint, bindLength);
+                if (bind(descriptor6.Fd,
+                         reinterpret_cast<const sockaddr*>(&bindEndpoint),
+                         bindLength) == 0)
+                {
+                    return BoundDescriptor{.Descriptor = std::move(descriptor6), .IsIpv6 = true};
+                }
+                if (wantsIpv6)
+                {
+                    throw std::system_error(errno, std::generic_category());
+                }
+            }
+        }
+        else if (wantsIpv6)
+        {
+            throw std::system_error(errno, std::generic_category());
+        }
+    }
+
     UniqueFd descriptor(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP));
     if (descriptor.Fd < 0)
     {
         throw std::system_error(errno, std::generic_category());
     }
-    tailgate::linux_frontend::ApplySocketFwMark(descriptor.Fd);
-    const int transportBufferBytes = tailgate::linux_frontend::UdpSocketBufferBytes();
-    (void)setsockopt(
-        descriptor.Fd, SOL_SOCKET, SO_RCVBUF, &transportBufferBytes, sizeof(transportBufferBytes));
-    (void)setsockopt(
-        descriptor.Fd, SOL_SOCKET, SO_SNDBUF, &transportBufferBytes, sizeof(transportBufferBytes));
-#ifdef UDP_GRO
-    int groEnabled = 1;
-    (void)setsockopt(descriptor.Fd, IPPROTO_UDP, UDP_GRO, &groEnabled, sizeof(groEnabled));
-#endif
-    const int flags = fcntl(descriptor.Fd, F_GETFL, 0);
-    if (flags < 0 || fcntl(descriptor.Fd, F_SETFL, flags | O_NONBLOCK) != 0)
+    ConfigureSocketOptions(descriptor.Fd, options);
+    sockaddr_storage bindEndpoint{};
+    socklen_t bindLength = 0;
+    (void)NativeEndpoint(options.BindEndpoint, false, bindEndpoint, bindLength);
+    if (bind(descriptor.Fd, reinterpret_cast<const sockaddr*>(&bindEndpoint), bindLength) != 0)
     {
         throw std::system_error(errno, std::generic_category());
     }
-    if (options.NetworkInterface && setsockopt(descriptor.Fd,
-                                               SOL_SOCKET,
-                                               SO_BINDTODEVICE,
-                                               options.NetworkInterface->c_str(),
-                                               options.NetworkInterface->size() + 1) != 0)
-    {
-        throw std::system_error(errno, std::generic_category());
-    }
-    const sockaddr_in bindEndpoint = NativeEndpoint(options.BindEndpoint);
-    if (bind(descriptor.Fd,
-             reinterpret_cast<const sockaddr*>(&bindEndpoint),
-             sizeof(bindEndpoint)) != 0)
-    {
-        throw std::system_error(errno, std::generic_category());
-    }
-    return descriptor;
+    return BoundDescriptor{.Descriptor = std::move(descriptor), .IsIpv6 = false};
 }
 
 } // namespace

@@ -15,6 +15,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <linux/if.h>
 #include <linux/ipv6.h>
 #include <net/route.h>
@@ -324,6 +325,54 @@ std::uint32_t InterfaceIpv4Address(const std::string& interfaceName)
     return ntohl(address->sin_addr.s_addr);
 }
 
+std::optional<tailgate::net::IpAddress> TryInterfaceUnderlayAddress(const std::string& interfaceName)
+{
+    UniqueFd fd(socket(AF_INET, SOCK_DGRAM, 0));
+    ifreq request{};
+    std::strncpy(request.ifr_name, interfaceName.c_str(), IFNAMSIZ - 1);
+    if (fd.Fd >= 0 && ioctl(fd.Fd, SIOCGIFADDR, &request) == 0)
+    {
+        const auto* address = reinterpret_cast<const sockaddr_in*>(&request.ifr_addr);
+        return tailgate::net::IpAddress(
+            tailgate::net::Ipv4Address::FromHostOrder(ntohl(address->sin_addr.s_addr)));
+    }
+    ifaddrs* raw = nullptr;
+    if (getifaddrs(&raw) != 0)
+    {
+        return std::nullopt;
+    }
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> owner(raw, &freeifaddrs);
+    for (auto* entry = raw; entry != nullptr; entry = entry->ifa_next)
+    {
+        if (entry->ifa_addr == nullptr || entry->ifa_name == nullptr ||
+            interfaceName != entry->ifa_name || entry->ifa_addr->sa_family != AF_INET6)
+        {
+            continue;
+        }
+        const auto* addr6 = reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr);
+        const auto& bytes = addr6->sin6_addr.s6_addr;
+        const bool isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0U) == 0x80U;
+        if (isLinkLocal || IN6_IS_ADDR_LOOPBACK(&addr6->sin6_addr) ||
+            IN6_IS_ADDR_UNSPECIFIED(&addr6->sin6_addr))
+        {
+            continue;
+        }
+        std::array<std::uint8_t, 16> rawBytes{};
+        std::copy_n(bytes, rawBytes.size(), rawBytes.begin());
+        return tailgate::net::IpAddress::FromIpv6(rawBytes);
+    }
+    return std::nullopt;
+}
+
+tailgate::net::IpAddress InterfaceUnderlayAddress(const std::string& interfaceName)
+{
+    if (const auto address = TryInterfaceUnderlayAddress(interfaceName))
+    {
+        return *address;
+    }
+    throw std::runtime_error("failed to read IPv4 or IPv6 address for " + interfaceName);
+}
+
 std::uint16_t SocketPort(int fd)
 {
     sockaddr_in address{};
@@ -418,6 +467,44 @@ tailgate::net::Endpoint ResolveIpv4UdpEndpoint(const std::string& host, int port
         }
     }
     throw std::runtime_error(std::format("failed to resolve STUN host {} to IPv4", host));
+}
+
+tailgate::net::Endpoint ResolveUdpEndpoint(const std::string& host, int port)
+{
+    if (port <= 0 || port > 65535)
+    {
+        throw std::runtime_error(std::format("invalid UDP port {} for {}", port, host));
+    }
+    const auto port16 = static_cast<std::uint16_t>(port);
+    if (const auto address = tailgate::net::IpAddress::TryParse(host))
+    {
+        return tailgate::net::Endpoint(*address, port16);
+    }
+    impl::TcpResolver resolver;
+    std::optional<tailgate::net::Endpoint> ipv6Fallback;
+    for (const auto& entry :
+         resolver.Resolve(host, std::to_string(port), std::chrono::seconds(10), {}))
+    {
+        if (entry.Family == AF_INET)
+        {
+            const auto& ipv4 = reinterpret_cast<const sockaddr_in&>(entry.Address);
+            return tailgate::net::Endpoint(
+                tailgate::net::Ipv4Address::FromHostOrder(ntohl(ipv4.sin_addr.s_addr)), port16);
+        }
+        if (entry.Family == AF_INET6 && !ipv6Fallback)
+        {
+            const auto& ipv6 = reinterpret_cast<const sockaddr_in6&>(entry.Address);
+            std::array<std::uint8_t, 16> raw{};
+            std::copy_n(ipv6.sin6_addr.s6_addr, raw.size(), raw.begin());
+            ipv6Fallback =
+                tailgate::net::Endpoint(tailgate::net::IpAddress::FromIpv6(raw), port16);
+        }
+    }
+    if (ipv6Fallback)
+    {
+        return *ipv6Fallback;
+    }
+    throw std::runtime_error(std::format("failed to resolve UDP host {}", host));
 }
 
 std::vector<std::uint8_t> ReceiveUdp(int fd, sockaddr_in* source)

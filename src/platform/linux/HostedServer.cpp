@@ -45,8 +45,8 @@ using tailgate::base::EventReadiness;
 using tailgate::base::HasReadiness;
 using tailgate::linux_frontend::DataplaneEvent;
 using tailgate::linux_frontend::DefaultRouteInterface;
-using tailgate::linux_frontend::InterfaceIpv4Address;
-using tailgate::linux_frontend::ResolveIpv4UdpEndpoint;
+using tailgate::linux_frontend::InterfaceUnderlayAddress;
+using tailgate::linux_frontend::ResolveUdpEndpoint;
 using tailgate::linux_frontend::UniqueFd;
 using tailgate::linux_frontend::event::EventInterest;
 using tailgate::linux_frontend::event::EventRegistry;
@@ -64,16 +64,16 @@ DiscoverHostedEndpointCandidates(const std::string& underlayInterface,
     {
         throw std::system_error(std::make_error_code(std::errc::not_connected));
     }
-    std::vector<tailgate::net::Endpoint> candidates{tailgate::net::Endpoint(
-        tailgate::net::Ipv4Address::FromHostOrder(InterfaceIpv4Address(underlayInterface)),
-        socketEndpoint->Port())};
+    std::vector<tailgate::net::Endpoint> candidates{
+        tailgate::net::Endpoint(InterfaceUnderlayAddress(underlayInterface),
+                                socketEndpoint->Port())};
     if (config.DerpRegion() == 0 || config.DerpHost().empty())
     {
         return candidates;
     }
     try
     {
-        const tailgate::net::Endpoint stunServer = ResolveIpv4UdpEndpoint(
+        const tailgate::net::Endpoint stunServer = ResolveUdpEndpoint(
             config.StunHost().empty() ? config.DerpHost() : config.StunHost(), config.StunPort());
         const std::optional<tailgate::net::Endpoint> stunEndpoint =
             session.DiscoverEndpoint(stunServer, StunResponseTimeout);

@@ -14,12 +14,6 @@ const char* IpAddressParseError::what() const noexcept
     return "invalid IP address";
 }
 
-IpAddress::IpAddress(Ipv4Address address) noexcept
-{
-    const auto bytes = address.Octets();
-    std::ranges::copy(bytes, m_bytes.begin());
-}
-
 std::optional<IpAddress> IpAddress::TryParse(std::string_view text)
 {
     if (const auto address = Ipv4Address::TryParse(text))
@@ -56,11 +50,6 @@ IpAddress IpAddress::FromIpv6(std::array<std::uint8_t, 16> bytes) noexcept
     result.m_family = AddressFamily::Ipv6;
     result.m_bytes = bytes;
     return result;
-}
-
-AddressFamily IpAddress::Family() const noexcept
-{
-    return m_family;
 }
 
 std::span<const std::uint8_t> IpAddress::Bytes() const noexcept

@@ -46,6 +46,10 @@ public:
                                                       const TransactionId& transaction) const;
     [[nodiscard]] std::vector<std::uint8_t> BuildPong(const tailgate::crypto::Bytes32& recipient,
                                                       const TransactionId& transaction,
+                                                      const tailgate::net::IpAddress& sourceAddress,
+                                                      std::uint16_t sourcePort) const;
+    [[nodiscard]] std::vector<std::uint8_t> BuildPong(const tailgate::crypto::Bytes32& recipient,
+                                                      const TransactionId& transaction,
                                                       tailgate::net::Ipv4Address sourceAddress,
                                                       std::uint16_t sourcePort) const;
     [[nodiscard]] std::vector<std::uint8_t>

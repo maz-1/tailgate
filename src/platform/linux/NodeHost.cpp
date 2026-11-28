@@ -598,10 +598,11 @@ void NodeHost::Run(const NodeHostOptions& options,
         }
         if (completed.Endpoints)
         {
-            const auto local = net::Endpoint(
-                net::Ipv4Address::FromHostOrder(InterfaceIpv4Address(underlayInterface)),
-                completed.Endpoints->BoundEndpoint.Port());
-            m_node.PublishEndpoints(local, completed.Endpoints->PublicEndpoint);
+            if (const auto address = TryInterfaceUnderlayAddress(underlayInterface))
+            {
+                const net::Endpoint local(*address, completed.Endpoints->BoundEndpoint.Port());
+                m_node.PublishEndpoints(local, completed.Endpoints->PublicEndpoint);
+            }
         }
         for (auto& query : completed.HostDnsQueries)
         {

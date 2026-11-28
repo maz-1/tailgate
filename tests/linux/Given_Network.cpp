@@ -56,3 +56,16 @@ TEST(Given_Network, When_ParsingRoutingTablesAndDefaultGateway_Then_Ipv4AndIpv6I
     ASSERT_TRUE(gw.has_value());
     EXPECT_EQ(*gw, tailgate::net::Ipv4Address::FromOctets(192, 168, 1, 1));
 }
+
+TEST(Given_Network, When_QueryingUnderlayAddress_Then_LoopbackResolvesAndMissingInterfaceFails)
+{
+    const auto lo = tailgate::linux_frontend::TryInterfaceUnderlayAddress("lo");
+    ASSERT_TRUE(lo.has_value());
+    EXPECT_TRUE(lo->IsLoopback());
+
+    EXPECT_FALSE(
+        tailgate::linux_frontend::TryInterfaceUnderlayAddress("tailgate-missing-if0").has_value());
+    EXPECT_THROW(
+        (void)tailgate::linux_frontend::InterfaceUnderlayAddress("tailgate-missing-if0"),
+        std::runtime_error);
+}

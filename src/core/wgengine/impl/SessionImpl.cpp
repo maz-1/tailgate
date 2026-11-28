@@ -591,8 +591,9 @@ bool SessionImpl::ProcessDiscoPacket(
     }
     else if (message->Type == tailgate::disco::Disco::MessageType::Ping)
     {
-        const tailgate::net::Ipv4Address sourceAddress =
-            directSource ? directSource->Address() : tailgate::disco::Disco::DerpMagicIpv4Address;
+        const tailgate::net::IpAddress sourceAddress =
+            directSource ? directSource->Ip()
+                         : tailgate::net::IpAddress(tailgate::disco::Disco::DerpMagicIpv4Address);
         const std::uint16_t sourcePort =
             directSource ? directSource->Port() : static_cast<std::uint16_t>(m_homeDerpRegion);
         const std::vector<std::uint8_t> pong = m_protocol.Disco().BuildPong(
@@ -651,18 +652,16 @@ bool SessionImpl::ProcessWireGuardPacket(
     {
         return false;
     }
-    std::array<std::uint8_t, 6> endpointBytes{};
+    std::array<std::uint8_t, 18> endpointBytes{};
     std::span<const std::uint8_t> endpointSpan{};
     if (directSource)
     {
-        const std::uint32_t addr = directSource->Address().HostOrder();
-        endpointBytes[0] = static_cast<std::uint8_t>((addr >> 24) & 0xFFU);
-        endpointBytes[1] = static_cast<std::uint8_t>((addr >> 16) & 0xFFU);
-        endpointBytes[2] = static_cast<std::uint8_t>((addr >> 8) & 0xFFU);
-        endpointBytes[3] = static_cast<std::uint8_t>(addr & 0xFFU);
-        endpointBytes[4] = static_cast<std::uint8_t>((directSource->Port() >> 8) & 0xFFU);
-        endpointBytes[5] = static_cast<std::uint8_t>(directSource->Port() & 0xFFU);
-        endpointSpan = endpointBytes;
+        const auto addrBytes = directSource->Ip().Bytes();
+        std::copy(addrBytes.begin(), addrBytes.end(), endpointBytes.begin());
+        endpointBytes[addrBytes.size()] =
+            static_cast<std::uint8_t>((directSource->Port() >> 8) & 0xFFU);
+        endpointBytes[addrBytes.size() + 1] = static_cast<std::uint8_t>(directSource->Port() & 0xFFU);
+        endpointSpan = std::span(endpointBytes).first(addrBytes.size() + 2);
     }
     tailgate::wgengine::wireguard::WireGuardRouter::ReceiveResult received =
         source == nullptr ? m_protocol.Router().Receive(packet, endpointSpan)

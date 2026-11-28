@@ -8,6 +8,7 @@
 #   subnet    a router advertises 192.168.50.0/24 and a client reaches a LAN host through it
 #   exitnode  an exit node forwards traffic to 192.168.60.10 with --snat-subnet-routes=false
 #   dnsmasq   local dnsmasq stub receives 99-tailgate.conf split-DNS without clobbering resolv.conf
+#   ipv6      IPv6-only underlay connectivity (control, DERP/STUN, and TUN ICMP over fd00:60::/64)
 #
 # Requirements:
 #   - docker with permission to run --cap-add=NET_ADMIN --device /dev/net/tun
@@ -15,7 +16,7 @@
 #   - a Linux Tailgate binary (TUN mode; the default build works)
 #
 # Usage:
-#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns|subnet|exitnode|dnsmasq]
+#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns|subnet|exitnode|dnsmasq|ipv6]
 #
 # Environment:
 #   TAILGATE_BINARY   Linux tailgate binary (default: build/tailgate)
@@ -122,11 +123,28 @@ start_headscale() {
         ;;
     esac
 
-    docker network create "$network" >/dev/null
+    if [ "$name" = "ipv6" ]; then
+        if ! docker network create --ipv6 --subnet 172.29.0.0/24 --subnet fd00:60::/64 "$network" >/dev/null 2>&1; then
+            return 2
+        fi
+        printf 'subjectAltName=DNS:headscale,IP:fd00:60::10\n' >"$dir/ext.cnf"
+        openssl x509 -req -in "$dir/tls.csr" -CA "$dir/certs/ca.crt" -CAkey "$dir/ca.key" \
+            -CAcreateserial -out "$dir/certs/tls.crt" -days 2 \
+            -extfile "$dir/ext.cnf" >/dev/null 2>&1
+    else
+        docker network create "$network" >/dev/null
+    fi
     networks+=("$network")
-    docker run -d --name "$container" --network "$network" --network-alias headscale \
-        -v "$dir:/etc/headscale:ro" -v "$dir/data:/var/lib/headscale" \
-        "$headscale_image" headscale serve >/dev/null
+    if [ "$name" = "ipv6" ]; then
+        docker run -d --name "$container" --network "$network" --network-alias headscale \
+            --ip6 fd00:60::10 \
+            -v "$dir:/etc/headscale:ro" -v "$dir/data:/var/lib/headscale" \
+            "$headscale_image" headscale serve >/dev/null
+    else
+        docker run -d --name "$container" --network "$network" --network-alias headscale \
+            -v "$dir:/etc/headscale:ro" -v "$dir/data:/var/lib/headscale" \
+            "$headscale_image" headscale serve >/dev/null
+    fi
     containers+=("$container")
 
     for _ in $(seq 1 60); do
@@ -189,6 +207,18 @@ start_gateway() {
     containers+=("$name")
     docker network connect "$lan" "$name" >/dev/null
     docker start "$name" >/dev/null
+}
+
+start_ipv6_node() {
+    local name=$1 network=$2 dir=$3 hostname=$4 key=$5 ip6=$6
+    docker run -d --name "$name" --network "$network" --ip6 "$ip6" \
+        --cap-add=NET_ADMIN --device /dev/net/tun \
+        -v "$binary:/usr/local/bin/tailgate:ro" \
+        -v "$dir:/etc/headscale:ro" \
+        "$client_image" sh -c \
+        "ip -4 addr flush dev eth0 && ip -4 route flush dev eth0 || true; printf 'fd00:60::10 headscale\n' >> /etc/hosts; exec /usr/local/bin/tailgate --ca-bundle=/etc/headscale/certs/ca.crt --state=mem: up --login-server=https://headscale --auth-key=${key} --hostname=${hostname} --accept-dns=false --foreground" \
+        >/dev/null
+    containers+=("$name")
 }
 
 start_dnsmasq_node() {
@@ -272,7 +302,11 @@ start_pair() {
     local name=$1 mode=${2:-plain}
     local dir network key1 key2
     HEADSCALE=""
-    start_headscale "$name"
+    local hs_rc=0
+    start_headscale "$name" || hs_rc=$?
+    if [ "$hs_rc" -ne 0 ]; then
+        return "$hs_rc"
+    fi
     dir="$workdir/$name"
     network="tailgate-interop-$name-$suffix"
     key1=$(create_key "$HEADSCALE" alice)
@@ -302,6 +336,9 @@ start_pair() {
     elif [ "$mode" = "dnsmasq" ]; then
         start_dnsmasq_node "$NODE1" "$network" "$dir" node1 "$key1"
         start_node "$NODE2" "$network" "$dir" node2 "$key2"
+    elif [ "$mode" = "ipv6" ]; then
+        start_ipv6_node "$NODE1" "$network" "$dir" node1 "$key1" fd00:60::21
+        start_ipv6_node "$NODE2" "$network" "$dir" node2 "$key2" fd00:60::22
     else
         start_node "$NODE1" "$network" "$dir" node1 "$key1"
         start_node "$NODE2" "$network" "$dir" node2 "$key2"
@@ -415,6 +452,25 @@ run_dnsmasq() {
     log "dnsmasq: $dns_name via 127.0.0.1 -> $answer"
 }
 
+run_ipv6() {
+    local optional=${1:-0}
+    local rc=0
+    start_pair ipv6 ipv6 || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        if [ "$optional" = "1" ]; then
+            log "ipv6: skipping (Docker daemon does not support --ipv6 bridge networks)"
+            return 0
+        fi
+        fail "ipv6: Docker daemon does not support --ipv6 bridge networks"
+    fi
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+
+    assert_ping_ok "$NODE1" "$IP2" ipv6
+    assert_ping_ok "$NODE2" "$IP1" ipv6
+}
+
 case "$scenario" in
 baseline) run_baseline ;;
 acl) run_acl ;;
@@ -422,6 +478,7 @@ magicdns) run_magicdns ;;
 subnet) run_subnet ;;
 exitnode) run_exitnode ;;
 dnsmasq) run_dnsmasq ;;
+ipv6) run_ipv6 0 ;;
 all)
     run_baseline
     run_acl
@@ -429,8 +486,9 @@ all)
     run_subnet
     run_exitnode
     run_dnsmasq
+    run_ipv6 1
     ;;
-*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, subnet, exitnode, dnsmasq, or all)" ;;
+*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, subnet, exitnode, dnsmasq, ipv6, or all)" ;;
 esac
 
 log "Headscale interop checks passed: $scenario"

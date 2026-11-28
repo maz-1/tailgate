@@ -74,11 +74,12 @@ bool SessionImpl::ProcessEndpointResponse(const types::nettype::UdpDatagram& dat
     {
         return false;
     }
-    const auto endpoint = m_discovery->Transaction.ParseMappedIpv4Endpoint(datagram.Payload);
-    if (!endpoint || endpoint->Port() == 0 || endpoint->Address().HostOrder() == 0)
+    const auto mapped = m_discovery->Transaction.ParseMappedEndpoint(datagram.Payload);
+    if (!mapped || mapped->Port == 0 || mapped->Address.IsUnspecified())
     {
         return false;
     }
+    const net::Endpoint endpoint(mapped->Address, mapped->Port);
     result.EndpointDiscovery = EndpointDiscoveryResult{.Endpoint = endpoint};
     CancelEndpointDiscovery();
     return true;

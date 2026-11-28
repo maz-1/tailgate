@@ -51,7 +51,7 @@ namespace tailgate::linux_frontend
 
 using tailgate::linux_frontend::DataplaneEvent;
 using tailgate::linux_frontend::DefaultRouteInterface;
-using tailgate::linux_frontend::InterfaceIpv4Address;
+using tailgate::linux_frontend::InterfaceUnderlayAddress;
 using tailgate::linux_frontend::event::EventRegistry;
 
 #if TAILGATE_ENABLE_HOSTED
@@ -149,9 +149,7 @@ void RunDirectConnection(const std::string& authKey,
         tailgate::control::client::RegistrationOptions{.InitialFollowupUrl = followupUrl,
                                                        .ReauthorizationKey = reauthorizationKey,
                                                        .Handler = &registrationHandler},
-        tailgate::net::Endpoint(
-            tailgate::net::Ipv4Address::FromHostOrder(InterfaceIpv4Address(underlayInterface)),
-            sharedEndpoint.Port()),
+        tailgate::net::Endpoint(InterfaceUnderlayAddress(underlayInterface), sharedEndpoint.Port()),
 #if TAILGATE_ENABLE_FUNNEL
         funnel,
 #endif
@@ -214,9 +212,9 @@ void RunDirectConnection(const std::string& authKey,
         {.NodePrivateKey = nodePrivateKey,
          .NodePublicKey = control.NodePublicKey(),
          .DiscoPrivateKey = control.DiscoPrivateKey(),
-         .AdvertisedEndpoint = tailgate::net::Endpoint(
-             tailgate::net::Ipv4Address::FromHostOrder(InterfaceIpv4Address(underlayInterface)),
-             sharedEndpoint.Port()),
+         .AdvertisedEndpoint =
+             tailgate::net::Endpoint(InterfaceUnderlayAddress(underlayInterface),
+                                     sharedEndpoint.Port()),
          .HomeDerpRegion = prepared.DerpRegion,
          .Peers = {},
          .ExitNode = exitNode,

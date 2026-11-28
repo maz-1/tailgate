@@ -111,7 +111,7 @@ int EndpointPreference(const std::string& endpoint)
     {
         return 100;
     }
-    return parsed->Address().IsPrivate() ? 1 : 0;
+    return parsed->Ip().IsPrivate() ? 1 : 0;
 }
 
 std::string DerpHost(const nlohmann::json& region)

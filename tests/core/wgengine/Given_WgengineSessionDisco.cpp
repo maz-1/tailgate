@@ -131,4 +131,35 @@ TEST_F(Given_WgengineSessionDisco, When_DerpPingsRepeat_Then_ReverseProbesAreRat
     EXPECT_EQ(first.Sent.size() + second.Sent.size(), 3U);
 }
 
+TEST_F(Given_WgengineSessionDisco, When_PeerAdvertisesIpv6Endpoint_Then_DirectPathWorksOverIpv6)
+{
+    const auto ipv6PeerEndpoint = tailgate::net::Endpoint::Parse("[2001:db8::99]:41641");
+    tailgate::types::netmap::PeerConfig peer;
+    peer.Key("nodekey:" + tailgate::crypto::BytesToHex(PeerKey.data(), PeerKey.size()));
+    peer.DiscoKey("discokey:" + tailgate::crypto::BytesToHex(Remote.PublicKey().data(),
+                                                             Remote.PublicKey().size()));
+    peer.DerpRegion(1);
+    peer.Endpoints({ipv6PeerEndpoint.ToString()});
+    Session->UpdatePeers({peer}, {});
+
+    const auto tx = Remote.NewTransactionId();
+    Socket->Incoming.push_back(tailgate::types::nettype::UdpReceiveResult{
+        .Result = tailgate::types::nettype::SocketIoResult::Complete,
+        .Datagram = {.Source = ipv6PeerEndpoint,
+                     .Payload = Remote.BuildPing(
+                         tailgate::crypto::X25519PublicFromPrivate(DiscoKey), tx)},
+    });
+    Injector.create<tailgate::base::EventLoop&>().Post(
+        {.Token = MagicsockToken, .Readiness = tailgate::base::EventReadiness::Readable});
+
+    const auto result = Session->Wait(MaximumEvents, MaximumPackets, MaximumPacketSize);
+    ASSERT_EQ(result.DiscoEvents.size(), 1U);
+    EXPECT_EQ(result.DiscoEvents.front().DirectSource, ipv6PeerEndpoint);
+    ASSERT_EQ(Socket->Sent.size(), 1U);
+    EXPECT_EQ(Socket->Sent.front().Destination, ipv6PeerEndpoint);
+    const auto pong = Remote.Parse(Socket->Sent.front().Payload);
+    ASSERT_TRUE(pong);
+    EXPECT_EQ(pong->SourceEndpoint, ipv6PeerEndpoint);
+}
+
 } // namespace

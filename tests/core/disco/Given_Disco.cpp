@@ -64,3 +64,28 @@ TEST(Given_Disco, When_DiscoPeersAndAdvertisingEndpoints_Then_Ipv4CandidatesRoun
     EXPECT_EQ(address, expectedAddress);
     EXPECT_EQ(port, 41641);
 }
+
+TEST(Given_Disco, When_DiscoPeersUseIpv6Endpoints_Then_PongAndCallMeMaybeRoundTrip)
+{
+    const auto nodeA = tailgate::crypto::GeneratePrivateKey();
+    const auto nodeB = tailgate::crypto::GeneratePrivateKey();
+    tailgate::disco::Disco a(tailgate::crypto::GeneratePrivateKey(),
+                             tailgate::crypto::X25519PublicFromPrivate(nodeA));
+    tailgate::disco::Disco b(tailgate::crypto::GeneratePrivateKey(),
+                             tailgate::crypto::X25519PublicFromPrivate(nodeB));
+    const auto ipv6 = tailgate::net::IpAddress::Parse("2001:db8::42");
+    const tailgate::net::Endpoint expected(ipv6, 51820);
+
+    const auto tx = a.NewTransactionId();
+    const auto pong = b.BuildPong(a.PublicKey(), tx, ipv6, 51820);
+    const auto parsedPong = a.Parse(pong);
+    ASSERT_TRUE(parsedPong.has_value());
+    ASSERT_TRUE(parsedPong->SourceEndpoint.has_value());
+    EXPECT_EQ(*parsedPong->SourceEndpoint, expected);
+
+    const auto cmm = a.BuildCallMeMaybe(b.PublicKey(), {expected});
+    const auto parsedCmm = b.Parse(cmm);
+    ASSERT_TRUE(parsedCmm.has_value());
+    ASSERT_EQ(parsedCmm->Endpoints.size(), 1U);
+    EXPECT_EQ(parsedCmm->Endpoints[0], expected);
+}
