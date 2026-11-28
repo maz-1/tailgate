@@ -112,6 +112,22 @@ TcpStream::TcpStream(TcpResolver& resolver,
         throw std::runtime_error("failed to enable TCP_NODELAY: " +
                                  std::string(std::strerror(errno)));
     }
+    int keepAlive = 1;
+    if (setsockopt(m_fd, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive)) == 0)
+    {
+#ifdef TCP_KEEPIDLE
+        int keepIdle = 30;
+        (void)setsockopt(m_fd, IPPROTO_TCP, TCP_KEEPIDLE, &keepIdle, sizeof(keepIdle));
+#endif
+#ifdef TCP_KEEPINTVL
+        int keepInterval = 10;
+        (void)setsockopt(m_fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepInterval, sizeof(keepInterval));
+#endif
+#ifdef TCP_KEEPCNT
+        int keepCount = 3;
+        (void)setsockopt(m_fd, IPPROTO_TCP, TCP_KEEPCNT, &keepCount, sizeof(keepCount));
+#endif
+    }
 
     if (proxy)
     {

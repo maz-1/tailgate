@@ -260,4 +260,30 @@ TEST(Given_WireGuardRouter, When_RoutingIpv6SubnetAndExitNodePackets_Then_Matchi
     EXPECT_EQ(toExit.front().Peer, tailgate::crypto::X25519PublicFromPrivate(exitPrivate));
 }
 
+TEST(Given_WireGuardRouter,
+     When_TransportDataArrivesWithoutSession_Then_InitiatesRateLimitedHandshake)
+{
+    tailgate::crypto::Bytes32 localPrivate{};
+    localPrivate[1] = 10;
+    tailgate::crypto::Bytes32 peerPrivate{};
+    peerPrivate[1] = 11;
+    const auto localPublic = tailgate::crypto::X25519PublicFromPrivate(localPrivate);
+    const auto peerPublic = tailgate::crypto::X25519PublicFromPrivate(peerPrivate);
+    tailgate::wgengine::wireguard::WireGuardRouter restarted(
+        localPrivate, {Peer(peerPrivate, "100.64.0.2")});
+    std::vector<std::uint8_t> staleTransport(48, 0);
+    staleTransport[0] = 4;
+
+    const auto first = restarted.Receive(peerPublic, staleTransport);
+    const auto immediateRetry = restarted.Receive(peerPublic, staleTransport);
+
+    EXPECT_FALSE(first.Accepted);
+    EXPECT_TRUE(first.Plaintext.empty());
+    ASSERT_EQ(first.Outbound.size(), 1U);
+    EXPECT_EQ(first.Outbound.front().Peer, peerPublic);
+    EXPECT_TRUE(first.Outbound.front().Handshake);
+    EXPECT_EQ(restarted.Receive(localPublic, first.Outbound.front().Payload).Plaintext.size(), 0U);
+    EXPECT_TRUE(immediateRetry.Outbound.empty());
+}
+
 } // namespace

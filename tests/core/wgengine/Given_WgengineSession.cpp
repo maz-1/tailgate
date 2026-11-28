@@ -424,4 +424,55 @@ TEST(Given_WgengineSession, When_DirectPathBecomesUnavailable_Then_DiscoPingRetr
     EXPECT_EQ(destination, verifiedEndpoint);
 }
 
+TEST(Given_WgengineSession,
+     When_RejectedTransportDataArrivesOverDerpWithoutSession_Then_DispatchesRecoveryHandshake)
+{
+    tailgate::crypto::Bytes32 nodePrivateKey{};
+    nodePrivateKey[1] = 21;
+    const tailgate::crypto::Bytes32 nodePublicKey =
+        tailgate::crypto::X25519PublicFromPrivate(nodePrivateKey);
+    tailgate::crypto::Bytes32 peerPrivateKey{};
+    peerPrivateKey[1] = 22;
+    const tailgate::crypto::Bytes32 peerPublicKey =
+        tailgate::crypto::X25519PublicFromPrivate(peerPrivateKey);
+    tailgate::types::netmap::PeerConfig peer;
+    peer.Address("192.0.2.2");
+    peer.Addresses({peer.Address()});
+    peer.Key("nodekey:" + tailgate::crypto::BytesToHex(peerPublicKey.data(), peerPublicKey.size()));
+    peer.DerpRegion(1);
+    std::vector<std::uint8_t> staleTransport(48, 0);
+    staleTransport[0] = 4;
+
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto* eventLoop =
+        &dynamic_cast<FakeEventLoop&>(injector.create<tailgate::base::EventLoop&>());
+    tailgate::wgengine::Session& session = injector.create<tailgate::wgengine::Session&>();
+    auto derp = std::make_unique<FakeConnection>(
+        DerpToken, tailgate::derp::DerpClient::Packet{.Source = peerPublicKey, .Payload = staleTransport});
+    auto* derpState = derp.get();
+    (void)session.AddDerpConnection(1, std::move(derp));
+    session.Configure(tailgate::wgengine::SessionOptions{
+        .NodePrivateKey = nodePrivateKey,
+        .NodePublicKey = nodePublicKey,
+        .DiscoPrivateKey = {},
+        .AdvertisedEndpoint = {},
+        .HomeDerpRegion = 1,
+        .Peers = {peer},
+        .ExitNode = {},
+    });
+    eventLoop->Next.Events.push_back(tailgate::base::Event{
+        .Token = DerpToken,
+        .Readiness = tailgate::base::EventReadiness::Readable,
+    });
+
+    const tailgate::wgengine::SessionWaitResult waited = session.Wait(1, 8, 4096);
+
+    EXPECT_TRUE(waited.WireGuardEvents.empty());
+    ASSERT_EQ(derpState->Sent.size(), 1U);
+    EXPECT_EQ(derpState->Sent.front().Destination, peerPublicKey);
+    EXPECT_EQ(derpState->Sent.front().Priority, tailgate::derp::DerpSendQueue::Priority::Control);
+    EXPECT_FALSE(derpState->Sent.front().Payload.empty());
+}
+
 } // namespace

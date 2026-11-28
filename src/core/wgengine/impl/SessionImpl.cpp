@@ -666,12 +666,24 @@ bool SessionImpl::ProcessWireGuardPacket(
     tailgate::wgengine::wireguard::WireGuardRouter::ReceiveResult received =
         source == nullptr ? m_protocol.Router().Receive(packet, endpointSpan)
                           : m_protocol.Router().Receive(*source, packet, endpointSpan);
+    if (received.Source == tailgate::crypto::Bytes32{} && source == nullptr && directSource)
+    {
+        if (const std::optional<tailgate::crypto::Bytes32> verifiedPeer =
+                m_connection.AcceptDirectSource(*directSource))
+        {
+            received = m_protocol.Router().Receive(*verifiedPeer, packet, endpointSpan);
+        }
+    }
     if (received.Source == tailgate::crypto::Bytes32{})
     {
         return false;
     }
     if (!received.Accepted)
     {
+        if (!received.Outbound.empty())
+        {
+            Dispatch(std::move(received.Outbound));
+        }
         return true;
     }
     PeerState* peer = FindPeer(received.Source);

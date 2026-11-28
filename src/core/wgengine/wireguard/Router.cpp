@@ -353,9 +353,16 @@ WireGuardRouter::Receive(const Bytes32& source,
                         peer->Config.Name(),
                         type,
                         packet.size()));
+        std::vector<TransportPacket> outbound;
+        const bool isTransportData = packet.size() >= sizeof(std::uint32_t) && packet[0] == 4 &&
+                                     packet[1] == 0 && packet[2] == 0 && packet[3] == 0;
+        if (isTransportData && !m_impl->Tunnel.HasSession(peer->TunnelPeer))
+        {
+            outbound = m_impl->Start(*peer);
+        }
         return ReceiveResult{
             .Source = source,
-            .Outbound = {},
+            .Outbound = std::move(outbound),
             .Plaintext = {},
             .SessionEstablished = false,
             .Accepted = false,
@@ -391,8 +398,8 @@ std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::UpdateTimers()
         const WireGuardTunnel::TimerAction action = m_impl->Tunnel.UpdateTimers(peer->TunnelPeer);
         if (action == WireGuardTunnel::TimerAction::SendHandshake)
         {
-            result.push_back(
-                m_impl->Wrap(*peer, m_impl->Tunnel.CreateHandshake(peer->TunnelPeer), true));
+            result.push_back(m_impl->Wrap(
+                *peer, m_impl->Tunnel.CreateHandshake(peer->TunnelPeer), true, true, true));
         }
         else if (action == WireGuardTunnel::TimerAction::SendKeepalive)
         {
