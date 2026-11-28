@@ -33,6 +33,8 @@ namespace
 {
 
 constexpr std::size_t MaximumUdpDatagramSize = std::numeric_limits<std::uint16_t>::max();
+constexpr std::size_t MaxUdpGsoSegments = 64;
+constexpr std::size_t UdpControlBufferSize = 64;
 
 bool NativeEndpoint(const tailgate::net::Endpoint& endpoint,
                     bool socketIsIpv6,
@@ -131,6 +133,7 @@ public:
               tailgate::base::EventToken readinessToken)
         : m_descriptor(std::move(bound.Descriptor)),
           m_isIpv6(bound.IsIpv6),
+          m_gsoSupported(ProbeUdpGsoSupport(m_descriptor.Fd)),
           m_eventRegistry(std::move(eventRegistry)),
           m_readinessToken(readinessToken)
     {
@@ -269,6 +272,10 @@ public:
                 m_recvHeaders[index].msg_hdr.msg_namelen = sizeof(m_recvSources[index]);
                 m_recvHeaders[index].msg_hdr.msg_iov = &m_recvIovecs[index];
                 m_recvHeaders[index].msg_hdr.msg_iovlen = 1;
+#ifdef UDP_GRO
+                m_recvHeaders[index].msg_hdr.msg_control = m_recvControlBuffers[index].data();
+                m_recvHeaders[index].msg_hdr.msg_controllen = m_recvControlBuffers[index].size();
+#endif
             }
             const int receivedCount = recvmmsg(m_descriptor.Fd,
                                                m_recvHeaders.data(),
@@ -298,13 +305,15 @@ public:
             {
                 const std::size_t length =
                     std::min<std::size_t>(m_recvHeaders[index].msg_len, readSize);
-                const auto& buffer = m_batchReadBuffers[index];
-                datagrams.push_back(tailgate::types::nettype::UdpDatagram{
-                    .Source = PortableEndpoint(m_recvSources[index]),
-                    .Payload = std::vector<std::uint8_t>(buffer.begin(), buffer.begin() + length),
-                });
+                const std::span<const std::uint8_t> payload(
+                    m_batchReadBuffers[index].data(), length);
+                totalReceived += AppendUdpDatagramsFromBuffer(
+                    PortableEndpoint(m_recvSources[index]),
+                    payload,
+                    ExtractUdpGroSegmentSize(m_recvHeaders[index].msg_hdr),
+                    readSize,
+                    datagrams);
             }
-            totalReceived += static_cast<std::size_t>(receivedCount);
             if (static_cast<std::size_t>(receivedCount) < batchCount)
             {
                 terminalResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
@@ -327,6 +336,25 @@ public:
         std::size_t totalSent = 0;
         while (totalSent < datagrams.size())
         {
+            if (m_gsoSupported)
+            {
+                const std::size_t gsoRun = CountCoalescedGsoRun(datagrams.subspan(totalSent));
+                if (gsoRun >= 2)
+                {
+                    bool gsoFallback = false;
+                    const auto gsoOutcome = TrySendGsoRun(
+                        datagrams.subspan(totalSent, gsoRun), lastResult, gsoFallback);
+                    if (gsoOutcome)
+                    {
+                        totalSent += gsoRun;
+                        continue;
+                    }
+                    if (!gsoFallback)
+                    {
+                        break;
+                    }
+                }
+            }
             const std::size_t batchCount = std::min(BatchCapacity, datagrams.size() - totalSent);
             std::array<sockaddr_storage, BatchCapacity> destinations{};
             std::array<iovec, BatchCapacity> iovecs{};
@@ -365,22 +393,8 @@ public:
                                            MSG_DONTWAIT);
             if (sentCount < 0)
             {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
-                {
-                    lastResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
-                    break;
-                }
-                if (errno == EBADF || errno == ENOTSOCK)
-                {
-                    lastResult = tailgate::types::nettype::SocketIoResult::Closed;
-                    break;
-                }
-                if (IsUnavailableSendError(errno))
-                {
-                    lastResult = tailgate::types::nettype::SocketIoResult::Unavailable;
-                    break;
-                }
-                throw std::system_error(errno, std::generic_category());
+                lastResult = ClassifySendError(errno);
+                break;
             }
             totalSent += static_cast<std::size_t>(sentCount);
             if (static_cast<std::size_t>(sentCount) < preparedCount)
@@ -452,15 +466,97 @@ private:
         }
     }
 
+    static tailgate::types::nettype::SocketIoResult ClassifySendError(int error)
+    {
+        if (error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS)
+        {
+            return tailgate::types::nettype::SocketIoResult::WouldBlock;
+        }
+        if (error == EBADF || error == ENOTSOCK)
+        {
+            return tailgate::types::nettype::SocketIoResult::Closed;
+        }
+        if (IsUnavailableSendError(error))
+        {
+            return tailgate::types::nettype::SocketIoResult::Unavailable;
+        }
+        throw std::system_error(error, std::generic_category());
+    }
+
+    bool TrySendGsoRun(std::span<const tailgate::types::nettype::UdpOutboundDatagram> run,
+                       tailgate::types::nettype::SocketIoResult& lastResult,
+                       bool& shouldFallback)
+    {
+        shouldFallback = false;
+#ifdef UDP_SEGMENT
+        sockaddr_storage destination{};
+        socklen_t destinationLength = 0;
+        if (!NativeEndpoint(run.front().Destination, m_isIpv6, destination, destinationLength))
+        {
+            lastResult = tailgate::types::nettype::SocketIoResult::Unavailable;
+            return false;
+        }
+        const std::uint16_t segmentSize = static_cast<std::uint16_t>(run.front().Payload.size());
+        m_gsoScratch.clear();
+        for (const auto& item : run)
+        {
+            m_gsoScratch.insert(m_gsoScratch.end(), item.Payload.begin(), item.Payload.end());
+        }
+        iovec io{.iov_base = m_gsoScratch.data(), .iov_len = m_gsoScratch.size()};
+        alignas(cmsghdr) std::array<char, UdpControlBufferSize> control{};
+        msghdr msg{};
+        msg.msg_name = &destination;
+        msg.msg_namelen = destinationLength;
+        msg.msg_iov = &io;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.data();
+        msg.msg_controllen = CMSG_SPACE(sizeof(segmentSize));
+        cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = IPPROTO_UDP;
+        cmsg->cmsg_type = UDP_SEGMENT;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(segmentSize));
+        std::memcpy(CMSG_DATA(cmsg), &segmentSize, sizeof(segmentSize));
+
+        const ssize_t sent = sendmsg(m_descriptor.Fd, &msg, MSG_DONTWAIT);
+        if (sent == static_cast<ssize_t>(m_gsoScratch.size()))
+        {
+            return true;
+        }
+        if (sent >= 0)
+        {
+            shouldFallback = true;
+            m_gsoSupported = false;
+            return false;
+        }
+        if (errno == EINVAL || errno == EOPNOTSUPP || errno == EIO)
+        {
+            shouldFallback = true;
+            m_gsoSupported = false;
+            return false;
+        }
+        lastResult = ClassifySendError(errno);
+        return false;
+#else
+        (void)run;
+        (void)lastResult;
+        shouldFallback = true;
+        m_gsoSupported = false;
+        return false;
+#endif
+    }
+
     UniqueFd m_descriptor;
     bool m_isIpv6 = false;
+    bool m_gsoSupported = false;
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> m_eventRegistry;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
     tailgate::base::EventToken m_readinessToken;
     std::vector<std::uint8_t> m_readBuffer;
+    std::vector<std::uint8_t> m_gsoScratch;
     std::array<std::vector<std::uint8_t>, BatchCapacity> m_batchReadBuffers;
     std::array<sockaddr_storage, BatchCapacity> m_recvSources{};
     std::array<iovec, BatchCapacity> m_recvIovecs{};
+    std::array<std::array<char, UdpControlBufferSize>, BatchCapacity> m_recvControlBuffers{};
     std::array<mmsghdr, BatchCapacity> m_recvHeaders{};
     bool m_writeInterest = false;
 };
@@ -558,6 +654,95 @@ bool ProbeUdpGsoSupport(int fd) noexcept
 #else
     return false;
 #endif
+}
+
+std::optional<std::uint16_t> ExtractUdpGroSegmentSize(const msghdr& header) noexcept
+{
+#ifdef UDP_GRO
+    msghdr mutableHeader = header;
+    for (cmsghdr* cmsg = CMSG_FIRSTHDR(&mutableHeader); cmsg != nullptr;
+         cmsg = CMSG_NXTHDR(&mutableHeader, cmsg))
+    {
+        if (cmsg->cmsg_level == IPPROTO_UDP && cmsg->cmsg_type == UDP_GRO &&
+            cmsg->cmsg_len >= CMSG_LEN(sizeof(std::uint16_t)))
+        {
+            std::uint16_t segmentSize = 0;
+            std::memcpy(&segmentSize, CMSG_DATA(cmsg), sizeof(segmentSize));
+            if (segmentSize > 0)
+            {
+                return segmentSize;
+            }
+        }
+    }
+#else
+    (void)header;
+#endif
+    return std::nullopt;
+}
+
+std::size_t AppendUdpDatagramsFromBuffer(const tailgate::net::Endpoint& source,
+                                         std::span<const std::uint8_t> payload,
+                                         std::optional<std::uint16_t> groSegmentSize,
+                                         std::size_t maxDatagramSize,
+                                         std::vector<tailgate::types::nettype::UdpDatagram>& out)
+{
+    if (!groSegmentSize || *groSegmentSize == 0 || payload.size() <= *groSegmentSize)
+    {
+        const std::size_t clipped = std::min(payload.size(), maxDatagramSize);
+        out.push_back(tailgate::types::nettype::UdpDatagram{
+            .Source = source,
+            .Payload = std::vector<std::uint8_t>(payload.begin(), payload.begin() + clipped),
+        });
+        return 1;
+    }
+    const std::size_t segmentSize = *groSegmentSize;
+    std::size_t emitted = 0;
+    for (std::size_t offset = 0; offset < payload.size(); offset += segmentSize)
+    {
+        const std::size_t chunkLength =
+            std::min({segmentSize, payload.size() - offset, maxDatagramSize});
+        out.push_back(tailgate::types::nettype::UdpDatagram{
+            .Source = source,
+            .Payload = std::vector<std::uint8_t>(payload.begin() + offset,
+                                                 payload.begin() + offset + chunkLength),
+        });
+        ++emitted;
+    }
+    return emitted;
+}
+
+std::size_t
+CountCoalescedGsoRun(std::span<const tailgate::types::nettype::UdpOutboundDatagram> datagrams) noexcept
+{
+    if (datagrams.size() < 2)
+    {
+        return 0;
+    }
+    const std::size_t segmentSize = datagrams.front().Payload.size();
+    if (segmentSize == 0 || segmentSize > MaximumUdpDatagramSize)
+    {
+        return 0;
+    }
+    const tailgate::net::Endpoint& destination = datagrams.front().Destination;
+    std::size_t totalBytes = segmentSize;
+    std::size_t count = 1;
+    while (count < datagrams.size() && count < MaxUdpGsoSegments)
+    {
+        const auto& candidate = datagrams[count];
+        if (candidate.Destination != destination || candidate.Payload.empty() ||
+            candidate.Payload.size() > segmentSize ||
+            totalBytes + candidate.Payload.size() > MaximumUdpDatagramSize)
+        {
+            break;
+        }
+        totalBytes += candidate.Payload.size();
+        ++count;
+        if (candidate.Payload.size() < segmentSize)
+        {
+            break;
+        }
+    }
+    return count >= 2 ? count : 0;
 }
 
 UdpSocketFactory::UdpSocketFactory(

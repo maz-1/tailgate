@@ -643,6 +643,33 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
         {
             result.SelectedCommand = Command::Metrics;
         });
+
+    CLI::App* version = app.add_subcommand("version", "Print Tailgate version and build features");
+    version->add_flag("--json", result.Version.Json, "Output JSON");
+    version->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Version;
+        });
+
+    CLI::App* exitNode = app.add_subcommand("exit-node", "Inspect available exit nodes");
+    exitNode->require_subcommand(1);
+    CLI::App* exitNodeList =
+        exitNode->add_subcommand("list", "List tailnet peers advertising as exit nodes");
+    exitNodeList->add_flag("--json", result.ExitNodeList.Json, "Output JSON");
+    exitNodeList->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::ExitNodeList;
+        });
+
+    CLI::App* bugreport =
+        app.add_subcommand("bugreport", "Print a sanitized diagnostic summary for bug reports");
+    bugreport->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::BugReport;
+        });
 }
 
 } // namespace

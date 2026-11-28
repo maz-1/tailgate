@@ -1,6 +1,13 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <sys/socket.h>
 
 #include <tailgate/types/nettype/UdpSocket.h>
 
@@ -10,6 +17,15 @@ namespace tailgate::linux_frontend::impl
 {
 
 [[nodiscard]] bool ProbeUdpGsoSupport(int fd) noexcept;
+[[nodiscard]] std::optional<std::uint16_t> ExtractUdpGroSegmentSize(const msghdr& header) noexcept;
+std::size_t
+AppendUdpDatagramsFromBuffer(const tailgate::net::Endpoint& source,
+                             std::span<const std::uint8_t> payload,
+                             std::optional<std::uint16_t> groSegmentSize,
+                             std::size_t maxDatagramSize,
+                             std::vector<tailgate::types::nettype::UdpDatagram>& out);
+[[nodiscard]] std::size_t CountCoalescedGsoRun(
+    std::span<const tailgate::types::nettype::UdpOutboundDatagram> datagrams) noexcept;
 
 class UdpSocketFactory final : public tailgate::types::nettype::UdpSocketFactory
 {

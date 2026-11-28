@@ -25,6 +25,9 @@ enum class Command
     Netcheck,
     Health,
     Metrics,
+    Version,
+    ExitNodeList,
+    BugReport,
     Help,
 };
 
@@ -157,6 +160,16 @@ struct HealthOptions
     bool Json = false;
 };
 
+struct VersionOptions
+{
+    bool Json = false;
+};
+
+struct ExitNodeListOptions
+{
+    bool Json = false;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -172,6 +185,8 @@ struct Arguments
     WhoIsOptions WhoIs;
     NetcheckOptions Netcheck;
     HealthOptions Health;
+    VersionOptions Version;
+    ExitNodeListOptions ExitNodeList;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

@@ -1,9 +1,14 @@
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <vector>
+
+#include <netinet/in.h>
+#include <netinet/udp.h>
+#include <sys/socket.h>
 
 #include <gtest/gtest.h>
 
@@ -298,4 +303,80 @@ TEST(Given_LinuxUdpSocketFactory, When_UsingIpv6AndDualStackSockets_Then_Datagra
     EXPECT_EQ(first.Datagram.Source, senderV6->LocalEndpoint());
     EXPECT_EQ(second.Datagram.Payload, v4Payload);
     EXPECT_EQ(second.Datagram.Source, senderV4->LocalEndpoint());
+}
+
+TEST(Given_LinuxUdpSocketFactory,
+     When_GroBufferAndHomogeneousGsoRunAreProcessed_Then_SegmentsSplitAndCoalesceCleanly)
+{
+    const tailgate::net::Endpoint source(Loopback, 51820);
+    const std::vector<std::uint8_t> coalesced{1, 2, 3, 4, 10, 20, 30, 40, 99};
+    std::vector<tailgate::types::nettype::UdpDatagram> split;
+    const std::size_t emitted = tailgate::linux_frontend::impl::AppendUdpDatagramsFromBuffer(
+        source, coalesced, std::uint16_t{4}, MaximumDatagramSize, split);
+    ASSERT_EQ(emitted, 3U);
+    ASSERT_EQ(split.size(), 3U);
+    EXPECT_EQ(split[0].Payload, (std::vector<std::uint8_t>{1, 2, 3, 4}));
+    EXPECT_EQ(split[1].Payload, (std::vector<std::uint8_t>{10, 20, 30, 40}));
+    EXPECT_EQ(split[2].Payload, (std::vector<std::uint8_t>{99}));
+
+#ifdef UDP_GRO
+    alignas(cmsghdr) char control[64]{};
+    msghdr hdr{};
+    hdr.msg_control = control;
+    hdr.msg_controllen = CMSG_SPACE(sizeof(std::uint16_t));
+    cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr);
+    cmsg->cmsg_level = IPPROTO_UDP;
+    cmsg->cmsg_type = UDP_GRO;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(std::uint16_t));
+    const std::uint16_t groSize = 1280;
+    std::memcpy(CMSG_DATA(cmsg), &groSize, sizeof(groSize));
+    EXPECT_EQ(tailgate::linux_frontend::impl::ExtractUdpGroSegmentSize(hdr), groSize);
+#endif
+
+    const tailgate::net::Endpoint dstA(Loopback, 40001);
+    const tailgate::net::Endpoint dstB(Loopback, 40002);
+    const std::vector<std::uint8_t> segA1{1, 2, 3, 4};
+    const std::vector<std::uint8_t> segA2{5, 6, 7, 8};
+    const std::vector<std::uint8_t> segA3{9, 10};
+    const std::vector<std::uint8_t> segB1{11, 12};
+    const std::vector<tailgate::types::nettype::UdpOutboundDatagram> outbound{
+        {.Destination = dstA, .Payload = segA1},
+        {.Destination = dstA, .Payload = segA2},
+        {.Destination = dstA, .Payload = segA3},
+        {.Destination = dstB, .Payload = segB1},
+    };
+    EXPECT_EQ(tailgate::linux_frontend::impl::CountCoalescedGsoRun(outbound), 3U);
+    EXPECT_EQ(tailgate::linux_frontend::impl::CountCoalescedGsoRun(
+                  std::span<const tailgate::types::nettype::UdpOutboundDatagram>(outbound).subspan(2)),
+              0U);
+
+    auto registry = std::make_shared<tailgate::linux_frontend::event::EventRegistry>();
+    tailgate::linux_frontend::impl::UdpSocketFactory factory(registry);
+    const tailgate::types::nettype::UdpSocketOptions options{
+        .BindEndpoint = tailgate::net::Endpoint(Loopback, 0),
+        .NetworkInterface = std::nullopt,
+        .ReadinessToken = {},
+    };
+    const auto receiver = factory.OpenUdpSocket(options);
+    const auto sender = factory.OpenUdpSocket(options);
+    ASSERT_NE(receiver, nullptr);
+    ASSERT_NE(sender, nullptr);
+    const std::vector<tailgate::types::nettype::UdpOutboundDatagram> burst{
+        {.Destination = receiver->LocalEndpoint(), .Payload = segA1},
+        {.Destination = receiver->LocalEndpoint(), .Payload = segA2},
+        {.Destination = receiver->LocalEndpoint(), .Payload = segA3},
+    };
+    tailgate::types::nettype::SocketIoResult sendStatus =
+        tailgate::types::nettype::SocketIoResult::Closed;
+    EXPECT_EQ(sender->TrySendBatch(burst, sendStatus), 3U);
+    EXPECT_EQ(sendStatus, tailgate::types::nettype::SocketIoResult::Complete);
+
+    std::vector<tailgate::types::nettype::UdpDatagram> received;
+    tailgate::types::nettype::SocketIoResult recvStatus =
+        tailgate::types::nettype::SocketIoResult::Closed;
+    EXPECT_EQ(receiver->TryReceiveBatch(8, MaximumDatagramSize, received, recvStatus), 3U);
+    ASSERT_EQ(received.size(), 3U);
+    EXPECT_EQ(received[0].Payload, segA1);
+    EXPECT_EQ(received[1].Payload, segA2);
+    EXPECT_EQ(received[2].Payload, segA3);
 }

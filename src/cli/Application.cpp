@@ -541,6 +541,231 @@ int RunMetrics(platform::IPlatformFrontend& frontend)
     return 0;
 }
 
+nlohmann::json BuildFeaturesJson()
+{
+    return nlohmann::json{
+        {"netstack", static_cast<bool>(TAILGATE_HAS_NETSTACK)},
+        {"userspaceNet", static_cast<bool>(TAILGATE_ENABLE_USERSPACE_NET)},
+        {"ssh", static_cast<bool>(TAILGATE_ENABLE_SSH)},
+        {"serve", static_cast<bool>(TAILGATE_ENABLE_SERVE)},
+        {"funnel", static_cast<bool>(TAILGATE_ENABLE_FUNNEL)},
+        {"hosted", static_cast<bool>(TAILGATE_ENABLE_HOSTED)},
+        {"taildrive", static_cast<bool>(TAILGATE_ENABLE_TAILDRIVE)},
+        {"qr", static_cast<bool>(TAILGATE_ENABLE_QR)},
+        {"zstd", static_cast<bool>(TAILGATE_ENABLE_ZSTD)},
+        {"embeddedCaBundle", static_cast<bool>(TAILGATE_EMBED_CA_BUNDLE)},
+    };
+}
+
+std::string EnabledFeatureSummary()
+{
+    std::vector<std::string_view> flags;
+    if (TAILGATE_HAS_NETSTACK)
+    {
+        flags.push_back("netstack");
+    }
+    if (TAILGATE_ENABLE_USERSPACE_NET)
+    {
+        flags.push_back("userspace-net");
+    }
+    if (TAILGATE_ENABLE_SSH)
+    {
+        flags.push_back("ssh");
+    }
+    if (TAILGATE_ENABLE_SERVE)
+    {
+        flags.push_back("serve");
+    }
+    if (TAILGATE_ENABLE_FUNNEL)
+    {
+        flags.push_back("funnel");
+    }
+    if (TAILGATE_ENABLE_HOSTED)
+    {
+        flags.push_back("hosted");
+    }
+    if (TAILGATE_ENABLE_TAILDRIVE)
+    {
+        flags.push_back("taildrive");
+    }
+    if (TAILGATE_ENABLE_QR)
+    {
+        flags.push_back("qr");
+    }
+    if (TAILGATE_ENABLE_ZSTD)
+    {
+        flags.push_back("zstd");
+    }
+    std::string joined;
+    for (std::string_view flag : flags)
+    {
+        if (!joined.empty())
+        {
+            joined += ',';
+        }
+        joined.append(flag);
+    }
+    return joined.empty() ? std::string("minimal") : joined;
+}
+
+int RunVersion(platform::IPlatformFrontend& frontend, const cli::VersionOptions& options)
+{
+    std::optional<Status> daemonStatus;
+    try
+    {
+        const Status status = frontend.ReadStatus();
+        if (!status.BackendState.empty() && status.BackendState != "Stopped")
+        {
+            daemonStatus = status;
+        }
+    }
+    catch (const std::exception&)
+    {
+    }
+    if (options.Json)
+    {
+        nlohmann::json payload = {
+            {"version", TAILGATE_PROJECT_VERSION},
+            {"features", BuildFeaturesJson()},
+        };
+        if (daemonStatus)
+        {
+            payload["daemon"] = {
+                {"backendState", daemonStatus->BackendState},
+                {"online", daemonStatus->Online},
+                {"pid", daemonStatus->ProcessId},
+                {"clientVersion", daemonStatus->ClientVersion},
+            };
+        }
+        std::cout << payload.dump(2) << "\n";
+        return 0;
+    }
+    std::cout << std::format(
+        "tailgate {} features=[{}]\n", TAILGATE_PROJECT_VERSION, EnabledFeatureSummary());
+    if (daemonStatus)
+    {
+        std::cout << std::format("daemon: state={} online={} pid={}\n",
+                                 daemonStatus->BackendState,
+                                 daemonStatus->Online ? "true" : "false",
+                                 daemonStatus->ProcessId);
+    }
+    return 0;
+}
+
+int RunExitNodeList(platform::IPlatformFrontend& frontend, const cli::ExitNodeListOptions& options)
+{
+    const Status status = frontend.ReadStatus();
+    std::vector<PeerStatus> exitNodes;
+    for (const PeerStatus& peer : status.Peers)
+    {
+        if (peer.ExitNodeOption)
+        {
+            exitNodes.push_back(peer);
+        }
+    }
+    if (options.Json)
+    {
+        nlohmann::json list = nlohmann::json::array();
+        for (const PeerStatus& peer : exitNodes)
+        {
+            list.push_back({
+                {"TailscaleIP", peer.Address},
+                {"TailscaleIPs", peer.Addresses},
+                {"HostName", peer.Hostname},
+                {"DnsName", peer.DnsName},
+                {"Online", peer.Online},
+                {"Relay", peer.Relay},
+                {"CurAddr", peer.Endpoint},
+            });
+        }
+        std::cout << list.dump(2) << "\n";
+        return 0;
+    }
+    if (exitNodes.empty())
+    {
+        std::cout << "No exit nodes available on this tailnet.\n";
+        return 0;
+    }
+    for (const PeerStatus& peer : exitNodes)
+    {
+        const std::string name = peer.DnsName.empty() ? peer.Hostname : peer.DnsName;
+        const std::string path =
+            !peer.Endpoint.empty() ? peer.Endpoint
+                                   : (peer.Relay.empty() ? "-" : std::format("relay \"{}\"", peer.Relay));
+        std::cout << std::format("{:<18} {:<32} {:<8} {}\n",
+                                 peer.Address,
+                                 name,
+                                 peer.Online ? "online" : "offline",
+                                 path);
+    }
+    return 0;
+}
+
+int RunBugReport(platform::IPlatformFrontend& frontend)
+{
+    std::cout << std::format("tailgate_version: {}\n", TAILGATE_PROJECT_VERSION);
+    std::cout << std::format("build_features: {}\n", EnabledFeatureSummary());
+    try
+    {
+        const Status status = frontend.ReadStatus();
+        std::size_t onlinePeers = 0;
+        std::size_t exitNodes = 0;
+        for (const PeerStatus& peer : status.Peers)
+        {
+            if (peer.Online)
+            {
+                ++onlinePeers;
+            }
+            if (peer.ExitNodeOption)
+            {
+                ++exitNodes;
+            }
+        }
+        std::cout << std::format("backend_state: {} online={}\n",
+                                 status.BackendState,
+                                 status.Online ? "true" : "false");
+        std::cout << std::format(
+            "mode: desired={} effective={} transitions={} failures={} shields_up={}\n",
+            status.DesiredMode.empty() ? "-" : status.DesiredMode,
+            status.EffectiveMode.empty() ? "-" : status.EffectiveMode,
+            status.ModeTransition,
+            status.ModeFailure,
+            status.ShieldsUp ? "true" : "false");
+        std::cout << std::format("peers: total={} online={} exit_nodes={}\n",
+                                 status.Peers.size(),
+                                 onlinePeers,
+                                 exitNodes);
+        if (!status.Error.empty())
+        {
+            std::cout << std::format("last_error: {}\n", status.Error);
+        }
+    }
+    catch (const std::exception& error)
+    {
+        std::cout << std::format("status_error: {}\n", error.what());
+    }
+
+    if (const std::optional<std::string> healthJson = frontend.ReadHealthJson())
+    {
+        const nlohmann::json health = nlohmann::json::parse(*healthJson, nullptr, false);
+        if (health.is_object())
+        {
+            std::cout << std::format("localapi_health: uptime={}s durable_writes={} "
+                                     "volatile_writes={} direct_peers={} relayed_peers={}\n",
+                                     health.value("uptimeSeconds", std::uint64_t{0}),
+                                     health.value("durableWrites", std::uint64_t{0}),
+                                     health.value("volatileWrites", std::uint64_t{0}),
+                                     health.value("directPeers", std::size_t{0}),
+                                     health.value("relayedPeers", std::size_t{0}));
+        }
+    }
+    else
+    {
+        std::cout << "localapi_health: unreachable\n";
+    }
+    return 0;
+}
+
 } // namespace
 
 int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
@@ -606,6 +831,12 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return RunHealth(frontend, arguments.Health);
         case cli::Command::Metrics:
             return RunMetrics(frontend);
+        case cli::Command::Version:
+            return RunVersion(frontend, arguments.Version);
+        case cli::Command::ExitNodeList:
+            return RunExitNodeList(frontend, arguments.ExitNodeList);
+        case cli::Command::BugReport:
+            return RunBugReport(frontend);
         case cli::Command::Help:
             std::cout << (arguments.HelpOutput.empty() ? cli::Arguments::HelpText()
                                                        : arguments.HelpOutput);

@@ -98,6 +98,11 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Workstream 12.2 (IPv6 MagicDNS Service `[fd7a:115c:a1e0::53]:53`):** Added `Ipv6UdpDatagram` (with RFC 8200 pseudo-header checksum) in [Ip.h](../include/tailgate/net/packet/Ip.h) / [Ip.cpp](../src/core/net/packet/Ip.cpp), added `MagicDnsIpv6Address()` and unified IPv4/IPv6 query handling in [TailnetDns.h](../include/tailgate/net/dns/TailnetDns.h) / [TailnetDns.cpp](../src/core/net/dns/TailnetDns.cpp), and wired `[fd7a:115c:a1e0::53]:53` interception/forwarding/reply injection in [NodeRuntime.cpp](../src/core/ipn/ipnlocal/NodeRuntime.cpp) & [NodeHost.cpp](../src/platform/linux/NodeHost.cpp); added coverage in [Given_TailnetDns.cpp](../tests/core/net/dns/Given_TailnetDns.cpp) and [Given_NodeRuntime.cpp](../tests/core/ipn/ipnlocal/Given_NodeRuntime.cpp).
   - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, `lwIP`-free): **657/657** `ctest` (`6.35 s`, stripped `2,634,656` bytes); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **774/774** `ctest` (`6.42 s`, stripped `2,962,384` bytes); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **657/657** `ctest` (`6.33 s`, stripped `3,273,888` bytes / `3197 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
 
+- **Completed (`Phase 13 — Workstreams 13.1 & 13.2` / Operational Diagnostics CLI & UDP GRO/GSO Offload Batching):**
+  - **Workstream 13.1 (`version`, `exit-node list`, and `bugreport` CLI):** Exposed `TAILGATE_PROJECT_VERSION` in [CMakeLists.txt](../CMakeLists.txt) and added `tailgate version [--json]`, `tailgate exit-node list [--json]`, and sanitized `tailgate bugreport` across [Arguments.h](../include/tailgate/cli/Arguments.h), [Arguments.cpp](../src/cli/Arguments.cpp), and [Application.cpp](../src/cli/Application.cpp), with parser coverage in [Given_Arguments.cpp](../tests/cli/Given_Arguments.cpp).
+  - **Workstream 13.2 (`UDP_GRO` CMSG Splitting & `UDP_SEGMENT` Coalescing):** Added `UDP_GRO` `msg_control` splitting (`ExtractUdpGroSegmentSize` / `AppendUdpDatagramsFromBuffer`) and homogeneous same-destination `UDP_SEGMENT` GSO coalescing (`CountCoalescedGsoRun` / `TrySendGsoRun` with automatic `sendmmsg` fallback on kernel `EINVAL`/`EOPNOTSUPP`/`EIO`) in [UdpSocketFactory.h](../src/platform/linux/impl/UdpSocketFactory.h) and [UdpSocketFactory.cpp](../src/platform/linux/impl/UdpSocketFactory.cpp), covered by [Given_LinuxUdpSocketFactory.cpp](../tests/linux/Given_LinuxUdpSocketFactory.cpp).
+  - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, `lwIP`-free): **659/659** `ctest` (`6.36 s`, stripped `2,651,040` bytes); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **776/776** `ctest` (`6.41 s`, stripped `2,982,864` bytes); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **659/659** `ctest` (`6.33 s`, stripped `3,294,368` bytes / `3217 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
+
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
@@ -113,6 +118,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 10** | `lwIP`-free minimal build, LocalAPI metrics & static musl verification | **Completed** *(Workstreams 10.1 & 10.2 Verified)* |
 | **Phase 11** | Dual-stack DNS forwarding, `health`/`metrics` CLI & `RELOADING=1` | **Completed** *(Workstreams 11.1 & 11.2 Verified)* |
 | **Phase 12** | Tailnet IPv6 TSMP ping & `[fd7a:115c:a1e0::53]:53` MagicDNS | **Completed** *(Workstreams 12.1 & 12.2 Verified)* |
+| **Phase 13** | `version`/`exit-node list`/`bugreport` CLI & `UDP_GRO`/`UDP_SEGMENT` | **Completed** *(Workstreams 13.1 & 13.2 Verified)* |
 
 ---
 
@@ -321,6 +327,7 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1–10** | `lwIP`-free minimal build + LocalAPI metrics & static musl check | **Completed** | `zstd` *(zero new deps in Phases 2–10)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 | **Phase 1–11** | Dual-stack DNS forwarding + `health`/`metrics` CLI & `RELOADING=1` | **Completed** | `zstd` *(zero new deps in Phases 2–11)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 | **Phase 1–12** | Tailnet IPv6 TSMP ping + IPv6 MagicDNS service path | **Completed** | `zstd` *(zero new deps in Phases 2–12)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
+| **Phase 1–13** | Operational CLI (`version`/`exit-node list`/`bugreport`) + `UDP_GRO`/`UDP_SEGMENT` | **Completed** | `zstd` *(zero new deps in Phases 2–13)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 
 ### Verification Criteria
 

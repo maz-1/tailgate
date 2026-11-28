@@ -462,3 +462,26 @@ TEST(Given_Arguments, When_ParsingHealthAndMetricsCommands_Then_FlagsAndCommandS
     const auto metrics = tailgate::cli::Arguments::Parse({"metrics"});
     EXPECT_EQ(metrics.SelectedCommand, tailgate::cli::Command::Metrics);
 }
+
+TEST(Given_Arguments, When_ParsingVersionExitNodeListAndBugReport_Then_CommandsSelect)
+{
+    const auto version = tailgate::cli::Arguments::Parse({"version"});
+    EXPECT_EQ(version.SelectedCommand, tailgate::cli::Command::Version);
+    EXPECT_FALSE(version.Version.Json);
+
+    const auto versionJson = tailgate::cli::Arguments::Parse({"version", "--json"});
+    EXPECT_EQ(versionJson.SelectedCommand, tailgate::cli::Command::Version);
+    EXPECT_TRUE(versionJson.Version.Json);
+
+    const auto exitNodeList = tailgate::cli::Arguments::Parse({"exit-node", "list"});
+    EXPECT_EQ(exitNodeList.SelectedCommand, tailgate::cli::Command::ExitNodeList);
+    EXPECT_FALSE(exitNodeList.ExitNodeList.Json);
+
+    const auto exitNodeListJson =
+        tailgate::cli::Arguments::Parse({"exit-node", "list", "--json"});
+    EXPECT_EQ(exitNodeListJson.SelectedCommand, tailgate::cli::Command::ExitNodeList);
+    EXPECT_TRUE(exitNodeListJson.ExitNodeList.Json);
+
+    const auto bugreport = tailgate::cli::Arguments::Parse({"bugreport"});
+    EXPECT_EQ(bugreport.SelectedCommand, tailgate::cli::Command::BugReport);
+}
