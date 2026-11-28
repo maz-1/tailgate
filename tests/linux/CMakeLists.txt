@@ -53,6 +53,7 @@ target_include_directories(
 target_link_libraries(
     tailgate_linux_tests
     PRIVATE
+        nlohmann_json::nlohmann_json
         tailgate_tests
         tailgate_linux
 )

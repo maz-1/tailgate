@@ -18,7 +18,7 @@ Tailgate currently focuses on:
 
 ### Embedded Linux Build & Daemon Usage
 
-Minimal embedded build (prunes QR rendering, Taildrive/netstack, Userspace Net, SSH, Serve, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`; enables `-Os`/section GC and reduced queue/pool defaults; optional features can be re-enabled selectively with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`, `-DTAILGATE_ENABLE_SSH=ON`, `-DTAILGATE_ENABLE_SERVE=ON`):
+Minimal embedded build (prunes `lwIP` completely in addition to QR rendering, Taildrive/netstack, Userspace Net, SSH, Serve, Funnel/ACME, and Hosted mode; excludes `lwipcore`, `Boost`, `Expat`, and `Zint`; enables `-Os`/section GC and reduced queue/pool defaults; optional features can be re-enabled selectively with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`, `-DTAILGATE_ENABLE_SSH=ON`, `-DTAILGATE_ENABLE_SERVE=ON`):
 
 ```sh
 cmake -S . -B build-minimal -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -28,7 +28,7 @@ cmake --build build-minimal
 ```
 
 Key Linux daemon, storage, and resilience flags:
-- **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,whois,down,reload}`), and report readiness via `$NOTIFY_SOCKET`. systemd `WATCHDOG_USEC` heartbeats (issued from a loop-liveness guard, so a stalled data plane is restarted) and single-line `STATUS=` publishing are supported. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
+- **Daemon & Supervision:** `tailgate daemon` or `tailgate up --foreground` run in the foreground, expose a Unix domain socket LocalAPI (`/localapi/v0/{status,health,metrics,whois,down,reload}`, including Prometheus text exposition on `/localapi/v0/metrics` and peer/flash telemetry on `/localapi/v0/health`), and report readiness via `$NOTIFY_SOCKET`. systemd `WATCHDOG_USEC` heartbeats (issued from a loop-liveness guard, so a stalled data plane is restarted) and single-line `STATUS=` publishing are supported. Init templates for `systemd`, OpenWrt `procd`, and BusyBox/Buildroot SysV init live in [contrib/init/](contrib/init/).
 - **Flash-Safe Split Storage:** `--statedir=<dir>` (persistent keys/settings), `--rundir=<dir>` & `--socket=<path>` (`tmpfs` runtime status and LocalAPI IPC), and `--state=mem:` (ephemeral RAM-only state).
 - **In-TUN DNS, DoH & System DNS Bridges:** `100.100.100.100:53` is handled directly inside the TUN packet path without binding host port 53; `https://` resolvers use RFC 8484 DoH over TLS 1.3; native split-DNS hooks integrate with `dnsmasq` (`/etc/dnsmasq.d`) and `systemd-resolved` (`/run/systemd/resolved.conf.d`) before falling back to `/etc/resolv.conf`.
 - **CA & Buffer Tuning:** `--ca-bundle=<pem>` / `TAILGATE_CA_BUNDLE` / `SSL_CERT_FILE` with compile-time embedded CA fallback (`TAILGATE_EMBED_CA_BUNDLE=ON`, custom `TAILGATE_CA_BUNDLE_FILE`), `--udp-buffer-kb=<kb>`, and `TAILGATE_PACKET_POOL_SLOTS` (`64` minimal / `256` default).

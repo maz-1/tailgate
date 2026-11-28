@@ -6,19 +6,21 @@ set(TAILGATE_ORIGINAL_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 string(APPEND CMAKE_C_FLAGS " ${TAILGATE_THIRD_PARTY_COMPILE_FLAGS}")
 string(APPEND CMAKE_CXX_FLAGS " ${TAILGATE_THIRD_PARTY_COMPILE_FLAGS}")
 
-# Warning-specific exceptions survive upstream's later -Werror; -U cancels its private debug ABI.
-# The quoted port headers must take precedence over the example's -I paths.
-string(
-    CONCAT
-    TAILGATE_LWIP_C_FLAGS
-    "${CMAKE_C_FLAGS} -ULWIP_DEBUG"
-    " -Wno-error=unreachable-code"
-    " -Wno-error=unused"
-    " -Wno-error=unused-parameter"
-    " -Wno-error=unused-variable"
-    " -Wno-error=unused-but-set-variable"
-    " -iquote \"${PROJECT_SOURCE_DIR}/src/core/wgengine/netstack/port\""
-)
+if(TAILGATE_HAS_NETSTACK)
+    # Warning-specific exceptions survive upstream's later -Werror; -U cancels its private debug ABI.
+    # The quoted port headers must take precedence over the example's -I paths.
+    string(
+        CONCAT
+        TAILGATE_LWIP_C_FLAGS
+        "${CMAKE_C_FLAGS} -ULWIP_DEBUG"
+        " -Wno-error=unreachable-code"
+        " -Wno-error=unused"
+        " -Wno-error=unused-parameter"
+        " -Wno-error=unused-variable"
+        " -Wno-error=unused-but-set-variable"
+        " -iquote \"${PROJECT_SOURCE_DIR}/src/core/wgengine/netstack/port\""
+    )
+endif()
 
 if(TAILGATE_BUILD_LINUX)
     CPMAddPackage(
@@ -35,26 +37,28 @@ if(TAILGATE_BUILD_LINUX)
     )
 endif()
 
-if(CMAKE_CROSSCOMPILING)
-    # lwIP unconditionally adds its host unix example app on Linux. It is not part of Tailgate,
-    # and its find_library() probes return NOTFOUND inside musl sysroots, which fails generation.
-    set(LIBPTHREAD pthread CACHE STRING "Placeholder for lwIP's unused unix example app")
-    set(LIBRT rt CACHE STRING "Placeholder for lwIP's unused unix example app")
-    set(LIBUTIL util CACHE STRING "Placeholder for lwIP's unused unix example app")
-endif()
+if(TAILGATE_HAS_NETSTACK)
+    if(CMAKE_CROSSCOMPILING)
+        # lwIP unconditionally adds its host unix example app on Linux. It is not part of Tailgate,
+        # and its find_library() probes return NOTFOUND inside musl sysroots, which fails generation.
+        set(LIBPTHREAD pthread CACHE STRING "Placeholder for lwIP's unused unix example app")
+        set(LIBRT rt CACHE STRING "Placeholder for lwIP's unused unix example app")
+        set(LIBUTIL util CACHE STRING "Placeholder for lwIP's unused unix example app")
+    endif()
 
-CPMAddPackage(
-    NAME Lwip
-    URL https://codeload.github.com/lwip-tcpip/lwip/tar.gz/refs/tags/STABLE-2_2_1_RELEASE
-    URL_HASH SHA256=ce0b7461c0ad9602c376f0bf07c5eb7253b48c7bf66f011c6bf3e2a96731c539
-    EXCLUDE_FROM_ALL YES
-    OPTIONS "CMAKE_C_FLAGS ${TAILGATE_LWIP_C_FLAGS}"
-)
-if(TARGET lwipcore)
-    target_compile_options(lwipcore PRIVATE -Wno-error=unused-variable -Wno-error=unused-but-set-variable)
-endif()
-if(TARGET lwipcontribportunix)
-    set_target_properties(lwipcontribportunix PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    CPMAddPackage(
+        NAME Lwip
+        URL https://codeload.github.com/lwip-tcpip/lwip/tar.gz/refs/tags/STABLE-2_2_1_RELEASE
+        URL_HASH SHA256=ce0b7461c0ad9602c376f0bf07c5eb7253b48c7bf66f011c6bf3e2a96731c539
+        EXCLUDE_FROM_ALL YES
+        OPTIONS "CMAKE_C_FLAGS ${TAILGATE_LWIP_C_FLAGS}"
+    )
+    if(TARGET lwipcore)
+        target_compile_options(lwipcore PRIVATE -Wno-error=unused-variable -Wno-error=unused-but-set-variable)
+    endif()
+    if(TARGET lwipcontribportunix)
+        set_target_properties(lwipcontribportunix PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
 endif()
 unset(TAILGATE_LWIP_C_FLAGS)
 
@@ -269,11 +273,14 @@ target_include_directories(
     tailgate_wireguard_crypto
     PUBLIC
     ${WireGuardLwip_SOURCE_DIR}/src
+    $<$<NOT:$<BOOL:${TAILGATE_HAS_NETSTACK}>>:${PROJECT_SOURCE_DIR}/src/core/wgengine/wireguard/lwip_shim>
 )
 target_link_libraries(
     tailgate_wireguard_crypto
-    PUBLIC tailgate_core_wgengine_netstack_lwip
-    PRIVATE sodium
+    PUBLIC
+        $<$<BOOL:${TAILGATE_HAS_NETSTACK}>:tailgate_core_wgengine_netstack_lwip>
+    PRIVATE
+        sodium
 )
 
 set(CMAKE_C_FLAGS "${TAILGATE_ORIGINAL_C_FLAGS}")

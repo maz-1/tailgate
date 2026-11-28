@@ -111,13 +111,15 @@ std::string ReadHttpRequestHeader(int fd)
 
 std::string FormatHttpResponse(int statusCode,
                                std::string_view statusText,
-                               std::string_view body)
+                               std::string_view body,
+                               std::string_view contentType = "application/json")
 {
     return std::format(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: "
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: "
         "close\r\n\r\n{}",
         statusCode,
         statusText,
+        contentType,
         body.size(),
         body);
 }
@@ -380,12 +382,119 @@ std::optional<HttpResponse> SendLocalApiRequest(std::string_view method, std::st
     };
 }
 
+struct PeerTelemetrySummary
+{
+    std::size_t Total = 0;
+    std::size_t Online = 0;
+    std::size_t Active = 0;
+    std::size_t Direct = 0;
+    std::size_t Relayed = 0;
+    std::uint64_t TxBytes = 0;
+    std::uint64_t RxBytes = 0;
+};
+
+[[nodiscard]] PeerTelemetrySummary SummarizePeerTelemetry(const DaemonStatus& status) noexcept
+{
+    PeerTelemetrySummary summary;
+    summary.Total = status.Peers.size();
+    for (const PeerStatus& peer : status.Peers)
+    {
+        if (peer.Online)
+        {
+            ++summary.Online;
+        }
+        if (peer.Active)
+        {
+            ++summary.Active;
+        }
+        if (peer.Direct)
+        {
+            ++summary.Direct;
+        }
+        else if (!peer.Relay.empty())
+        {
+            ++summary.Relayed;
+        }
+        summary.TxBytes += peer.TxBytes;
+        summary.RxBytes += peer.RxBytes;
+    }
+    return summary;
+}
+
+[[nodiscard]] std::uint64_t UptimeSecondsSince(std::chrono::steady_clock::time_point startedAt) noexcept
+{
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - startedAt);
+    return elapsed.count() > 0 ? static_cast<std::uint64_t>(elapsed.count()) : 0ULL;
+}
+
+[[nodiscard]] std::string FormatPrometheusMetrics(const DaemonStatus& status,
+                                                  std::uint64_t uptimeSeconds)
+{
+    const PeerTelemetrySummary peers = SummarizePeerTelemetry(status);
+    return std::format(
+        "# HELP tailgate_up Whether the Tailgate node is online.\n"
+        "# TYPE tailgate_up gauge\n"
+        "tailgate_up {}\n"
+        "# HELP tailgate_uptime_seconds Seconds since the LocalAPI server started.\n"
+        "# TYPE tailgate_uptime_seconds gauge\n"
+        "tailgate_uptime_seconds {}\n"
+        "# HELP tailgate_peers_total Total known peers in netmap.\n"
+        "# TYPE tailgate_peers_total gauge\n"
+        "tailgate_peers_total {}\n"
+        "# HELP tailgate_peers_online Online peers reported by control.\n"
+        "# TYPE tailgate_peers_online gauge\n"
+        "tailgate_peers_online {}\n"
+        "# HELP tailgate_peers_active Peers with active WireGuard sessions.\n"
+        "# TYPE tailgate_peers_active gauge\n"
+        "tailgate_peers_active {}\n"
+        "# HELP tailgate_peers_direct Peers currently reachable via direct UDP path.\n"
+        "# TYPE tailgate_peers_direct gauge\n"
+        "tailgate_peers_direct {}\n"
+        "# HELP tailgate_peers_relayed Peers currently routed via DERP relay.\n"
+        "# TYPE tailgate_peers_relayed gauge\n"
+        "tailgate_peers_relayed {}\n"
+        "# HELP tailgate_tx_bytes_total Total transmitted payload bytes across peers.\n"
+        "# TYPE tailgate_tx_bytes_total counter\n"
+        "tailgate_tx_bytes_total {}\n"
+        "# HELP tailgate_rx_bytes_total Total received payload bytes across peers.\n"
+        "# TYPE tailgate_rx_bytes_total counter\n"
+        "tailgate_rx_bytes_total {}\n"
+        "# HELP tailgate_state_durable_writes_total Durable state writes to statedir.\n"
+        "# TYPE tailgate_state_durable_writes_total counter\n"
+        "tailgate_state_durable_writes_total {}\n"
+        "# HELP tailgate_state_volatile_writes_total Volatile runtime writes to rundir.\n"
+        "# TYPE tailgate_state_volatile_writes_total counter\n"
+        "tailgate_state_volatile_writes_total {}\n"
+        "# HELP tailgate_mode_transitions_total Total dataplane mode transitions.\n"
+        "# TYPE tailgate_mode_transitions_total counter\n"
+        "tailgate_mode_transitions_total {}\n"
+        "# HELP tailgate_mode_failures_total Total dataplane mode transition failures.\n"
+        "# TYPE tailgate_mode_failures_total counter\n"
+        "tailgate_mode_failures_total {}\n",
+        status.Online ? 1 : 0,
+        uptimeSeconds,
+        peers.Total,
+        peers.Online,
+        peers.Active,
+        peers.Direct,
+        peers.Relayed,
+        peers.TxBytes,
+        peers.RxBytes,
+        DurableWriteCount(),
+        VolatileWriteCount(),
+        status.ModeTransition,
+        status.ModeFailure);
+}
+
 } // namespace
 
 LocalApiServer::LocalApiServer(event::EventRegistry& events,
                                const DaemonStatus& status,
                                std::string socketPath)
-    : m_status(status), m_socketPath(std::move(socketPath))
+    : m_status(status),
+      m_socketPath(std::move(socketPath)),
+      m_startedAt(std::chrono::steady_clock::now())
 {
     const std::filesystem::path parent = std::filesystem::path(m_socketPath).parent_path();
     if (!parent.empty())
@@ -551,11 +660,22 @@ void LocalApiServer::HandleClient(int clientFd)
     }
     if (method == "GET" && path == "/localapi/v0/health")
     {
+        const PeerTelemetrySummary peers = SummarizePeerTelemetry(m_status);
         const std::string body = nlohmann::json({
                                                     {"online", m_status.Online},
                                                     {"backendState", m_status.BackendState},
                                                     {"pid", m_status.ProcessId},
                                                     {"error", m_status.Error},
+                                                    {"uptimeSeconds", UptimeSecondsSince(m_startedAt)},
+                                                    {"derpCode", m_status.DerpCode},
+                                                    {"shieldsUp", m_status.ShieldsUp},
+                                                    {"peerCount", peers.Total},
+                                                    {"onlinePeers", peers.Online},
+                                                    {"activePeers", peers.Active},
+                                                    {"directPeers", peers.Direct},
+                                                    {"relayedPeers", peers.Relayed},
+                                                    {"txBytes", peers.TxBytes},
+                                                    {"rxBytes", peers.RxBytes},
                                                     {"durableWrites", DurableWriteCount()},
                                                     {"volatileWrites", VolatileWriteCount()},
                                                 })
@@ -563,6 +683,15 @@ void LocalApiServer::HandleClient(int clientFd)
         (void)WriteAll(clientFd,
                        m_status.Online ? FormatHttpResponse(200, "OK", body)
                                        : FormatHttpResponse(503, "Service Unavailable", body));
+        return;
+    }
+    if (method == "GET" && path == "/localapi/v0/metrics")
+    {
+        (void)WriteAll(clientFd,
+                       FormatHttpResponse(200,
+                                          "OK",
+                                          FormatPrometheusMetrics(m_status, UptimeSecondsSince(m_startedAt)),
+                                          "text/plain; version=0.0.4; charset=utf-8"));
         return;
     }
     if (method == "POST" && path == "/localapi/v0/down")
@@ -633,6 +762,26 @@ std::optional<LocalApiWhoIsResult> TryReadLocalApiWhoIs(std::string_view address
         result.Node.Address = result.Node.Addresses.front();
     }
     return result;
+}
+
+std::optional<std::string> TryReadLocalApiHealthJson()
+{
+    const auto response = SendLocalApiRequest("GET", "/localapi/v0/health");
+    if (!response || (response->StatusCode != 200 && response->StatusCode != 503))
+    {
+        return std::nullopt;
+    }
+    return response->Body;
+}
+
+std::optional<std::string> TryReadLocalApiMetrics()
+{
+    const auto response = SendLocalApiRequest("GET", "/localapi/v0/metrics");
+    if (!response || response->StatusCode != 200)
+    {
+        return std::nullopt;
+    }
+    return response->Body;
 }
 
 bool TryRequestLocalApiDown()
