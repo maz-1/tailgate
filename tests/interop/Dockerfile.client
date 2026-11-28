@@ -2,5 +2,5 @@ FROM ubuntu:24.04
 # Tooling for the Headscale interop scenarios: route inspection, real ICMP/DNS traffic, and the
 # nftables/iptables rules a subnet router applies for SNAT.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates dnsutils iproute2 iptables iputils-ping nftables \
+      ca-certificates dnsmasq dnsutils iproute2 iptables iputils-ping nftables \
   && rm -rf /var/lib/apt/lists/*

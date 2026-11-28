@@ -22,6 +22,7 @@ public:
         RelayControl,
         Network,
         DohDns,
+        LoopbackDns,
     };
 
     constexpr DataplaneEvent(Kind kind, std::uint32_t index = 0) noexcept

@@ -72,6 +72,11 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Workstream 7.1 (Subnet Router Scenario):** [run-headscale.sh](../scripts/interop/run-headscale.sh) gained a `subnet` scenario: the router runs with a second Docker interface on `192.168.50.0/24` and advertises the prefix, which Headscale auto-approves through [subnet-policy.hujson](../tests/interop/subnet-policy.hujson); a client with `--accept-routes` must install the route in `table 52` and reach `192.168.50.10` through the router. The router restores its WAN default route before the daemon starts so underlay selection matches a real gateway.
   - **Workstream 7.2 (Gateway SNAT Fix):** The scenario showed that SNAT was only applied toward the default-route underlay, so subnet traffic leaving the LAN interface was never masqueraded and replies were dropped. [GatewayForwarding.cpp](../src/platform/linux/GatewayForwarding.cpp) now masquerades every packet leaving the tunnel (`oifname != <tun>`, `! -o <tun>`) whenever subnet SNAT is enabled, and `Apply`/`Cleanup` no longer depend on the underlay interface ([Given_GatewayForwarding.cpp](../tests/linux/Given_GatewayForwarding.cpp) updated accordingly).
   - **Verified measurements:** Extended build **761/761**; minimal build **644/644**; static `x86_64-linux-musl` **644/644** (3.1 MiB stripped). Headscale scenarios pass locally in ~57 s: `baseline`, `acl`, `magicdns`, and `subnet` (`192.168.50.10` reachable through the router).
+- **Implemented (`Phase 8 — Workstreams 8.1, 8.2 & 8.3` / Exit Node Forwarding, `dnsmasq` Coexistence & Interop Scenarios):**
+  - **Workstream 8.1 (Exit Node Forwarding Hardening):** [GatewayForwarding.cpp](../src/platform/linux/GatewayForwarding.cpp) now masquerades outbound exit-node traffic even when `--snat-subnet-routes=false` (while emitting `return`/`RETURN` exemptions for explicitly advertised subnets), [DnsForwarder.cpp](../src/core/ipn/ipnlocal/DnsForwarder.cpp) keeps `127.0.0.0/8` loopback resolvers local instead of tunneling them to an active exit node, and [NodeHost.cpp](../src/platform/linux/NodeHost.cpp) routes loopback DNS forwards through an unbound `LoopbackDns` socket rather than the `SO_BINDTODEVICE`-bound underlay socket.
+  - **Workstream 8.2 (`dnsmasq` Coexistence & Split-DNS Reload):** [SystemDnsBridge.cpp](../src/platform/linux/SystemDnsBridge.cpp) adds `BuildEffectiveSplitDnsDomains()` (combining `DnsDomains`, `MagicDnsDomain`, and split-DNS `DnsRoutes` suffixes), cleans up stale drop-ins when domains clear while retaining bridge ownership, and reloads active `dnsmasq` / `systemd-resolved` services only when drop-in contents change or are removed.
+  - **Workstream 8.3 (Headscale `exitnode` & `dnsmasq` Scenarios):** [run-headscale.sh](../scripts/interop/run-headscale.sh), [Dockerfile.client](../tests/interop/Dockerfile.client), and [exitnode-policy.hujson](../tests/interop/exitnode-policy.hujson) add `exitnode` (`--advertise-exit-node --snat-subnet-routes=false` forwarding `192.168.60.10` via `table 52` `0.0.0.0/1` + `128.0.0.0/1`) and `dnsmasq` (preserving `nameserver 127.0.0.1` in `/etc/resolv.conf` and resolving peer MagicDNS via `127.0.0.1` -> `100.100.100.100`).
+  - **Verification status:** Added unit coverage in [Given_DnsForwarder.cpp](../tests/core/ipn/ipnlocal/Given_DnsForwarder.cpp), [Given_GatewayForwarding.cpp](../tests/linux/Given_GatewayForwarding.cpp), and [Given_SystemDnsBridge.cpp](../tests/linux/Given_SystemDnsBridge.cpp); `bash -n` syntax check passed on `run-headscale.sh`; full C++/Docker CI execution pending on Linux runners.
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
@@ -83,6 +88,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 5** | Headscale interoperability & release pipeline | **Completed** *(Workstreams 5.1 & 5.2 Completed)* |
 | **Phase 6** | Extended Headscale interop: ACL & MagicDNS | **Completed** *(Workstreams 6.1 & 6.2 Completed)* |
 | **Phase 7** | Subnet router interop & gateway SNAT | **Completed** *(Workstreams 7.1 & 7.2 Completed)* |
+| **Phase 8** | Exit node forwarding, `dnsmasq` coexistence & interop | **Implemented** *(CI verification pending)* |
 
 ---
 
@@ -248,6 +254,18 @@ All three modular workstreams were delivered with **zero new third-party depende
 2. **Workstream 7.2 — Gateway SNAT Fix — *Completed***
    - [GatewayForwarding.cpp](../src/platform/linux/GatewayForwarding.cpp) previously masqueraded only toward the underlay interface, so packets exiting the LAN interface kept their `100.64.0.0/10` source and replies were dropped. The nftables/iptables rules now masquerade everything leaving the tunnel, and the underlay parameter was removed from the forwarding API.
 
+### Phase 8: Exit Node Forwarding, `dnsmasq` Coexistence & Interop (Implemented)
+
+**Goal:** Ensure exit-node traffic masquerades properly even with `--snat-subnet-routes=false`, make `dnsmasq` split-DNS coexistence work against live daemons, and add automated Headscale scenarios for both.
+
+1. **Workstream 8.1 — Exit Node Forwarding Hardening — *Implemented***
+   - [GatewayForwarding.cpp](../src/platform/linux/GatewayForwarding.cpp) now keeps `masquerade`/`MASQUERADE` active whenever `--advertise-exit-node` is enabled, emitting `return`/`RETURN` rules for explicitly advertised subnets when `--snat-subnet-routes=false`.
+   - [DnsForwarder.cpp](../src/core/ipn/ipnlocal/DnsForwarder.cpp) avoids tunneling `127.0.0.0/8` loopback resolvers through an active exit node, and [NodeHost.cpp](../src/platform/linux/NodeHost.cpp) dispatches loopback DNS forwards through an unbound `LoopbackDns` socket instead of the `SO_BINDTODEVICE` underlay socket.
+2. **Workstream 8.2 — `dnsmasq` Coexistence & Split-DNS Reload — *Implemented***
+   - [SystemDnsBridge.cpp](../src/platform/linux/SystemDnsBridge.cpp) adds `BuildEffectiveSplitDnsDomains()` (combining `DnsDomains`, `MagicDnsDomain`, and split-DNS `DnsRoutes` suffixes), cleans up stale drop-ins on empty domain sets without relinquishing resolver ownership, and reloads `dnsmasq` / `systemd-resolved` only on drop-in create/update/remove transitions.
+3. **Workstream 8.3 — Extended Headscale Interop Scenarios — *Implemented***
+   - Added `exitnode` and `dnsmasq` scenarios to [run-headscale.sh](../scripts/interop/run-headscale.sh), [Dockerfile.client](../tests/interop/Dockerfile.client), and [exitnode-policy.hujson](../tests/interop/exitnode-policy.hujson).
+
 ---
 
 ## 6. Summary & Verification Criteria
@@ -263,10 +281,11 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1 + 2 + 3 + 4 + 5** | Production client + interop validation & release artifacts | **Completed** | `zstd` *(zero new deps in Phases 2–5)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 | **Phase 1 + 2 + 3 + 4 + 5 + 6** | Production client + ACL/MagicDNS interop | **Completed** | `zstd` *(zero new deps in Phases 2–6)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 | **Phase 1 + 2 + 3 + 4 + 5 + 6 + 7** | Production client + subnet router interop | **Completed** | `zstd` *(zero new deps in Phases 2–7)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
+| **Phase 1–8** | Production client + exit-node & `dnsmasq` coexistence | **Implemented** | `zstd` *(zero new deps in Phases 2–8)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 
 ### Verification Criteria
 
 - **Cross-Compilation CI Matrix:** Green builds and unit tests across `x86_64-linux-musl`, `aarch64-linux-musl`, `arm-linux-musleabihf`, and `mipsel-linux-musl` using GCC 12/13 (`libstdc++`). *Implemented in Phase 4 ([embedded.yml](../.github/workflows/embedded.yml), Bootlin GCC 13.3.0 musl toolchains, `qemu-user` test execution); `x86_64-linux-musl` verified locally with 638/638 tests and a 3.1 MiB stripped static binary.*
 - **Resource Budgets:** Minimal Phase 1 stripped static binary ≤ 4 MB; idle RSS ≤ 15 MB on typical tailnets. *Binary budget enforced in CI by [scripts/check-size-budget.sh](../scripts/check-size-budget.sh); steady-state flash writes measured through the LocalAPI counters.*
-- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Implemented in Phases 5–7 for Headscale: control + embedded DERP with a two-node tailnet, ACL allow/deny enforcement, cross-user MagicDNS, and an end-to-end subnet router with LAN-side SNAT ([interop.yml](../.github/workflows/interop.yml)). Exit node forwarding, IPv6 underlay, `dnsmasq` coexistence, and official Tailscale control remain outstanding.*
+- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Implemented in Phases 5–8 for Headscale: control + embedded DERP with a two-node tailnet, ACL allow/deny enforcement, cross-user MagicDNS, subnet router with LAN-side SNAT, exit node forwarding, and `dnsmasq` coexistence ([interop.yml](../.github/workflows/interop.yml)). IPv6 underlay and official Tailscale control remain outstanding.*
 - **Embedded Reliability Checks:** Flash-write frequency assertions (zero periodic writes to `--statedir` during steady-state traffic) and power-loss recovery tests on `identity.json`. *Implemented in Phase 4: `Given_State` tests plus `durableWrites`/`volatileWrites` LocalAPI health counters.*

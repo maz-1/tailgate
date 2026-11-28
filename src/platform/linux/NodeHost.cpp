@@ -288,6 +288,7 @@ void NodeHost::Run(const NodeHostOptions& options,
     auto originalResolvers = ReadResolverAddresses();
     std::erase(originalResolvers, "100.100.100.100");
     UniqueFd upstreamDns = OpenUdpSocket(options.UnderlayInterface);
+    UniqueFd loopbackDns = OpenUdpSocket();
     UniqueFd pingServer = OpenPingServer();
     LocalApiServer localApi(m_events, m_status, LocalApiSocketPath());
     DohDispatcher dohDispatcher;
@@ -297,6 +298,7 @@ void NodeHost::Run(const NodeHostOptions& options,
             descriptor, event::EventInterest::Readable, DataplaneEvent(kind).Token());
     };
     auto upstreamEvent = registerInput(upstreamDns.Fd, DataplaneEvent::Kind::UpstreamDns);
+    auto loopbackDnsEvent = registerInput(loopbackDns.Fd, DataplaneEvent::Kind::LoopbackDns);
     auto pingEvent = registerInput(pingServer.Fd, DataplaneEvent::Kind::Ping);
     auto dohEvent = registerInput(dohDispatcher.WakeFd(), DataplaneEvent::Kind::DohDns);
     const bool userspaceOnly = (options.InterfaceName == "userspace-networking");
@@ -332,7 +334,8 @@ void NodeHost::Run(const NodeHostOptions& options,
         gatewayForwarding.Apply(options.InterfaceName,
                                 options.AdvertiseRoutes,
                                 options.AdvertiseExitNode,
-                                options.SnatSubnetRoutes);
+                                options.SnatSubnetRoutes,
+                                options.AdvertisedSubnets);
     }
     SystemDnsBridge dnsBridge;
     const auto applyDnsConfig = [&]()
@@ -341,9 +344,10 @@ void NodeHost::Run(const NodeHostOptions& options,
         {
             return;
         }
-        if (!dnsBridge.Apply(network.DnsDomains()))
+        const std::vector<std::string> domains = BuildEffectiveSplitDnsDomains(network);
+        if (!dnsBridge.Apply(domains))
         {
-            UpdateResolverFile(network.DnsDomains());
+            UpdateResolverFile(domains);
         }
     };
     applyDnsConfig();
@@ -540,7 +544,8 @@ void NodeHost::Run(const NodeHostOptions& options,
                     gatewayForwarding.Apply(options.InterfaceName,
                                             options.AdvertiseRoutes,
                                             options.AdvertiseExitNode,
-                                            options.SnatSubnetRoutes);
+                                            options.SnatSubnetRoutes,
+                                            options.AdvertisedSubnets);
                 }
             }
         }
@@ -616,9 +621,14 @@ void NodeHost::Run(const NodeHostOptions& options,
                                       underlayInterface);
             }
             else if (forward.Status == ipn::ipnlocal::DnsForwardStatus::Ready &&
-                     !forward.TunnelPacket && upstreamDns.Fd >= 0)
+                     !forward.TunnelPacket)
             {
-                (void)TrySendUdp(upstreamDns.Fd, Address(forward.Resolver), forward.Payload);
+                const int targetFd =
+                    forward.Resolver.Address().IsLoopback() ? loopbackDns.Fd : upstreamDns.Fd;
+                if (targetFd >= 0)
+                {
+                    (void)TrySendUdp(targetFd, Address(forward.Resolver), forward.Payload);
+                }
             }
             if (forward.LocalReply)
             {
@@ -695,9 +705,15 @@ void NodeHost::Run(const NodeHostOptions& options,
             switch (DataplaneEvent::FromValue(event.Token.Value).Type())
             {
             case DataplaneEvent::Kind::UpstreamDns:
+            case DataplaneEvent::Kind::LoopbackDns:
             {
+                const int dnsFd =
+                    DataplaneEvent::FromValue(event.Token.Value).Type() ==
+                            DataplaneEvent::Kind::LoopbackDns
+                        ? loopbackDns.Fd
+                        : upstreamDns.Fd;
                 sockaddr_in source{};
-                auto payload = ReceiveUdp(upstreamDns.Fd, &source);
+                auto payload = ReceiveUdp(dnsFd, &source);
                 if (const auto reply = m_node.CompleteDns(Endpoint(source), std::move(payload)))
                 {
                     InjectDnsReply(m_node, *reply);

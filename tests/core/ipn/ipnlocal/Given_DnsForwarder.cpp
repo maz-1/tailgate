@@ -221,3 +221,21 @@ TEST_F(Given_DnsForwarder, When_Reset_Then_DiscardsRequestsAndReleasesWireIds)
     EXPECT_EQ(next.Status, DnsForwardStatus::Ready);
     EXPECT_EQ(next.Payload, pending.Payload);
 }
+
+TEST_F(Given_DnsForwarder, When_ResolverIsLoopbackWithExitNode_Then_QueryIsNotTunneled)
+{
+    tailgate::types::netmap::PeerConfig exitPeer;
+    exitPeer.Name("exit-gw");
+    exitPeer.Address("100.64.0.2");
+    exitPeer.Online(true);
+    exitPeer.ExitNodeOption(true);
+    Network.Peers({exitPeer});
+    NetworkPolicy exitPolicy{"exit-gw"};
+    (void)exitPolicy.Apply(Network);
+
+    const auto result = Forwarder.Begin(Client, Query, exitPolicy, {"127.0.0.1"}, {});
+
+    ASSERT_EQ(result.Status, DnsForwardStatus::Ready);
+    EXPECT_EQ(result.Resolver, Endpoint::Parse("127.0.0.1:53"));
+    EXPECT_FALSE(result.TunnelPacket.has_value());
+}

@@ -35,6 +35,7 @@
 #include "DI.h"
 #include "DataplaneEvents.h"
 #include "DerpTransports.h"
+#include "GatewayForwarding.h"
 #if TAILGATE_ENABLE_HOSTED
 #include "HostedConnectionRegistry.h"
 #include "HostedServer.h"
@@ -290,6 +291,7 @@ void RunDirectConnection(const std::string& authKey,
                      .AdvertiseExitNode = advertiseExitNode,
                      .SnatSubnetRoutes = snatSubnetRoutes,
                      .ExitNodeAllowLanAccess = exitNodeAllowLanAccess,
+                     .AdvertisedSubnets = ExtractAdvertisedSubnets(host.RoutableIps()),
                      .Ssh = ssh,
                      .Socks5Server = proxyRuntime.Socks5Server,
                      .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,

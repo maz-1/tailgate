@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include <tailgate/base/TimeProvider.h>
 #include <tailgate/ipn/ipnlocal/NodeBackend.h>
@@ -32,6 +33,7 @@ struct NodeHostOptions
     bool AdvertiseExitNode = false;
     bool SnatSubnetRoutes = true;
     bool ExitNodeAllowLanAccess = false;
+    std::vector<std::string> AdvertisedSubnets;
     bool Ssh = false;
     std::string Socks5Server;
     std::string OutboundHttpProxyListen;

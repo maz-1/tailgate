@@ -78,6 +78,11 @@ public:
                (m_value & ClassCPrivateMask.HostOrder()) == ClassCPrivateNetwork.HostOrder();
     }
 
+    [[nodiscard]] constexpr bool IsLoopback() const noexcept
+    {
+        return (m_value & 0xff000000U) == 0x7f000000U;
+    }
+
     [[nodiscard]] constexpr bool operator==(const Ipv4Address&) const noexcept = default;
 
 private:

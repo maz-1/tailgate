@@ -6,6 +6,8 @@
 #   acl       destination-side ACL enforcement (alice -> bob allowed, bob -> alice denied)
 #   magicdns  100.100.100.100 answers peer names from the netmap
 #   subnet    a router advertises 192.168.50.0/24 and a client reaches a LAN host through it
+#   exitnode  an exit node forwards traffic to 192.168.60.10 with --snat-subnet-routes=false
+#   dnsmasq   local dnsmasq stub receives 99-tailgate.conf split-DNS without clobbering resolv.conf
 #
 # Requirements:
 #   - docker with permission to run --cap-add=NET_ADMIN --device /dev/net/tun
@@ -13,7 +15,7 @@
 #   - a Linux Tailgate binary (TUN mode; the default build works)
 #
 # Usage:
-#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns|subnet]
+#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns|subnet|exitnode|dnsmasq]
 #
 # Environment:
 #   TAILGATE_BINARY   Linux tailgate binary (default: build/tailgate)
@@ -109,6 +111,15 @@ start_headscale() {
         sed -i 's|^acl_policy_path: ""|acl_policy_path: /etc/headscale/subnet.hujson|' \
             "$dir/config.yaml"
         ;;
+    exitnode)
+        cp "$repo_root/tests/interop/exitnode-policy.hujson" "$dir/exitnode.hujson"
+        sed -i 's|^acl_policy_path: ""|acl_policy_path: /etc/headscale/exitnode.hujson|' \
+            "$dir/config.yaml"
+        ;;
+    dnsmasq)
+        sed -i 's/^  magic_dns: false/  magic_dns: true/; s/^  nameservers: \[\]/  nameservers: [1.1.1.1]/' \
+            "$dir/config.yaml"
+        ;;
     esac
 
     docker network create "$network" >/dev/null
@@ -152,16 +163,20 @@ start_node() {
 }
 
 start_lan_host() {
-    local name=$1 lan=$2
-    docker run -d --name "$name" --network "$lan" --ip 192.168.50.10 \
+    local name=$1 lan=$2 ip=${3:-192.168.50.10}
+    docker run -d --name "$name" --network "$lan" --ip "$ip" \
         "$lan_image" sleep 3600 >/dev/null
     containers+=("$name")
 }
 
-start_router() {
+start_gateway() {
     local name=$1 network=$2 lan=$3 dir=$4 hostname=$5 key=$6
-    local wan_gateway
+    shift 6
+    local wan_gateway extra_args="" arg
     wan_gateway=$(docker network inspect "$network" --format '{{(index .IPAM.Config 0).Gateway}}')
+    for arg in "$@"; do
+        extra_args+=" $(printf '%q' "$arg")"
+    done
     # Connecting a second Docker network replaces the default route, so restore the WAN default
     # before the daemon selects its underlay interface.
     docker create --name "$name" --network "$network" \
@@ -169,11 +184,23 @@ start_router() {
         -v "$binary:/usr/local/bin/tailgate:ro" \
         -v "$dir:/etc/headscale:ro" \
         "$client_image" sh -c \
-        "ip route replace default via ${wan_gateway} dev eth0; exec /usr/local/bin/tailgate --ca-bundle=/etc/headscale/certs/ca.crt --state=mem: up --login-server=https://headscale --auth-key=${key} --hostname=${hostname} --accept-dns=false --advertise-routes=192.168.50.0/24 --foreground" \
+        "ip route replace default via ${wan_gateway} dev eth0; exec /usr/local/bin/tailgate --ca-bundle=/etc/headscale/certs/ca.crt --state=mem: up --login-server=https://headscale --auth-key=${key} --hostname=${hostname} --accept-dns=false${extra_args} --foreground" \
         >/dev/null
     containers+=("$name")
     docker network connect "$lan" "$name" >/dev/null
     docker start "$name" >/dev/null
+}
+
+start_dnsmasq_node() {
+    local name=$1 network=$2 dir=$3 hostname=$4 key=$5
+    docker run -d --name "$name" --network "$network" \
+        --cap-add=NET_ADMIN --device /dev/net/tun \
+        -v "$binary:/usr/local/bin/tailgate:ro" \
+        -v "$dir:/etc/headscale:ro" \
+        "$client_image" sh -c \
+        "printf 'listen-address=127.0.0.1\nbind-interfaces\nno-resolv\nserver=127.0.0.11\nconf-dir=/etc/dnsmasq.d,.conf\n' >/etc/dnsmasq.conf && /etc/init.d/dnsmasq start && printf 'nameserver 127.0.0.1\n' >/etc/resolv.conf && exec /usr/local/bin/tailgate --ca-bundle=/etc/headscale/certs/ca.crt --state=mem: up --login-server=https://headscale --auth-key=${key} --hostname=${hostname} --accept-dns=true --foreground" \
+        >/dev/null
+    containers+=("$name")
 }
 
 wait_for_route() {
@@ -256,9 +283,25 @@ start_pair() {
         local lan="tailgate-lan-$name-$suffix"
         docker network create --subnet 192.168.50.0/24 "$lan" >/dev/null
         networks+=("$lan")
-        start_lan_host "tailgate-lanhost-$name-$suffix" "$lan"
-        start_router "$NODE2" "$network" "$lan" "$dir" node2 "$key2"
+        start_lan_host "tailgate-lanhost-$name-$suffix" "$lan" 192.168.50.10
+        start_gateway "$NODE2" "$network" "$lan" "$dir" node2 "$key2" \
+            --advertise-routes=192.168.50.0/24
         start_node "$NODE1" "$network" "$dir" node1 "$key1" --accept-routes
+    elif [ "$mode" = "exitnode" ]; then
+        local wan="tailgate-wan-$name-$suffix"
+        docker network create --subnet 192.168.60.0/24 "$wan" >/dev/null
+        networks+=("$wan")
+        start_lan_host "tailgate-wanhost-$name-$suffix" "$wan" 192.168.60.10
+        start_gateway "$NODE2" "$network" "$wan" "$dir" node2 "$key2" \
+            --advertise-exit-node --snat-subnet-routes=false
+        IP2=$(wait_for_ip "$NODE2") || {
+            docker logs "$NODE2" >&2 || true
+            fail "$name: node2 did not become ready"
+        }
+        start_node "$NODE1" "$network" "$dir" node1 "$key1" --exit-node=node2 --accept-routes=false
+    elif [ "$mode" = "dnsmasq" ]; then
+        start_dnsmasq_node "$NODE1" "$network" "$dir" node1 "$key1"
+        start_node "$NODE2" "$network" "$dir" node2 "$key2"
     else
         start_node "$NODE1" "$network" "$dir" node1 "$key1"
         start_node "$NODE2" "$network" "$dir" node2 "$key2"
@@ -327,18 +370,67 @@ run_subnet() {
     assert_ping_ok "$NODE1" "192.168.50.10" subnet
 }
 
+run_exitnode() {
+    start_pair exitnode exitnode
+
+    wait_for_route "$NODE1" '0.0.0.0/1' ||
+        fail "exitnode: 0.0.0.0/1 route is missing from the client's table 52"
+    wait_for_route "$NODE1" '128.0.0.0/1' ||
+        fail "exitnode: 128.0.0.0/1 route is missing from the client's table 52"
+
+    assert_ping_ok "$NODE1" "192.168.60.10" exitnode
+}
+
+run_dnsmasq() {
+    start_pair dnsmasq dnsmasq
+
+    docker exec "$NODE1" grep -q '^nameserver 127.0.0.1$' /etc/resolv.conf ||
+        fail "dnsmasq: /etc/resolv.conf was overwritten"
+    if docker exec "$NODE1" grep -q '100.100.100.100' /etc/resolv.conf; then
+        fail "dnsmasq: /etc/resolv.conf unexpectedly contains 100.100.100.100"
+    fi
+
+    for _ in $(seq 1 30); do
+        if docker exec "$NODE1" grep -q 'server=/example.internal/100.100.100.100' \
+            /etc/dnsmasq.d/99-tailgate.conf 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    docker exec "$NODE1" grep -q 'server=/example.internal/100.100.100.100' \
+        /etc/dnsmasq.d/99-tailgate.conf ||
+        fail "dnsmasq: /etc/dnsmasq.d/99-tailgate.conf is missing split-DNS entry"
+
+    local dns_name answer=""
+    dns_name=$(node_dns_name "$NODE2")
+    [ -n "$dns_name" ] || fail "dnsmasq: node2 has no MagicDNS name"
+    for _ in $(seq 1 20); do
+        answer=$(docker exec "$NODE1" dig +short +time=3 +tries=1 @127.0.0.1 \
+            "$dns_name" A 2>/dev/null | tr -d '\r' | head -n 1)
+        [ "$answer" = "$IP2" ] && break
+        sleep 2
+    done
+    [ "$answer" = "$IP2" ] ||
+        fail "dnsmasq: expected $dns_name via 127.0.0.1 -> $IP2, got '$answer'"
+    log "dnsmasq: $dns_name via 127.0.0.1 -> $answer"
+}
+
 case "$scenario" in
 baseline) run_baseline ;;
 acl) run_acl ;;
 magicdns) run_magicdns ;;
 subnet) run_subnet ;;
+exitnode) run_exitnode ;;
+dnsmasq) run_dnsmasq ;;
 all)
     run_baseline
     run_acl
     run_magicdns
     run_subnet
+    run_exitnode
+    run_dnsmasq
     ;;
-*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, subnet, or all)" ;;
+*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, subnet, exitnode, dnsmasq, or all)" ;;
 esac
 
 log "Headscale interop checks passed: $scenario"

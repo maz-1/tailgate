@@ -20,7 +20,19 @@ TEST(Given_GatewayForwarding, When_GeneratingNftablesSnatScript_Then_MatchesRequ
 
     const std::string exitOnly = BuildNftablesSnatScript("tailscale0", false, true);
     EXPECT_NE(exitOnly.find("iifname \"tailscale0\" accept"), std::string::npos);
-    EXPECT_EQ(exitOnly.find("masquerade"), std::string::npos);
+    EXPECT_NE(exitOnly.find("iifname \"tailscale0\" oifname != \"tailscale0\" masquerade"),
+              std::string::npos);
+
+    const std::vector<std::string> subnets{"192.168.50.0/24", "fd00:50::/64"};
+    const std::string exitWithoutSubnetSnat =
+        BuildNftablesSnatScript("tailscale0", false, true, subnets);
+    EXPECT_NE(exitWithoutSubnetSnat.find("iifname \"tailscale0\" ip daddr 192.168.50.0/24 return"),
+              std::string::npos);
+    EXPECT_NE(exitWithoutSubnetSnat.find("iifname \"tailscale0\" ip6 daddr fd00:50::/64 return"),
+              std::string::npos);
+    EXPECT_NE(
+        exitWithoutSubnetSnat.find("iifname \"tailscale0\" oifname != \"tailscale0\" masquerade"),
+        std::string::npos);
 }
 
 TEST(Given_GatewayForwarding, When_GeneratingIptablesCommands_Then_IncludesForwardAndNatRules)
@@ -40,4 +52,11 @@ TEST(Given_GatewayForwarding, When_GeneratingIptablesCommands_Then_IncludesForwa
               (std::vector<std::string>{"ip6tables", "-t", "nat", "-C", "POSTROUTING", "-i",
                                         "tailscale0", "!", "-o", "tailscale0", "-j",
                                         "MASQUERADE"}));
+
+    const std::vector<std::string> subnets{"192.168.50.0/24"};
+    const auto exitNoSubnetSnat = BuildIptablesSnatCommands("tailscale0", false, true, subnets);
+    ASSERT_EQ(exitNoSubnetSnat.size(), 8U);
+    EXPECT_EQ(exitNoSubnetSnat[2],
+              (std::vector<std::string>{"iptables", "-t", "nat", "-C", "POSTROUTING", "-i",
+                                        "tailscale0", "-d", "192.168.50.0/24", "-j", "RETURN"}));
 }

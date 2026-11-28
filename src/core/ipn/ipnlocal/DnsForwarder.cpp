@@ -98,7 +98,7 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
         ++wireId;
     }
     SetId(payload, wireId);
-    const bool tunneled = !isDoh &&
+    const bool tunneled = !isDoh && !resolverAddress.IsLoopback() &&
                           (resolverAddress.HostOrder() == net::dns::MagicDnsIpv4Address ||
                            network.FindRoute(resolverAddress.HostOrder(), policy.ExitPeer()).has_value());
     DnsForward result;

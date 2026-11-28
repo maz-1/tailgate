@@ -25,6 +25,7 @@
 #include "DI.h"
 #include "DataplaneEvents.h"
 #include "DerpTransports.h"
+#include "GatewayForwarding.h"
 #include "HostedConnectionRegistry.h"
 #include "ModeControl.h"
 #include "Network.h"
@@ -251,6 +252,7 @@ void RunHostedClient(const std::string& url,
                      .AdvertiseExitNode = advertiseExitNode,
                      .SnatSubnetRoutes = snatSubnetRoutes,
                      .ExitNodeAllowLanAccess = exitNodeAllowLanAccess,
+                     .AdvertisedSubnets = ExtractAdvertisedSubnets(host.RoutableIps()),
                      .Ssh = ssh,
                      .Socks5Server = proxyRuntime.Socks5Server,
                      .OutboundHttpProxyListen = proxyRuntime.OutboundHttpProxyListen,

@@ -1,11 +1,24 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <tailgate/types/netmap/NetworkMap.h>
+
 namespace tailgate::linux_frontend
 {
+
+enum class DnsBridgeKind
+{
+    None,
+    Dnsmasq,
+    SystemdResolved,
+};
+
+[[nodiscard]] std::vector<std::string>
+BuildEffectiveSplitDnsDomains(const types::netmap::NetworkConfig& network);
 
 [[nodiscard]] std::string BuildDnsmasqSplitDnsConfig(const std::vector<std::string>& domains,
                                                      std::string_view dnsIp = "100.100.100.100");
@@ -17,6 +30,8 @@ namespace tailgate::linux_frontend
 class SystemDnsBridge final
 {
 public:
+    using ReloadCallback = std::function<void(DnsBridgeKind)>;
+
     struct Paths
     {
         std::string DnsmasqDir = "/etc/dnsmasq.d";
@@ -25,10 +40,8 @@ public:
         std::string DropInFileName = "99-tailgate.conf";
     };
 
-    SystemDnsBridge() = default;
-    explicit SystemDnsBridge(Paths paths) : m_paths(std::move(paths))
-    {
-    }
+    SystemDnsBridge();
+    explicit SystemDnsBridge(Paths paths, ReloadCallback reload = {});
     ~SystemDnsBridge();
 
     SystemDnsBridge(const SystemDnsBridge&) = delete;
@@ -40,8 +53,12 @@ public:
     void Cleanup() noexcept;
 
 private:
+    void NotifyReload(DnsBridgeKind kind) noexcept;
+
     Paths m_paths;
+    ReloadCallback m_reload;
     std::string m_activePath;
+    DnsBridgeKind m_activeKind = DnsBridgeKind::None;
 };
 
 } // namespace tailgate::linux_frontend
