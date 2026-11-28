@@ -304,7 +304,7 @@ void RegisterSessionFlags(CLI::App* command,
                           Command selectedCommand,
                           bool foreground)
 {
-    command->add_option("--auth-key",
+    command->add_option("--authkey,--auth-key",
                         target.AuthKey,
                         "node authorization key; file:PATH reads the key from a file");
     CLI::Option* hostname = command->add_option(

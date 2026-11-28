@@ -626,4 +626,11 @@ TEST(Given_Arguments, When_InvokedAsTailscaledOrDropInFlags_Then_GoClientOptions
     EXPECT_EQ(setAcceptDns.SelectedCommand, tailgate::cli::Command::Set);
     ASSERT_TRUE(setAcceptDns.Set.AcceptDns.has_value());
     EXPECT_FALSE(*setAcceptDns.Set.AcceptDns);
+
+    const auto upAuthkey =
+        tailgate::cli::Arguments::Parse({"up", "--authkey=tskey-auth-123", "--accept-dns=false"});
+    EXPECT_EQ(upAuthkey.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_EQ(upAuthkey.Up.AuthKey, "tskey-auth-123");
+    EXPECT_TRUE(upAuthkey.Up.AcceptDnsSet);
+    EXPECT_FALSE(upAuthkey.Up.AcceptDns);
 }

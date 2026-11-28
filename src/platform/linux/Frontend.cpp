@@ -382,11 +382,13 @@ void PrintAuthorizationPrompt(const std::string& authorizationUrl,
     if (backendState == "NeedsMachineAuth")
     {
         std::cerr << "\nTo approve your machine, visit (as admin):\n\n\t" << authorizationUrl
-                  << "\n\n";
+                  << "\n\n"
+                  << std::flush;
     }
     else
     {
-        std::cerr << "\nTo authenticate, visit:\n\n\t" << authorizationUrl << "\n\n";
+        std::cerr << "\nTo authenticate, visit:\n\n\t" << authorizationUrl << "\n\n"
+                  << std::flush;
     }
     if (!options.Qr)
     {
@@ -553,7 +555,11 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
         const std::chrono::milliseconds retryDelay = retryBackoff.NextDelay();
         const auto retrySeconds =
             std::chrono::duration_cast<std::chrono::seconds>(retryDelay).count();
-        status.BackendState = "Starting";
+        if (pendingAuthorizationUrl.empty() ||
+            (status.BackendState != "NeedsLogin" && status.BackendState != "NeedsMachineAuth"))
+        {
+            status.BackendState = "Starting";
+        }
         status.Online = false;
         status.Error = error.what();
         tailgate::linux_frontend::WriteDaemonStatus(status);
@@ -740,6 +746,50 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
     tailgate::base::Log(tailgate::base::LogLevel::Info, "daemon", "shutdown complete");
 }
 
+void WaitForOnlineAuthorization(pid_t pid,
+                                const std::string& initialError,
+                                std::string printedUrl,
+                                const tailgate::cli::UpOptions& options,
+                                int timeoutSeconds)
+{
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+    tailgate::linux_frontend::FileChangeWaiter changes(
+        tailgate::linux_frontend::RuntimeDirectory());
+    while (std::chrono::steady_clock::now() < deadline && !Lifecycle::Stopping())
+    {
+        const auto latest = tailgate::linux_frontend::ReadDaemonStatus();
+        if (!latest || latest->ProcessId != pid)
+        {
+            throw std::runtime_error("Tailgate daemon is not running");
+        }
+        if (latest->Online)
+        {
+            return;
+        }
+        if (!latest->AuthorizationUrl.empty() && latest->AuthorizationUrl != printedUrl)
+        {
+            printedUrl = latest->AuthorizationUrl;
+            PrintAuthorizationPrompt(printedUrl, latest->BackendState, options);
+        }
+        if (!latest->Error.empty() && latest->Error != initialError &&
+            latest->AuthorizationUrl.empty() && latest->BackendState != "NeedsLogin" &&
+            latest->BackendState != "NeedsMachineAuth")
+        {
+            throw std::runtime_error(latest->Error);
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (remaining <= std::chrono::milliseconds::zero())
+        {
+            break;
+        }
+        (void)changes.WaitForChange(
+            tailgate::linux_frontend::DaemonStatusFileName, remaining, true);
+    }
+    throw std::runtime_error("timed out waiting for Tailscale login authorization");
+}
+
 tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
 {
     tailgate::linux_frontend::RemoveLegacyHostedProfiles();
@@ -802,7 +852,16 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
                     existing->AuthorizationUrl, existing->BackendState, options);
             }
             ReloadDaemon(static_cast<pid_t>(existing->ProcessId));
-            (void)WaitForDaemonReload(static_cast<pid_t>(existing->ProcessId), existing->Error);
+            const auto reloaded = WaitForDaemonReload(
+                static_cast<pid_t>(existing->ProcessId), existing->Error);
+            if (!reloaded.Online && options.TimeoutSeconds > 0)
+            {
+                WaitForOnlineAuthorization(static_cast<pid_t>(existing->ProcessId),
+                                           existing->Error,
+                                           existing->AuthorizationUrl,
+                                           options,
+                                           options.TimeoutSeconds);
+            }
             return tailgate::platform::UpResult{.Ready = true};
         }
     }
@@ -1089,40 +1148,9 @@ public:
         }
 
         const int timeoutSecs = options.TimeoutSeconds > 0 ? options.TimeoutSeconds : 600;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSecs);
-        tailgate::linux_frontend::FileChangeWaiter changes(
-            tailgate::linux_frontend::RuntimeDirectory());
-        std::string printedUrl;
-        while (std::chrono::steady_clock::now() < deadline && !Lifecycle::Stopping())
-        {
-            const auto latest = tailgate::linux_frontend::ReadDaemonStatus();
-            if (!latest || latest->ProcessId != existing->ProcessId)
-            {
-                throw std::runtime_error("Tailgate daemon is not running");
-            }
-            if (latest->Online)
-            {
-                return 0;
-            }
-            if (!latest->AuthorizationUrl.empty() && latest->AuthorizationUrl != printedUrl)
-            {
-                printedUrl = latest->AuthorizationUrl;
-                PrintAuthorizationPrompt(printedUrl, latest->BackendState, options);
-            }
-            if (!latest->Error.empty() && latest->Error != existing->Error)
-            {
-                throw std::runtime_error(latest->Error);
-            }
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now());
-            if (remaining <= std::chrono::milliseconds::zero())
-            {
-                break;
-            }
-            (void)changes.WaitForChange(
-                tailgate::linux_frontend::DaemonStatusFileName, remaining, true);
-        }
-        throw std::runtime_error("timed out waiting for Tailscale login authorization");
+        WaitForOnlineAuthorization(
+            static_cast<pid_t>(existing->ProcessId), existing->Error, {}, options, timeoutSecs);
+        return 0;
     }
 
     int Daemon(const cli::UpOptions& options) override

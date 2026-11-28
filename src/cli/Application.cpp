@@ -45,6 +45,12 @@ std::string PeerDetail(const PeerStatus& peer)
     return result;
 }
 
+std::string StripPrefix(std::string_view ip)
+{
+    const std::size_t slash = ip.find('/');
+    return std::string(slash == std::string_view::npos ? ip : ip.substr(0, slash));
+}
+
 void PrintStatusJson(const Status& status, bool activeOnly)
 {
     nlohmann::json peers = nlohmann::json::array();
@@ -55,7 +61,7 @@ void PrintStatusJson(const Status& status, bool activeOnly)
             continue;
         }
         peers.push_back({
-            {"TailscaleIP", peer.Address},
+            {"TailscaleIP", StripPrefix(peer.Address)},
             {"HostName", peer.Hostname},
             {"OS", peer.OperatingSystem},
             {"Online", peer.Online},
@@ -67,14 +73,23 @@ void PrintStatusJson(const Status& status, bool activeOnly)
             {"RxBytes", peer.RxBytes},
         });
     }
-    nlohmann::json selfIps = status.Addresses;
+    nlohmann::json selfIps = nlohmann::json::array();
+    for (const std::string& addr : status.Addresses)
+    {
+        const std::string clean = StripPrefix(addr);
+        if (!clean.empty())
+        {
+            selfIps.push_back(clean);
+        }
+    }
     if (selfIps.empty() && !status.Address.empty())
     {
-        selfIps.push_back(status.Address);
+        selfIps.push_back(StripPrefix(status.Address));
     }
     std::cout << nlohmann::json(
                      {
                          {"Version", status.ClientVersion},
+                         {"TUN", true},
                          {"BackendState", status.BackendState},
                          {"DesiredMode", status.DesiredMode},
                          {"EffectiveMode", status.EffectiveMode},
@@ -85,12 +100,14 @@ void PrintStatusJson(const Status& status, bool activeOnly)
                          {"NodeId", status.NodeId},
                          {"TailscaleIPs", selfIps},
                          {"Domain", status.Domain},
+                         {"MagicDNSSuffix", status.Domain},
                          {"CurrentTailnet", {{"Name", status.Domain}}},
                          {"Self",
                           {{"NodeId", status.NodeId},
                            {"HostName", status.Hostname},
                            {"DnsName", status.DnsName},
                            {"TailscaleIPs", selfIps},
+                           {"Online", status.Online},
                            {"Owner", status.Owner},
                            {"Key", status.Key},
                            {"OS", status.OperatingSystem},
@@ -224,12 +241,6 @@ std::string AsciiLower(std::string_view input)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
     return out;
-}
-
-std::string StripPrefix(std::string_view ip)
-{
-    const std::size_t slash = ip.find('/');
-    return std::string(slash == std::string_view::npos ? ip : ip.substr(0, slash));
 }
 
 bool MatchesPeerNameOrIp(const PeerStatus& peer, std::string_view domain, std::string_view target)
