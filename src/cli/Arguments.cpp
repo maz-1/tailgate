@@ -779,6 +779,25 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
             }
             result.SelectedCommand = Command::Switch;
         });
+
+    CLI::App* nc = app.add_subcommand("nc", "Connect to a port on a tailnet host via stdin/stdout");
+    nc->add_option("--socks5-server",
+                   result.Nc.Socks5Server,
+                   "SOCKS5 proxy address (host:port); defaults to daemon listener if running");
+    nc->add_option("host", result.Nc.Target, "Peer hostname, MagicDNS name, or Tailscale IP")
+        ->required();
+    nc->add_option("port", result.Nc.Port, "Destination TCP port (1..65535)")
+        ->required()
+        ->check(CLI::Range(1, 65535));
+    nc->callback(
+        [&result]()
+        {
+            if (result.Nc.Target.empty() || result.Nc.Port == 0)
+            {
+                throw CLI::ValidationError("nc requires <host> and <port>");
+            }
+            result.SelectedCommand = Command::Nc;
+        });
 }
 
 } // namespace

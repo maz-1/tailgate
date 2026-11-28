@@ -21,6 +21,7 @@ set(TAILGATE_LINUX_SOURCES
     Network.cpp
     NetworkMonitor.cpp
     NodeHost.cpp
+    PeerDialer.cpp
     PingIpc.cpp
     PortMapClient.cpp
     ProcessWait.cpp

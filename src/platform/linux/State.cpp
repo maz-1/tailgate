@@ -627,6 +627,7 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
     result.DnsName = json.value("DnsName", "");
     result.Key = json.value("Key", "");
     result.Owner = json.value("Owner", "");
+    result.Socks5Server = json.value("Socks5Server", "");
     result.CertDomains = json.value("CertDomains", std::vector<std::string>{});
     result.OperatingSystem = json.value("OS", "");
     result.OperatingSystemVersion = json.value("OSVersion", "");
@@ -734,6 +735,7 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
         {"DnsName", status.DnsName},
         {"Owner", status.Owner},
         {"Key", status.Key},
+        {"Socks5Server", status.Socks5Server},
         {"CertDomains", status.CertDomains},
         {"OS", status.OperatingSystem},
         {"OSVersion", status.OperatingSystemVersion},

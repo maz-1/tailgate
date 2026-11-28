@@ -19,6 +19,7 @@ tailgate_add_test_executable(
     Given_Netcheck.cpp
     Given_NetlinkRouter.cpp
     Given_Network.cpp
+    Given_PeerDialer.cpp
     Given_PingIpc.cpp
     Given_Registration.cpp
     Given_SocketIo.cpp

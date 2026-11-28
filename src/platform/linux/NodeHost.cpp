@@ -346,10 +346,40 @@ void NodeHost::Run(const NodeHostOptions& options,
     applyDnsConfig();
 #if TAILGATE_ENABLE_USERSPACE_NET
     std::unique_ptr<UserspaceProxyServer> proxyServer;
+    m_status.Socks5Server.clear();
     if (!options.Socks5Server.empty() || !options.OutboundHttpProxyListen.empty())
     {
         proxyServer = std::make_unique<UserspaceProxyServer>(options.Socks5Server,
                                                              options.OutboundHttpProxyListen);
+        if (proxyServer->Socks5Port() != 0)
+        {
+            std::string host = "127.0.0.1";
+            if (!options.Socks5Server.empty())
+            {
+                const std::string_view spec(options.Socks5Server);
+                if (spec.starts_with('['))
+                {
+                    if (const std::size_t close = spec.find(']'); close != std::string_view::npos)
+                    {
+                        const std::string_view inner = spec.substr(1, close - 1);
+                        host = (inner == "::" || inner.empty())
+                                   ? "[::1]"
+                                   : std::string(spec.substr(0, close + 1));
+                    }
+                }
+                else if (const std::size_t colon = spec.rfind(':');
+                         colon != std::string_view::npos && colon > 0)
+                {
+                    const std::string_view inner = spec.substr(0, colon);
+                    host = inner == "0.0.0.0" ? "127.0.0.1" : std::string(inner);
+                }
+                else if (spec != "0.0.0.0")
+                {
+                    host = std::string(spec);
+                }
+            }
+            m_status.Socks5Server = std::format("{}:{}", host, proxyServer->Socks5Port());
+        }
         base::Logger("userspace-net")
             .LogInfo("proxy listeners started socks5={} http={}",
                      proxyServer->Socks5Port(),

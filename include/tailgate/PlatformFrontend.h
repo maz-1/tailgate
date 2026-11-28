@@ -85,6 +85,7 @@ public:
     [[nodiscard]] virtual std::string ActiveProfile() = 0;
     [[nodiscard]] virtual std::vector<std::string> ListProfiles() = 0;
     virtual int SwitchProfile(const std::string& name) = 0;
+    virtual int Nc(const cli::NcOptions& options) = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IPlatformFrontend> CreateFrontend();

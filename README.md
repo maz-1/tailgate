@@ -59,7 +59,7 @@ Key Linux daemon, storage, and resilience flags:
 - Funnel, Serve & TLS Certificates (`serve`, `funnel`, `cert`)
 - Taildrive
 4. Diagnostics & Interface
-- CLI resembling the official `tailscale` client (`up`, `daemon`, `down`, `logout`, `switch`, `status`, `ping`, `set`, `funnel`, `serve`, `cert`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`).
+- CLI resembling the official `tailscale` client (`up`, `daemon`, `down`, `logout`, `switch`, `status`, `ping`, `nc`, `set`, `funnel`, `serve`, `cert`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`).
 
 ## Limitations
 

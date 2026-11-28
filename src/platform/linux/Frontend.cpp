@@ -59,6 +59,7 @@
 #include "LocalApiServer.h"
 #include "Netcheck.h"
 #include "Network.h"
+#include "PeerDialer.h"
 #include "PingIpc.h"
 #include "ProcessWait.h"
 #if TAILGATE_ENABLE_QR
@@ -978,63 +979,6 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
     _exit(0);
 }
 
-std::optional<std::string> ResolveTailnetPeerAddress(const tailgate::Status& status,
-                                                     std::string_view target)
-{
-    const std::string normalizedTarget = tailgate::base::ToLower(
-        target.ends_with('.') ? target.substr(0, target.size() - 1) : target);
-    const auto matchesName = [&](std::string_view candidate)
-    {
-        if (candidate.empty())
-        {
-            return false;
-        }
-        const std::string normalized = tailgate::base::ToLower(
-            candidate.ends_with('.') ? candidate.substr(0, candidate.size() - 1) : candidate);
-        if (normalized == normalizedTarget)
-        {
-            return true;
-        }
-        if (!status.Domain.empty() &&
-            std::format("{}.{}", normalized, tailgate::base::ToLower(status.Domain)) ==
-                normalizedTarget)
-        {
-            return true;
-        }
-        const std::size_t dot = normalized.find('.');
-        return dot != std::string::npos && normalized.substr(0, dot) == normalizedTarget;
-    };
-
-    const auto primaryOrFirst = [](const std::string& primary, const std::vector<std::string>& all)
-        -> std::optional<std::string>
-    {
-        if (!primary.empty())
-        {
-            return primary;
-        }
-        return all.empty() ? std::nullopt : std::optional<std::string>(all.front());
-    };
-
-    if (matchesName(status.Hostname))
-    {
-        if (const auto address = primaryOrFirst(status.Address, status.Addresses))
-        {
-            return address;
-        }
-    }
-    for (const tailgate::PeerStatus& peer : status.Peers)
-    {
-        if (matchesName(peer.Hostname))
-        {
-            if (const auto address = primaryOrFirst(peer.Address, peer.Addresses))
-            {
-                return address;
-            }
-        }
-    }
-    return std::nullopt;
-}
-
 } // namespace
 
 namespace tailgate::platform
@@ -1511,7 +1455,8 @@ public:
         {
             resolved = ip->ToString();
         }
-        else if (const auto peerAddress = ResolveTailnetPeerAddress(status, target))
+        else if (const auto peerAddress =
+                     tailgate::linux_frontend::ResolveTailnetPeerAddress(status, target))
         {
             resolved = *peerAddress;
         }
@@ -1810,6 +1755,15 @@ public:
                 ReloadDaemon(static_cast<pid_t>(status.ProcessId));
             }
         }
+        return 0;
+    }
+
+    int Nc(const cli::NcOptions& options) override
+    {
+        const tailgate::Status status = ReadStatus();
+        tailgate::linux_frontend::UniqueFd peerFd = tailgate::linux_frontend::OpenPeerTcpConnection(
+            status, options.Target, options.Port, options.Socks5Server);
+        tailgate::linux_frontend::RelayBidirectionalFd(STDIN_FILENO, STDOUT_FILENO, peerFd.Fd);
         return 0;
     }
 };

@@ -78,3 +78,39 @@ TEST(Given_Socks5, When_ParsingConnectRequests_Then_Ipv4DomainAndIpv6AreDecoded)
     EXPECT_EQ(reply[8], 0x04);
     EXPECT_EQ(reply[9], 0x38);
 }
+
+TEST(Given_Socks5, When_BuildingAndParsingClientMessages_Then_RoundTripsMatchRfc1928)
+{
+    EXPECT_EQ(BuildSocks5Greeting(), (std::vector<std::uint8_t>{0x05, 0x01, 0x00}));
+
+    const std::array<std::uint8_t, 2> methodOk{0x05, 0x00};
+    const auto method = ParseSocks5MethodSelection(methodOk);
+    EXPECT_EQ(method.Status, Socks5ParseStatus::Complete);
+    EXPECT_EQ(method.SelectedMethod, Socks5MethodNoAuth);
+    EXPECT_EQ(method.ConsumedBytes, 2U);
+
+    const auto ipv4Req = BuildSocks5ConnectRequest("100.64.0.2", 8080);
+    const auto parsedIpv4 = ParseSocks5ConnectRequest(ipv4Req);
+    EXPECT_EQ(parsedIpv4.Status, Socks5ParseStatus::Complete);
+    EXPECT_EQ(parsedIpv4.TargetHost, "100.64.0.2");
+    EXPECT_EQ(parsedIpv4.TargetPort, 8080);
+
+    const auto v6Req = BuildSocks5ConnectRequest("[fd7a:115c:a1e0::1]", 22);
+    const auto parsedV6 = ParseSocks5ConnectRequest(v6Req);
+    EXPECT_EQ(parsedV6.Status, Socks5ParseStatus::Complete);
+    EXPECT_EQ(parsedV6.TargetHost, "fd7a:115c:a1e0::1");
+    EXPECT_EQ(parsedV6.TargetPort, 22);
+
+    const auto domReq = BuildSocks5ConnectRequest("web.tailnet.ts.net", 443);
+    const auto parsedDom = ParseSocks5ConnectRequest(domReq);
+    EXPECT_EQ(parsedDom.Status, Socks5ParseStatus::Complete);
+    EXPECT_EQ(parsedDom.TargetHost, "web.tailnet.ts.net");
+    EXPECT_EQ(parsedDom.TargetPort, 443);
+
+    const auto serverReply = BuildSocks5Reply(
+        Socks5ReplySucceeded, tailgate::net::IpAddress::Parse("127.0.0.1"), 1055);
+    const auto parsedReply = ParseSocks5Reply(serverReply);
+    EXPECT_EQ(parsedReply.Status, Socks5ParseStatus::Complete);
+    EXPECT_EQ(parsedReply.ReplyCode, Socks5ReplySucceeded);
+    EXPECT_EQ(parsedReply.ConsumedBytes, serverReply.size());
+}

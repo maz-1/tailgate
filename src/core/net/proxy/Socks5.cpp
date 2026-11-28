@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <stdexcept>
 
 namespace tailgate::net::proxy
 {
@@ -162,6 +163,110 @@ BuildSocks5Reply(std::uint8_t replyCode, const IpAddress& bindAddr, std::uint16_
     out.push_back(static_cast<std::uint8_t>(bindPort >> 8U));
     out.push_back(static_cast<std::uint8_t>(bindPort & 0xFFU));
     return out;
+}
+
+std::vector<std::uint8_t> BuildSocks5Greeting()
+{
+    return {Socks5Version, 0x01, Socks5MethodNoAuth};
+}
+
+Socks5MethodSelectionResult ParseSocks5MethodSelection(std::span<const std::uint8_t> data) noexcept
+{
+    if (data.size() < 2)
+    {
+        return {};
+    }
+    if (data[0] != Socks5Version)
+    {
+        Socks5MethodSelectionResult invalid;
+        invalid.Status = Socks5ParseStatus::Invalid;
+        return invalid;
+    }
+    return Socks5MethodSelectionResult{
+        .Status = Socks5ParseStatus::Complete,
+        .SelectedMethod = data[1],
+        .ConsumedBytes = 2,
+    };
+}
+
+std::vector<std::uint8_t> BuildSocks5ConnectRequest(std::string_view host, std::uint16_t port)
+{
+    if (host.empty() || port == 0)
+    {
+        throw std::invalid_argument("SOCKS5 CONNECT requires non-empty host and non-zero port");
+    }
+    if (host.starts_with('[') && host.ends_with(']') && host.size() > 2)
+    {
+        host = host.substr(1, host.size() - 2);
+    }
+    std::vector<std::uint8_t> out{Socks5Version, CmdConnect, 0x00};
+    if (const auto ip = IpAddress::TryParse(host))
+    {
+        const auto bytes = ip->Bytes();
+        out.push_back(ip->Family() == AddressFamily::Ipv6 ? AtypIpv6 : AtypIpv4);
+        out.insert(out.end(), bytes.begin(), bytes.end());
+    }
+    else
+    {
+        if (host.size() > 255)
+        {
+            throw std::invalid_argument("SOCKS5 domain name exceeds 255 bytes");
+        }
+        out.push_back(AtypDomain);
+        out.push_back(static_cast<std::uint8_t>(host.size()));
+        out.insert(out.end(), host.begin(), host.end());
+    }
+    out.push_back(static_cast<std::uint8_t>(port >> 8U));
+    out.push_back(static_cast<std::uint8_t>(port & 0xFFU));
+    return out;
+}
+
+Socks5ReplyResult ParseSocks5Reply(std::span<const std::uint8_t> data) noexcept
+{
+    if (data.size() < 4)
+    {
+        return {};
+    }
+    if (data[0] != Socks5Version)
+    {
+        Socks5ReplyResult invalid;
+        invalid.Status = Socks5ParseStatus::Invalid;
+        return invalid;
+    }
+    std::size_t addrLen = 0;
+    const std::uint8_t atyp = data[3];
+    if (atyp == AtypIpv4)
+    {
+        addrLen = 4;
+    }
+    else if (atyp == AtypIpv6)
+    {
+        addrLen = 16;
+    }
+    else if (atyp == AtypDomain)
+    {
+        if (data.size() < 5)
+        {
+            return {};
+        }
+        addrLen = 1U + static_cast<std::size_t>(data[4]);
+    }
+    else
+    {
+        Socks5ReplyResult invalid;
+        invalid.Status = Socks5ParseStatus::Invalid;
+        return invalid;
+    }
+    const std::size_t totalLen = 4U + addrLen + 2U;
+    if (data.size() < totalLen)
+    {
+        return {};
+    }
+    return Socks5ReplyResult{
+        .Status = Socks5ParseStatus::Complete,
+        .ReplyCode = data[1],
+        .ConsumedBytes = totalLen,
+    };
 }
 
 } // namespace tailgate::net::proxy

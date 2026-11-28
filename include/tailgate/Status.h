@@ -58,6 +58,7 @@ struct Status
     int StunPort = 3478;
     std::string DerpHost;
     std::string DerpCode;
+    std::string Socks5Server;
     std::vector<std::string> CertDomains;
     bool ShieldsUp = false;
 

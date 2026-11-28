@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,7 @@ enum class Command
     ExitNodeList,
     BugReport,
     Switch,
+    Nc,
     Help,
 };
 
@@ -188,6 +190,13 @@ struct SwitchOptions
     bool Json = false;
 };
 
+struct NcOptions
+{
+    std::string Target;
+    std::uint16_t Port = 0;
+    std::string Socks5Server;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -207,6 +216,7 @@ struct Arguments
     VersionOptions Version;
     ExitNodeListOptions ExitNodeList;
     SwitchOptions Switch;
+    NcOptions Nc;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

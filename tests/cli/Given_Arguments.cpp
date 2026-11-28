@@ -539,3 +539,24 @@ TEST(Given_Arguments, When_ParsingServeHttpsAndCertCommands_Then_OptionsAreValid
         (void)tailgate::cli::Arguments::Parse({"cert", "--min-validity=bad", "node.example.ts.net"}),
         tailgate::cli::ArgumentError);
 }
+
+TEST(Given_Arguments, When_ParsingNcCommand_Then_TargetPortAndProxyAreValidated)
+{
+    const auto ncDirect = tailgate::cli::Arguments::Parse({"nc", "web.example.ts.net", "8080"});
+    EXPECT_EQ(ncDirect.SelectedCommand, tailgate::cli::Command::Nc);
+    EXPECT_EQ(ncDirect.Nc.Target, "web.example.ts.net");
+    EXPECT_EQ(ncDirect.Nc.Port, 8080);
+    EXPECT_TRUE(ncDirect.Nc.Socks5Server.empty());
+
+    const auto ncProxy = tailgate::cli::Arguments::Parse(
+        {"nc", "--socks5-server=127.0.0.1:1055", "100.64.0.2", "22"});
+    EXPECT_EQ(ncProxy.SelectedCommand, tailgate::cli::Command::Nc);
+    EXPECT_EQ(ncProxy.Nc.Socks5Server, "127.0.0.1:1055");
+    EXPECT_EQ(ncProxy.Nc.Target, "100.64.0.2");
+    EXPECT_EQ(ncProxy.Nc.Port, 22);
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"nc", "web"}),
+                 tailgate::cli::ArgumentError);
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"nc", "web", "70000"}),
+                 tailgate::cli::ArgumentError);
+}
