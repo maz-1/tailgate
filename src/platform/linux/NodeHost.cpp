@@ -24,6 +24,7 @@
 #include <tailgate/ipn/ipnlocal/UnderlayResolver.h>
 #include <tailgate/ipn/ipnlocal/UnderlaySelection.h>
 #include <tailgate/net/dns/TailnetDns.h>
+#include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
 
 #include "DataplaneEvents.h"
@@ -200,11 +201,18 @@ struct PingClient
 
 void InjectDnsReply(ipn::ipnlocal::NodeBackend& node, const ipn::ipnlocal::DnsReply& reply)
 {
-    auto packet = net::packet::Ipv4UdpDatagram::Build(net::dns::MagicDnsIpv4Address,
-                                                      reply.Client.Address().HostOrder(),
-                                                      net::dns::DnsPort,
-                                                      reply.Client.Port(),
-                                                      reply.Payload);
+    std::vector<std::uint8_t> packet =
+        reply.Client.Family() == net::AddressFamily::Ipv6
+            ? net::packet::Ipv6UdpDatagram::Build(net::dns::MagicDnsIpv6Address(),
+                                                  reply.Client.Ip(),
+                                                  net::dns::DnsPort,
+                                                  reply.Client.Port(),
+                                                  reply.Payload)
+            : net::packet::Ipv4UdpDatagram::Build(net::dns::MagicDnsIpv4Address,
+                                                  reply.Client.Address().HostOrder(),
+                                                  net::dns::DnsPort,
+                                                  reply.Client.Port(),
+                                                  reply.Payload);
     if (!node.WriteHostPacket(std::move(packet)))
     {
         base::Logger("dns").LogWarning("TUN write backpressured; dropped DNS reply");

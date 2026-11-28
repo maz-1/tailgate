@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <tailgate/net/IpAddress.h>
 
@@ -26,5 +28,36 @@ struct IpEnvelope
 };
 
 [[nodiscard]] std::optional<IpEnvelope> ParseIpEnvelope(std::span<const std::uint8_t> packet);
+
+class Ipv6UdpDatagram
+{
+public:
+    Ipv6UdpDatagram(IpAddress source,
+                    IpAddress destination,
+                    std::uint16_t sourcePort,
+                    std::uint16_t destinationPort,
+                    std::vector<std::uint8_t> payload);
+
+    [[nodiscard]] static std::vector<std::uint8_t> Build(const IpAddress& source,
+                                                         const IpAddress& destination,
+                                                         std::uint16_t sourcePort,
+                                                         std::uint16_t destinationPort,
+                                                         const std::vector<std::uint8_t>& payload);
+    [[nodiscard]] static std::optional<Ipv6UdpDatagram>
+    Parse(const std::vector<std::uint8_t>& packet);
+
+    [[nodiscard]] const IpAddress& Source() const noexcept;
+    [[nodiscard]] const IpAddress& Destination() const noexcept;
+    [[nodiscard]] std::uint16_t SourcePort() const noexcept;
+    [[nodiscard]] std::uint16_t DestinationPort() const noexcept;
+    [[nodiscard]] const std::vector<std::uint8_t>& Payload() const noexcept;
+
+private:
+    IpAddress m_source;
+    IpAddress m_destination;
+    std::uint16_t m_sourcePort = 0;
+    std::uint16_t m_destinationPort = 0;
+    std::vector<std::uint8_t> m_payload;
+};
 
 } // namespace tailgate::net::packet

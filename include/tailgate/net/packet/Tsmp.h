@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace tailgate::net::packet
@@ -38,6 +39,10 @@ class TsmpPacket final
 public:
     [[nodiscard]] static std::vector<std::uint8_t>
     BuildPing(std::uint32_t source, std::uint32_t destination, const TsmpToken& token);
+    [[nodiscard]] static std::vector<std::uint8_t>
+    BuildPing(std::span<const std::uint8_t> source,
+              std::span<const std::uint8_t> destination,
+              const TsmpToken& token);
     [[nodiscard]] static std::optional<std::vector<std::uint8_t>>
     BuildPong(const std::vector<std::uint8_t>& packet, std::uint16_t peerApiPort);
     [[nodiscard]] static std::optional<TsmpPong> ParsePong(const std::vector<std::uint8_t>& packet);

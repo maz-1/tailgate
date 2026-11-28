@@ -11,6 +11,7 @@
 
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/crypto/PrefixedKey.h>
+#include <tailgate/net/IpAddress.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/net/packet/Tsmp.h>
@@ -32,6 +33,30 @@ std::string RelayLabel(const tailgate::types::netmap::PeerConfig& peer,
         return requested;
     }
     return peer.DerpCode().empty() ? std::format("derp-{}", peer.DerpRegion()) : peer.DerpCode();
+}
+
+std::optional<tailgate::net::IpAddress>
+SelectPeerIpv6(const tailgate::types::netmap::PeerConfig& peer, std::string_view preferredTarget)
+{
+    if (const auto parsed = tailgate::net::IpAddress::TryParse(preferredTarget);
+        parsed && parsed->Family() == tailgate::net::AddressFamily::Ipv6)
+    {
+        return parsed;
+    }
+    for (const std::string& candidate : peer.Addresses())
+    {
+        if (const auto parsed = tailgate::net::IpAddress::TryParse(candidate);
+            parsed && parsed->Family() == tailgate::net::AddressFamily::Ipv6)
+        {
+            return parsed;
+        }
+    }
+    if (const auto parsed = tailgate::net::IpAddress::TryParse(peer.Address());
+        parsed && parsed->Family() == tailgate::net::AddressFamily::Ipv6)
+    {
+        return parsed;
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -95,18 +120,40 @@ StartResult TrackerImpl::Start(const Request& request,
     }
     else
     {
+        const auto targetIp = tailgate::net::IpAddress::TryParse(request.Target);
+        const bool preferIpv6 =
+            targetIp && targetIp->Family() == tailgate::net::AddressFamily::Ipv6;
         const std::optional<tailgate::net::Ipv4Address> source =
             tailgate::net::Ipv4Address::TryParse(network.SelfAddress());
         const std::optional<tailgate::net::Ipv4Address> destination =
             tailgate::net::Ipv4Address::TryParse(peer.Address());
-        if (!source || !destination)
+        const std::optional<tailgate::net::IpAddress> sourceV6 =
+            tailgate::net::IpAddress::TryParse(network.FirstIpv6Address());
+        const std::optional<tailgate::net::IpAddress> destinationV6 =
+            SelectPeerIpv6(peer, request.Target);
+
+        const bool useIpv6 =
+            (preferIpv6 && sourceV6 && destinationV6) || ((!source || !destination) && sourceV6 && destinationV6);
+        if (!useIpv6 && (!source || !destination))
         {
             return {.Status = StartStatus::InvalidAddress, .Outbound = std::nullopt};
         }
         const tailgate::crypto::Bytes32 random = tailgate::crypto::GeneratePrivateKey();
         std::copy_n(random.begin(), pending.TsmpToken.size(), pending.TsmpToken.begin());
-        probe.Payload = tailgate::net::packet::TsmpPacket::BuildPing(
-            source->HostOrder(), destination->HostOrder(), pending.TsmpToken);
+        if (useIpv6)
+        {
+            if (pending.PeerAddress.empty())
+            {
+                pending.PeerAddress = destinationV6->ToString();
+            }
+            probe.Payload = tailgate::net::packet::TsmpPacket::BuildPing(
+                sourceV6->Bytes(), destinationV6->Bytes(), pending.TsmpToken);
+        }
+        else
+        {
+            probe.Payload = tailgate::net::packet::TsmpPacket::BuildPing(
+                source->HostOrder(), destination->HostOrder(), pending.TsmpToken);
+        }
     }
     m_pending.push_back(std::move(pending));
     return {.Status = StartStatus::Ready, .Outbound = std::move(probe)};

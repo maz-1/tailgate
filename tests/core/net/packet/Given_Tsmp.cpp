@@ -29,25 +29,25 @@ TEST(Given_Tsmp, When_Ipv4TsmpPingAndBuildingPong_Then_AddressesTokenAndPortAreR
 
 TEST(Given_Tsmp, When_Ipv6TsmpPingAndBuildingPong_Then_AddressesAreSwapped)
 {
-    constexpr std::size_t Ipv6HeaderSize = 40;
     constexpr std::size_t Ipv6SourceOffset = 8;
     constexpr std::size_t Ipv6DestinationOffset = 24;
-    std::vector<std::uint8_t> ping(Ipv6HeaderSize + 9);
-    ping[0] = 0x60;
-    ping[6] = 99;
-    ping[Ipv6SourceOffset + 15] = 1;
-    ping[Ipv6DestinationOffset + 15] = 2;
-    ping[Ipv6HeaderSize] = 'p';
-    std::copy_n(tailgate::net::packet::TsmpToken{8, 7, 6, 5, 4, 3, 2, 1}.begin(),
-                tailgate::net::packet::TsmpToken{}.size(),
-                ping.begin() + Ipv6HeaderSize + 1);
+    std::array<std::uint8_t, 16> source{};
+    std::array<std::uint8_t, 16> destination{};
+    source[15] = 1;
+    destination[15] = 2;
+    const tailgate::net::packet::TsmpToken token{8, 7, 6, 5, 4, 3, 2, 1};
+    const std::vector<std::uint8_t> ping =
+        tailgate::net::packet::TsmpPacket::BuildPing(source, destination, token);
 
-    const auto pong = tailgate::net::packet::TsmpPacket::BuildPong(ping, 0);
+    const auto pong = tailgate::net::packet::TsmpPacket::BuildPong(ping, 41112);
+    const auto parsed = pong ? tailgate::net::packet::TsmpPacket::ParsePong(*pong) : std::nullopt;
 
     ASSERT_TRUE(pong.has_value());
+    ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ((*pong)[Ipv6SourceOffset + 15], 2);
     EXPECT_EQ((*pong)[Ipv6DestinationOffset + 15], 1);
-    EXPECT_TRUE(tailgate::net::packet::TsmpPacket::ParsePong(*pong).has_value());
+    EXPECT_EQ(parsed->Token(), token);
+    EXPECT_EQ(parsed->PeerApiPort(), 41112);
 }
 
 TEST(Given_Tsmp, When_NonTsmpPacketAndParsingOrResponding_Then_ItIsIgnored)

@@ -983,15 +983,31 @@ std::optional<std::string> ResolveTailnetPeerAddress(const tailgate::Status& sta
         return dot != std::string::npos && normalized.substr(0, dot) == normalizedTarget;
     };
 
-    if (!status.Address.empty() && matchesName(status.Hostname))
+    const auto primaryOrFirst = [](const std::string& primary, const std::vector<std::string>& all)
+        -> std::optional<std::string>
     {
-        return status.Address;
+        if (!primary.empty())
+        {
+            return primary;
+        }
+        return all.empty() ? std::nullopt : std::optional<std::string>(all.front());
+    };
+
+    if (matchesName(status.Hostname))
+    {
+        if (const auto address = primaryOrFirst(status.Address, status.Addresses))
+        {
+            return address;
+        }
     }
     for (const tailgate::PeerStatus& peer : status.Peers)
     {
-        if (!peer.Address.empty() && matchesName(peer.Hostname))
+        if (matchesName(peer.Hostname))
         {
-            return peer.Address;
+            if (const auto address = primaryOrFirst(peer.Address, peer.Addresses))
+            {
+                return address;
+            }
         }
     }
     return std::nullopt;
@@ -1452,10 +1468,16 @@ public:
     {
         (void)sequence;
         const tailgate::Status status = ReadStatus();
-        std::string resolved;
-        if (const auto ipv4 = tailgate::net::Ipv4Address::TryParse(target))
+        std::string_view literalCandidate = tailgate::base::Trim(target);
+        if (literalCandidate.starts_with('[') && literalCandidate.ends_with(']') &&
+            literalCandidate.size() > 2)
         {
-            resolved = ipv4->ToString();
+            literalCandidate = literalCandidate.substr(1, literalCandidate.size() - 2);
+        }
+        std::string resolved;
+        if (const auto ip = tailgate::net::IpAddress::TryParse(literalCandidate))
+        {
+            resolved = ip->ToString();
         }
         else if (const auto peerAddress = ResolveTailnetPeerAddress(status, target))
         {
@@ -1464,6 +1486,7 @@ public:
         else
         {
             tailgate::linux_frontend::impl::TcpResolver resolver;
+            std::string ipv6Fallback;
             for (const auto& entry :
                  resolver.Resolve(target, {}, std::chrono::seconds(std::max(1, timeoutSeconds)), {}))
             {
@@ -1477,18 +1500,44 @@ public:
                         break;
                     }
                 }
+                else if (entry.Family == AF_INET6 && ipv6Fallback.empty())
+                {
+                    const auto& address = reinterpret_cast<const sockaddr_in6&>(entry.Address);
+                    std::array<char, INET6_ADDRSTRLEN> text{};
+                    if (inet_ntop(AF_INET6, &address.sin6_addr, text.data(), text.size()) !=
+                        nullptr)
+                    {
+                        ipv6Fallback = text.data();
+                    }
+                }
+            }
+            if (resolved.empty())
+            {
+                resolved = std::move(ipv6Fallback);
             }
         }
         if (resolved.empty())
         {
-            throw std::runtime_error("cannot resolve " + target + " to an IPv4 address");
+            throw std::runtime_error("cannot resolve " + target + " to an IP address");
         }
-        if (!status.Address.empty() && resolved == status.Address)
+        const bool isSelfIp =
+            (!status.Address.empty() && resolved == status.Address) ||
+            std::ranges::any_of(status.Addresses,
+                                [&](const std::string& addr)
+                                {
+                                    const std::size_t slash = addr.find('/');
+                                    const std::string_view stripped =
+                                        slash == std::string_view::npos
+                                            ? std::string_view(addr)
+                                            : std::string_view(addr).substr(0, slash);
+                                    return stripped == resolved;
+                                });
+        if (isSelfIp)
         {
             PingResult local;
             local.Local = true;
             local.NodeName = status.Hostname;
-            local.NodeAddress = status.Address;
+            local.NodeAddress = resolved;
             return local;
         }
         return tailgate::linux_frontend::RequestDaemonPing(resolved, timeoutSeconds, tsmp);

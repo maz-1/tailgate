@@ -48,8 +48,9 @@ std::optional<std::size_t> PayloadOffset(const std::vector<std::uint8_t>& packet
     return std::nullopt;
 }
 
-std::vector<std::uint8_t> BuildIpv6Response(const std::vector<std::uint8_t>& request,
-                                            const std::vector<std::uint8_t>& payload)
+std::vector<std::uint8_t> BuildIpv6TsmpPacket(const std::uint8_t* source,
+                                              const std::uint8_t* destination,
+                                              const std::vector<std::uint8_t>& payload)
 {
     std::vector<std::uint8_t> packet(Ipv6HeaderSize + payload.size());
     packet[0] = Ipv6VersionTrafficClass;
@@ -57,10 +58,18 @@ std::vector<std::uint8_t> BuildIpv6Response(const std::vector<std::uint8_t>& req
     packet[Ipv6PayloadLengthOffset + 1] = static_cast<std::uint8_t>(payload.size());
     packet[Ipv6NextHeaderOffset] = TsmpIpProtocol;
     packet[Ipv6HopLimitOffset] = DefaultHopLimit;
-    std::copy_n(request.begin() + Ipv6DestinationOffset, 16, packet.begin() + Ipv6SourceOffset);
-    std::copy_n(request.begin() + Ipv6SourceOffset, 16, packet.begin() + Ipv6DestinationOffset);
+    std::copy_n(source, 16, packet.begin() + Ipv6SourceOffset);
+    std::copy_n(destination, 16, packet.begin() + Ipv6DestinationOffset);
     std::copy(payload.begin(), payload.end(), packet.begin() + Ipv6HeaderSize);
     return packet;
+}
+
+std::vector<std::uint8_t> BuildPingPayload(const TsmpToken& token)
+{
+    std::vector<std::uint8_t> payload(PingPayloadSize);
+    payload[0] = PingType;
+    std::copy(token.begin(), token.end(), payload.begin() + 1);
+    return payload;
 }
 
 } // namespace
@@ -68,10 +77,20 @@ std::vector<std::uint8_t> BuildIpv6Response(const std::vector<std::uint8_t>& req
 std::vector<std::uint8_t>
 TsmpPacket::BuildPing(std::uint32_t source, std::uint32_t destination, const TsmpToken& token)
 {
-    std::vector<std::uint8_t> payload(PingPayloadSize);
-    payload[0] = PingType;
-    std::copy(token.begin(), token.end(), payload.begin() + 1);
-    return tailgate::net::packet::Ipv4Packet::Build(source, destination, TsmpIpProtocol, payload);
+    return tailgate::net::packet::Ipv4Packet::Build(
+        source, destination, TsmpIpProtocol, BuildPingPayload(token));
+}
+
+std::vector<std::uint8_t>
+TsmpPacket::BuildPing(std::span<const std::uint8_t> source,
+                      std::span<const std::uint8_t> destination,
+                      const TsmpToken& token)
+{
+    if (source.size() != 16 || destination.size() != 16)
+    {
+        return {};
+    }
+    return BuildIpv6TsmpPacket(source.data(), destination.data(), BuildPingPayload(token));
 }
 
 std::optional<std::vector<std::uint8_t>>
@@ -103,7 +122,8 @@ TsmpPacket::BuildPong(const std::vector<std::uint8_t>& packet, std::uint16_t pee
         return tailgate::net::packet::Ipv4Packet::Build(
             *destination, *source, TsmpIpProtocol, payload);
     }
-    return BuildIpv6Response(packet, payload);
+    return BuildIpv6TsmpPacket(
+        packet.data() + Ipv6DestinationOffset, packet.data() + Ipv6SourceOffset, payload);
 }
 
 std::optional<TsmpPong> TsmpPacket::ParsePong(const std::vector<std::uint8_t>& packet)

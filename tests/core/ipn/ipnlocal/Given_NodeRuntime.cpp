@@ -8,6 +8,7 @@
 #include <tailgate/ipn/ipnlocal/NodeRuntime.h>
 #include <tailgate/net/dns/Dns.h>
 #include <tailgate/net/dns/TailnetDns.h>
+#include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/net/packet/Tsmp.h>
 
@@ -363,6 +364,41 @@ TEST_F(Given_NodeRuntime, When_AclFilterOrShieldsUpBlocksInbound_Then_ReturnFlow
     (void)Runtime.HandlePeerPacket(
         Peer, reply, base::TimeProvider::TimePoint(11s), OldPath.Delivery());
     EXPECT_EQ(OldPath.Host, (std::vector<std::vector<std::uint8_t>>{reply}));
+}
+
+TEST_F(Given_NodeRuntime, When_HostQueriesIpv6MagicDns_Then_TailnetAnswersAndNonTailnetForwards)
+{
+    const auto self6 = *net::IpAddress::TryParse("fd7a:115c:a1e0::1");
+    Network.SelfAddresses({SelfAddress.ToString(), self6.ToString()});
+    Network.MagicDnsDomain("example.ts.net");
+    Runtime.SetNetworkConfig(Network);
+
+    const auto localQuery = net::packet::Ipv6UdpDatagram::Build(
+        self6,
+        net::dns::MagicDnsIpv6Address(),
+        34567,
+        net::dns::DnsPort,
+        net::dns::DnsQuery::Build("peer.example.ts.net", 11));
+    std::vector<ipn::ipnlocal::HostDnsQuery> forwarded;
+    Runtime.HandleHostPacket(localQuery, OldPath.Delivery(), &forwarded);
+    EXPECT_TRUE(forwarded.empty());
+    ASSERT_EQ(OldPath.Host.size(), 1U);
+    const auto localResp = net::packet::Ipv6UdpDatagram::Parse(OldPath.Host.front());
+    ASSERT_TRUE(localResp.has_value());
+    EXPECT_EQ(localResp->Source(), net::dns::MagicDnsIpv6Address());
+    EXPECT_EQ(localResp->Destination(), self6);
+
+    const auto externalPayload = net::dns::DnsQuery::Build("example.com", 12);
+    const auto forwardQuery =
+        net::packet::Ipv6UdpDatagram::Build(self6,
+                                             net::dns::MagicDnsIpv6Address(),
+                                             34568,
+                                             net::dns::DnsPort,
+                                             externalPayload);
+    Runtime.HandleHostPacket(forwardQuery, OldPath.Delivery(), &forwarded);
+    ASSERT_EQ(forwarded.size(), 1U);
+    EXPECT_EQ(forwarded.front().Client, net::Endpoint(self6, 34568));
+    EXPECT_EQ(forwarded.front().Payload, externalPayload);
 }
 
 } // namespace tailgate

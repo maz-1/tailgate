@@ -108,4 +108,144 @@ std::optional<IpEnvelope> ParseIpEnvelope(std::span<const std::uint8_t> packet)
     return result;
 }
 
+namespace
+{
+
+constexpr std::uint8_t UdpProtocol = 17;
+constexpr std::size_t UdpHeaderLength = 8;
+
+void AddChecksumBytes(std::uint32_t& sum, std::span<const std::uint8_t> bytes) noexcept
+{
+    for (std::size_t index = 0; index + 1 < bytes.size(); index += 2)
+    {
+        sum += (static_cast<std::uint32_t>(bytes[index]) << 8U) | bytes[index + 1];
+    }
+    if ((bytes.size() & 1U) != 0U)
+    {
+        sum += static_cast<std::uint32_t>(bytes.back()) << 8U;
+    }
+}
+
+std::uint16_t ComputeIpv6UdpChecksum(std::span<const std::uint8_t> source,
+                                     std::span<const std::uint8_t> destination,
+                                     std::span<const std::uint8_t> udpSegment) noexcept
+{
+    std::uint32_t sum = 0;
+    AddChecksumBytes(sum, source);
+    AddChecksumBytes(sum, destination);
+    const std::uint32_t udpLength = static_cast<std::uint32_t>(udpSegment.size());
+    sum += (udpLength >> 16U) & 0xffffU;
+    sum += udpLength & 0xffffU;
+    sum += UdpProtocol;
+    AddChecksumBytes(sum, udpSegment);
+    while ((sum >> 16U) != 0U)
+    {
+        sum = (sum & 0xffffU) + (sum >> 16U);
+    }
+    const std::uint16_t checksum = static_cast<std::uint16_t>(~sum);
+    return checksum == 0U ? static_cast<std::uint16_t>(0xffffU) : checksum;
+}
+
+} // namespace
+
+Ipv6UdpDatagram::Ipv6UdpDatagram(IpAddress source,
+                                 IpAddress destination,
+                                 std::uint16_t sourcePort,
+                                 std::uint16_t destinationPort,
+                                 std::vector<std::uint8_t> payload)
+    : m_source(source),
+      m_destination(destination),
+      m_sourcePort(sourcePort),
+      m_destinationPort(destinationPort),
+      m_payload(std::move(payload))
+{
+}
+
+std::vector<std::uint8_t> Ipv6UdpDatagram::Build(const IpAddress& source,
+                                                 const IpAddress& destination,
+                                                 std::uint16_t sourcePort,
+                                                 std::uint16_t destinationPort,
+                                                 const std::vector<std::uint8_t>& payload)
+{
+    if (source.Family() != AddressFamily::Ipv6 || destination.Family() != AddressFamily::Ipv6)
+    {
+        return {};
+    }
+    const auto sourceBytes = source.Bytes();
+    const auto destinationBytes = destination.Bytes();
+    const std::size_t udpLength = UdpHeaderLength + payload.size();
+    std::vector<std::uint8_t> packet(Ipv6HeaderLength + udpLength);
+    packet[0] = 0x60;
+    packet[4] = static_cast<std::uint8_t>(udpLength >> 8U);
+    packet[5] = static_cast<std::uint8_t>(udpLength);
+    packet[6] = UdpProtocol;
+    packet[7] = 64;
+    std::copy(sourceBytes.begin(), sourceBytes.end(), packet.begin() + 8);
+    std::copy(destinationBytes.begin(), destinationBytes.end(), packet.begin() + 24);
+
+    packet[Ipv6HeaderLength + 0] = static_cast<std::uint8_t>(sourcePort >> 8U);
+    packet[Ipv6HeaderLength + 1] = static_cast<std::uint8_t>(sourcePort);
+    packet[Ipv6HeaderLength + 2] = static_cast<std::uint8_t>(destinationPort >> 8U);
+    packet[Ipv6HeaderLength + 3] = static_cast<std::uint8_t>(destinationPort);
+    packet[Ipv6HeaderLength + 4] = static_cast<std::uint8_t>(udpLength >> 8U);
+    packet[Ipv6HeaderLength + 5] = static_cast<std::uint8_t>(udpLength);
+    std::copy(payload.begin(), payload.end(), packet.begin() + Ipv6HeaderLength + UdpHeaderLength);
+
+    const std::uint16_t checksum = ComputeIpv6UdpChecksum(
+        sourceBytes,
+        destinationBytes,
+        std::span<const std::uint8_t>(packet).subspan(Ipv6HeaderLength));
+    packet[Ipv6HeaderLength + 6] = static_cast<std::uint8_t>(checksum >> 8U);
+    packet[Ipv6HeaderLength + 7] = static_cast<std::uint8_t>(checksum);
+    return packet;
+}
+
+std::optional<Ipv6UdpDatagram> Ipv6UdpDatagram::Parse(const std::vector<std::uint8_t>& packet)
+{
+    const auto envelope = ParseIpEnvelope(packet);
+    if (!envelope || envelope->Source.Family() != AddressFamily::Ipv6 ||
+        envelope->Fragmented || envelope->Protocol != UdpProtocol ||
+        packet.size() < envelope->PayloadOffset + UdpHeaderLength)
+    {
+        return std::nullopt;
+    }
+    const auto udpOffset = envelope->PayloadOffset;
+    const std::uint16_t udpLength = Read16(packet, udpOffset + 4);
+    if (udpLength < UdpHeaderLength || udpOffset + udpLength != packet.size())
+    {
+        return std::nullopt;
+    }
+    return Ipv6UdpDatagram(envelope->Source,
+                           envelope->Destination,
+                           Read16(packet, udpOffset),
+                           Read16(packet, udpOffset + 2),
+                           std::vector<std::uint8_t>(packet.begin() + udpOffset + UdpHeaderLength,
+                                                     packet.end()));
+}
+
+const IpAddress& Ipv6UdpDatagram::Source() const noexcept
+{
+    return m_source;
+}
+
+const IpAddress& Ipv6UdpDatagram::Destination() const noexcept
+{
+    return m_destination;
+}
+
+std::uint16_t Ipv6UdpDatagram::SourcePort() const noexcept
+{
+    return m_sourcePort;
+}
+
+std::uint16_t Ipv6UdpDatagram::DestinationPort() const noexcept
+{
+    return m_destinationPort;
+}
+
+const std::vector<std::uint8_t>& Ipv6UdpDatagram::Payload() const noexcept
+{
+    return m_payload;
+}
+
 } // namespace tailgate::net::packet

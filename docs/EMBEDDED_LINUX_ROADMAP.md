@@ -93,6 +93,11 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Workstream 11.2 (Zero-Dependency `health` & `metrics` CLI Subcommands + `RELOADING=1` Notify):** Added `tailgate health [--json]` (reads `/localapi/v0/health`, exits `0` when online / `1` when offline or unreachable) and `tailgate metrics` (prints `/localapi/v0/metrics` Prometheus exposition) across [Arguments.h](../include/tailgate/cli/Arguments.h), [Arguments.cpp](../src/cli/Arguments.cpp), [PlatformFrontend.h](../include/tailgate/PlatformFrontend.h), [Application.cpp](../src/cli/Application.cpp), and [Frontend.cpp](../src/platform/linux/Frontend.cpp) (which also emits `RELOADING=1` on `SIGUSR1`/LocalAPI reload reconnects), with CLI test coverage in [Given_Arguments.cpp](../tests/cli/Given_Arguments.cpp).
   - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, `lwIP`-free): **654/654** `ctest` (`6.33 s`, stripped `2,630,560` bytes); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **771/771** `ctest` (`6.42 s`, stripped `2,958,288` bytes); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **654/654** `ctest` (`6.34 s`, stripped `3,269,792` bytes / `3193 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
 
+- **Completed (`Phase 12 — Workstreams 12.1 & 12.2` / Tailnet IPv6 TSMP Ping & IPv6 MagicDNS Data Path):**
+  - **Workstream 12.1 (IPv6 TSMP Ping & CLI Tailnet IPv6 Targets):** Added native IPv6 TSMP framing in [Tsmp.h](../include/tailgate/net/packet/Tsmp.h) and [Tsmp.cpp](../src/core/net/packet/Tsmp.cpp), updated [TrackerImpl.cpp](../src/core/wgengine/ping/impl/TrackerImpl.cpp) to emit IPv6 TSMP probes for explicit IPv6 targets or IPv6-only peers, and extended `Frontend::PingOnce` and `ResolveTailnetPeerAddress` in [Frontend.cpp](../src/platform/linux/Frontend.cpp) for bracketed/raw IPv6 targets, `AF_INET6` fallback, and self IPv6 detection; added regression coverage in [Given_Tsmp.cpp](../tests/core/net/packet/Given_Tsmp.cpp) and [Given_PingTracker.cpp](../tests/core/wgengine/ping/Given_PingTracker.cpp).
+  - **Workstream 12.2 (IPv6 MagicDNS Service `[fd7a:115c:a1e0::53]:53`):** Added `Ipv6UdpDatagram` (with RFC 8200 pseudo-header checksum) in [Ip.h](../include/tailgate/net/packet/Ip.h) / [Ip.cpp](../src/core/net/packet/Ip.cpp), added `MagicDnsIpv6Address()` and unified IPv4/IPv6 query handling in [TailnetDns.h](../include/tailgate/net/dns/TailnetDns.h) / [TailnetDns.cpp](../src/core/net/dns/TailnetDns.cpp), and wired `[fd7a:115c:a1e0::53]:53` interception/forwarding/reply injection in [NodeRuntime.cpp](../src/core/ipn/ipnlocal/NodeRuntime.cpp) & [NodeHost.cpp](../src/platform/linux/NodeHost.cpp); added coverage in [Given_TailnetDns.cpp](../tests/core/net/dns/Given_TailnetDns.cpp) and [Given_NodeRuntime.cpp](../tests/core/ipn/ipnlocal/Given_NodeRuntime.cpp).
+  - **Verified measurements:** Minimal (`Ubuntu 26.04` / `GCC 15.2.0` / `-DTAILGATE_STATIC_LINKING=OFF`, `lwIP`-free): **657/657** `ctest` (`6.35 s`, stripped `2,634,656` bytes); Extended (`HAS_NETSTACK=ON`, `USERSPACE_NET`/`SSH`/`SERVE`/`FUNNEL`): **774/774** `ctest` (`6.42 s`, stripped `2,962,384` bytes); Static `x86_64-linux-musl` (`Bootlin GCC 13.3.0`, `lwIP`-free, `-DTAILGATE_STATIC_LINKING=ON`): **657/657** `ctest` (`6.33 s`, stripped `3,273,888` bytes / `3197 KiB` within [check-size-budget.sh](../scripts/check-size-budget.sh) `4 MiB` gate).
+
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Pre-Phase 1 Cleanup** | Remove UWP frontend, tests, packaging, and CI | **Completed** |
@@ -107,6 +112,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 9** | Dual-stack IPv6 underlay & `ipv6` interop | **Implemented** *(Ubuntu 26.04 unit tests passed; Docker interop CI pending)* |
 | **Phase 10** | `lwIP`-free minimal build, LocalAPI metrics & static musl verification | **Completed** *(Workstreams 10.1 & 10.2 Verified)* |
 | **Phase 11** | Dual-stack DNS forwarding, `health`/`metrics` CLI & `RELOADING=1` | **Completed** *(Workstreams 11.1 & 11.2 Verified)* |
+| **Phase 12** | Tailnet IPv6 TSMP ping & `[fd7a:115c:a1e0::53]:53` MagicDNS | **Completed** *(Workstreams 12.1 & 12.2 Verified)* |
 
 ---
 
@@ -314,6 +320,7 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1–9** | Production client + dual-stack IPv6 underlay | **Implemented** | `zstd` *(zero new deps in Phases 2–9)* | `Expat`, `Zint`, `Boost` (`netstack` kept only if userspace net/Taildrive enabled; `lwipcore` still linked by `wireguard-lwip`) |
 | **Phase 1–10** | `lwIP`-free minimal build + LocalAPI metrics & static musl check | **Completed** | `zstd` *(zero new deps in Phases 2–10)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 | **Phase 1–11** | Dual-stack DNS forwarding + `health`/`metrics` CLI & `RELOADING=1` | **Completed** | `zstd` *(zero new deps in Phases 2–11)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
+| **Phase 1–12** | Tailnet IPv6 TSMP ping + IPv6 MagicDNS service path | **Completed** | `zstd` *(zero new deps in Phases 2–12)* | `lwIP` (`lwipcore`), `Expat`, `Zint`, `Boost` *(all pruned in minimal build; `netstack`/`lwIP` kept only when userspace net or Taildrive enabled)* |
 
 ### Verification Criteria
 

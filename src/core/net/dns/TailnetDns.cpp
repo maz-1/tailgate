@@ -11,6 +11,7 @@
 #include <tailgate/base/Strings.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/dns/Dns.h>
+#include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
 
 namespace tailgate::net::dns
@@ -322,20 +323,16 @@ std::vector<std::uint8_t> BuildDnsResponse(const std::vector<std::uint8_t>& quer
     return response;
 }
 
-} // namespace
-
 std::optional<std::vector<std::uint8_t>>
-TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
-                          const std::vector<std::uint8_t>& request)
+EvaluateTailnetDnsPayload(const tailgate::types::netmap::NetworkConfig& config,
+                          const std::vector<std::uint8_t>& udpPayload)
 {
-    const std::optional<Ipv4UdpDatagram> datagram = Ipv4UdpDatagram::Parse(request);
-    if (!datagram || datagram->Destination() != MagicDnsIpv4Address ||
-        datagram->DestinationPort() != DnsPort || datagram->Payload().size() < DnsHeaderSize)
+    if (udpPayload.size() < DnsHeaderSize)
     {
         return std::nullopt;
     }
-    const std::uint16_t flags = Read16(datagram->Payload(), 2);
-    const std::optional<DnsQuestion> question = ParseQuestion(datagram->Payload());
+    const std::uint16_t flags = Read16(udpPayload, 2);
+    const std::optional<DnsQuestion> question = ParseQuestion(udpPayload);
     if ((flags & (DnsQueryResponseFlag | DnsOpcodeMask)) != 0 || !question)
     {
         return std::nullopt;
@@ -375,10 +372,57 @@ TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
             responseCode = DnsResponseCodeNameError;
         }
     }
-    const std::vector<std::uint8_t> dnsResponse =
-        BuildDnsResponse(datagram->Payload(), *question, ipv4, ipv6, responseCode);
-    return Ipv4UdpDatagram::Build(
-        MagicDnsIpv4Address, datagram->Source(), DnsPort, datagram->SourcePort(), dnsResponse);
+    return BuildDnsResponse(udpPayload, *question, ipv4, ipv6, responseCode);
+}
+
+} // namespace
+
+const tailgate::net::IpAddress& MagicDnsIpv6Address() noexcept
+{
+    static const tailgate::net::IpAddress kAddress =
+        *tailgate::net::IpAddress::TryParse("fd7a:115c:a1e0::53");
+    return kAddress;
+}
+
+std::optional<std::vector<std::uint8_t>>
+TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
+                          const std::vector<std::uint8_t>& request)
+{
+    if (const std::optional<Ipv4UdpDatagram> datagram = Ipv4UdpDatagram::Parse(request))
+    {
+        if (datagram->Destination() != MagicDnsIpv4Address ||
+            datagram->DestinationPort() != DnsPort)
+        {
+            return std::nullopt;
+        }
+        const auto dnsResponse = EvaluateTailnetDnsPayload(config, datagram->Payload());
+        if (!dnsResponse)
+        {
+            return std::nullopt;
+        }
+        return Ipv4UdpDatagram::Build(
+            MagicDnsIpv4Address, datagram->Source(), DnsPort, datagram->SourcePort(), *dnsResponse);
+    }
+    if (const std::optional<tailgate::net::packet::Ipv6UdpDatagram> datagram =
+            tailgate::net::packet::Ipv6UdpDatagram::Parse(request))
+    {
+        if (datagram->Destination() != MagicDnsIpv6Address() ||
+            datagram->DestinationPort() != DnsPort)
+        {
+            return std::nullopt;
+        }
+        const auto dnsResponse = EvaluateTailnetDnsPayload(config, datagram->Payload());
+        if (!dnsResponse)
+        {
+            return std::nullopt;
+        }
+        return tailgate::net::packet::Ipv6UdpDatagram::Build(MagicDnsIpv6Address(),
+                                                             datagram->Source(),
+                                                             DnsPort,
+                                                             datagram->SourcePort(),
+                                                             *dnsResponse);
+    }
+    return std::nullopt;
 }
 
 } // namespace tailgate::net::dns

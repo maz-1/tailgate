@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <tailgate/net/dns/TailnetDns.h>
+#include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/net/packet/Tsmp.h>
 
@@ -36,6 +37,41 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
                                    std::vector<HostDnsQuery>* forwardedDns,
                                    base::TimeProvider::TimePoint now)
 {
+    const auto dispatchMagicDns = [&](const net::Endpoint& client,
+                                      std::span<const std::uint8_t> queryPayload)
+    {
+        if (auto response = net::dns::TailnetDnsResponse::Build(m_network, packet))
+        {
+            if (forwardedDns != nullptr)
+            {
+                constexpr std::uint8_t DnsResponseCodeRefused = 5;
+                std::optional<std::vector<std::uint8_t>> responsePayload;
+                if (client.Family() == net::AddressFamily::Ipv6)
+                {
+                    if (const auto parsed = net::packet::Ipv6UdpDatagram::Parse(*response))
+                    {
+                        responsePayload = parsed->Payload();
+                    }
+                }
+                else if (const auto parsed = net::packet::Ipv4UdpDatagram::Parse(*response))
+                {
+                    responsePayload = parsed->Payload();
+                }
+                if (responsePayload && responsePayload->size() >= 4 &&
+                    ((*responsePayload)[3] & 0x0fU) == DnsResponseCodeRefused)
+                {
+                    forwardedDns->push_back(HostDnsQuery{
+                        .Client = client,
+                        .Payload = std::vector<std::uint8_t>(queryPayload.begin(),
+                                                            queryPayload.end()),
+                    });
+                    return;
+                }
+            }
+            (void)delivery.Host(std::move(*response));
+        }
+    };
+
     if (const auto query = net::packet::Ipv4UdpDatagram::Parse(packet);
         query && query->Destination() == net::dns::MagicDnsIpv4Address &&
         query->DestinationPort() == net::dns::DnsPort)
@@ -43,24 +79,22 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
         const auto self = net::Ipv4Address::TryParse(m_network.SelfAddress());
         if (self && query->Source() == self->HostOrder())
         {
-            if (auto response = net::dns::TailnetDnsResponse::Build(m_network, packet))
+            dispatchMagicDns(net::Endpoint(*self, query->SourcePort()), query->Payload());
+        }
+        return;
+    }
+    if (const auto queryV6 = net::packet::Ipv6UdpDatagram::Parse(packet);
+        queryV6 && queryV6->Destination() == net::dns::MagicDnsIpv6Address() &&
+        queryV6->DestinationPort() == net::dns::DnsPort)
+    {
+        for (const std::string& candidate : m_network.SelfAddresses())
+        {
+            if (const auto parsed = net::IpAddress::TryParse(candidate);
+                parsed && *parsed == queryV6->Source())
             {
-                if (forwardedDns != nullptr)
-                {
-                    constexpr std::uint8_t DnsResponseCodeRefused = 5;
-                    const auto parsedResponse = net::packet::Ipv4UdpDatagram::Parse(*response);
-                    if (parsedResponse && parsedResponse->Payload().size() >= 4 &&
-                        (parsedResponse->Payload()[3] & 0x0fU) == DnsResponseCodeRefused)
-                    {
-                        forwardedDns->push_back(HostDnsQuery{
-                            .Client = net::Endpoint(*self, query->SourcePort()),
-                            .Payload = std::vector<std::uint8_t>(query->Payload().begin(),
-                                                                query->Payload().end()),
-                        });
-                        return;
-                    }
-                }
-                (void)delivery.Host(std::move(*response));
+                dispatchMagicDns(net::Endpoint(queryV6->Source(), queryV6->SourcePort()),
+                                 queryV6->Payload());
+                break;
             }
         }
         return;

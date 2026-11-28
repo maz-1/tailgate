@@ -231,6 +231,53 @@ TEST(Given_PingTracker, When_PeerNodeKeyIsInvalid_Then_ProbeIsRejected)
     EXPECT_FALSE(result.Outbound.has_value());
 }
 
+TEST(Given_PingTracker, When_TsmpTargetIsIpv6_Then_Ipv6TsmpPongCompletes)
+{
+    Subject subject;
+    const tailgate::crypto::Bytes32 localNodeKey = tailgate::crypto::GeneratePrivateKey();
+    const tailgate::crypto::Bytes32 remoteNodeKey = tailgate::crypto::GeneratePrivateKey();
+    tailgate::disco::Disco localDisco(tailgate::crypto::GeneratePrivateKey(), localNodeKey);
+    tailgate::disco::Disco remoteDisco(tailgate::crypto::GeneratePrivateKey(), remoteNodeKey);
+
+    tailgate::types::netmap::PeerConfig peer;
+    peer.Name("peer6.example.ts.net.");
+    peer.Addresses({"fd7a:115c:a1e0::2"});
+    peer.Key(KeyText("nodekey:", remoteNodeKey));
+    peer.DiscoKey(KeyText("discokey:", remoteDisco.PublicKey()));
+    peer.DerpRegion(1);
+    peer.DerpCode("nyc");
+
+    tailgate::types::netmap::NetworkConfig network;
+    network.SelfAddresses({"fd7a:115c:a1e0::1"});
+    network.Peers({std::move(peer)});
+
+    constexpr auto Started = tailgate::wgengine::ping::Tracker::TimePoint(std::chrono::seconds(4));
+    const tailgate::wgengine::ping::Request request{
+        .Id = RequestId + 1,
+        .Target = "fd7a:115c:a1e0::2",
+        .PingMode = tailgate::wgengine::ping::Mode::Tsmp,
+        .Timeout = std::chrono::seconds(5),
+        .Relay = {},
+    };
+    const tailgate::wgengine::ping::StartResult started =
+        subject.Tracker->Start(request, network, ProbeBuilder(localDisco), Started);
+    ASSERT_TRUE(started.Outbound.has_value());
+    EXPECT_EQ(started.Outbound->Payload[0] >> 4U, 6);
+
+    const auto pongPacket =
+        tailgate::net::packet::TsmpPacket::BuildPong(started.Outbound->Payload, 41112);
+    ASSERT_TRUE(pongPacket.has_value());
+    const auto pong = tailgate::net::packet::TsmpPacket::ParsePong(*pongPacket);
+    ASSERT_TRUE(pong.has_value());
+
+    const auto result = subject.Tracker->CompleteTsmp(
+        pong->Token(), pong->PeerApiPort(), Started + std::chrono::milliseconds(7));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(result->Responded);
+    EXPECT_EQ(result->PeerAddress, "fd7a:115c:a1e0::2");
+    EXPECT_EQ(result->PeerApiPort, 41112);
+}
+
 TEST(Given_PingTracker, When_PeerDoesNotExist_Then_NoProbeIsTracked)
 {
     Subject subject;

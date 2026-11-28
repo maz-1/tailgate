@@ -9,6 +9,7 @@
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/dns/Dns.h>
 #include <tailgate/net/dns/TailnetDns.h>
+#include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/netmap/NetworkMap.h>
 
@@ -173,4 +174,39 @@ TEST(Given_TailnetDns, When_PeerNameIsOutsideLocalMagicDnsDomain_Then_ExactNameI
     EXPECT_TRUE(result.HasResponse);
     EXPECT_EQ(result.ResponseCode, 0);
     EXPECT_EQ(result.Addresses, (std::vector<std::string>{"100.64.0.3"}));
+}
+
+TEST(Given_TailnetDns, When_QueryArrivesOverIpv6MagicDns_Then_Ipv6UdpResponseIsReturned)
+{
+    tailgate::types::netmap::NetworkConfig config = TestConfig();
+    config.SelfAddresses({"100.64.0.1", "fd7a:115c:a1e0::1"});
+    tailgate::types::netmap::PeerConfig peer6;
+    peer6.Name("node6.example.ts.net.");
+    peer6.Address("100.64.0.9");
+    peer6.Addresses({"100.64.0.9", "fd7a:115c:a1e0::9"});
+    config.Peers({std::move(peer6)});
+
+    const auto client6 = *tailgate::net::IpAddress::TryParse("fd7a:115c:a1e0::1");
+    const std::vector<std::uint8_t> query =
+        tailgate::net::dns::DnsQuery::Build("node6.example.ts.net", TransactionId);
+    const std::vector<std::uint8_t> request = tailgate::net::packet::Ipv6UdpDatagram::Build(
+        client6,
+        tailgate::net::dns::MagicDnsIpv6Address(),
+        ClientPort,
+        tailgate::net::dns::DnsPort,
+        query);
+
+    const std::optional<std::vector<std::uint8_t>> response =
+        tailgate::net::dns::TailnetDnsResponse::Build(config, request);
+    ASSERT_TRUE(response.has_value());
+    const auto datagram = tailgate::net::packet::Ipv6UdpDatagram::Parse(*response);
+    ASSERT_TRUE(datagram.has_value());
+    EXPECT_EQ(datagram->Source(), tailgate::net::dns::MagicDnsIpv6Address());
+    EXPECT_EQ(datagram->Destination(), client6);
+    EXPECT_EQ(datagram->SourcePort(), tailgate::net::dns::DnsPort);
+    EXPECT_EQ(datagram->DestinationPort(), ClientPort);
+
+    const tailgate::net::dns::DnsAnswer answer = tailgate::net::dns::DnsAnswer::Parse(
+        datagram->Payload(), TransactionId, "node6.example.ts.net");
+    EXPECT_EQ(answer.Addresses(), (std::vector<std::string>{"100.64.0.9"}));
 }
