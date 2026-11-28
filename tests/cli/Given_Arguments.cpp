@@ -580,3 +580,45 @@ TEST(Given_Arguments, When_ParsingSshCommand_Then_UserHostCommandAndProxyArePars
     EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"ssh", "@web"}),
                  tailgate::cli::ArgumentError);
 }
+
+TEST(Given_Arguments, When_InvokedAsTailscaledOrDropInFlags_Then_GoClientOptionsAreAccepted)
+{
+    EXPECT_TRUE(tailgate::cli::Arguments::IsDaemonBinaryName("tailscaled"));
+    EXPECT_TRUE(tailgate::cli::Arguments::IsDaemonBinaryName("/usr/sbin/tailscaled"));
+    EXPECT_FALSE(tailgate::cli::Arguments::IsDaemonBinaryName("/usr/bin/tailscale"));
+    EXPECT_FALSE(tailgate::cli::Arguments::IsDaemonBinaryName("/usr/bin/tailgate"));
+
+    const auto daemonDefault = tailgate::cli::Arguments::Parse(
+        {"--state=/var/lib/tailscale/tailscaled.state",
+         "--socket=/var/run/tailscale/tailscaled.sock",
+         "--port=41641",
+         "--no-logs-no-support"},
+        true);
+    EXPECT_EQ(daemonDefault.SelectedCommand, tailgate::cli::Command::Daemon);
+    EXPECT_EQ(daemonDefault.Global.State, "/var/lib/tailscale/tailscaled.state");
+    EXPECT_EQ(daemonDefault.Global.SocketPath, "/var/run/tailscale/tailscaled.sock");
+    EXPECT_EQ(daemonDefault.Global.Port, 41641);
+
+    const auto daemonVersion = tailgate::cli::Arguments::Parse({"--version"}, true);
+    EXPECT_EQ(daemonVersion.SelectedCommand, tailgate::cli::Command::Version);
+
+    const auto daemonCleanup = tailgate::cli::Arguments::Parse({"--cleanup"}, true);
+    EXPECT_EQ(daemonCleanup.SelectedCommand, tailgate::cli::Command::Cleanup);
+
+    const auto loginCmd = tailgate::cli::Arguments::Parse(
+        {"login", "--accept-dns=false", "--timeout=10m", "--qr"});
+    EXPECT_EQ(loginCmd.SelectedCommand, tailgate::cli::Command::Login);
+    EXPECT_TRUE(loginCmd.Up.AcceptDnsSet);
+    EXPECT_FALSE(loginCmd.Up.AcceptDns);
+    EXPECT_EQ(loginCmd.Up.TimeoutSeconds, 600);
+    EXPECT_TRUE(loginCmd.Up.Qr);
+
+    const auto upTimeout = tailgate::cli::Arguments::Parse({"up", "--timeout=1h30m"});
+    EXPECT_EQ(upTimeout.SelectedCommand, tailgate::cli::Command::Up);
+    EXPECT_EQ(upTimeout.Up.TimeoutSeconds, 5400);
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"login", "--timeout=bad"}),
+                 tailgate::cli::ArgumentError);
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"--port=70000"}, true),
+                 tailgate::cli::ArgumentError);
+}

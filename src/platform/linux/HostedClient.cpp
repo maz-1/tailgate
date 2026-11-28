@@ -192,7 +192,9 @@ void RunHostedClient(const std::string& url,
          .ExitNodeAllowLanAccess = exitNodeAllowLanAccess},
         {.Name = proxyRuntime.TunInterface,
          .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::Tun).Token()},
-        {.BindEndpoint = {},
+        {.BindEndpoint = proxyRuntime.Port != 0
+                             ? tailgate::net::Endpoint(tailgate::net::Ipv4Address{}, proxyRuntime.Port)
+                             : tailgate::net::Endpoint{},
          .NetworkInterface = underlayInterface,
          .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
         std::nullopt,

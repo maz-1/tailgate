@@ -96,6 +96,91 @@ int ParseTcpUrlPort(const std::string& value)
     return port;
 }
 
+int ParseDurationSeconds(std::string_view raw)
+{
+    if (raw.empty())
+    {
+        throw ArgumentError("--timeout requires a non-empty duration");
+    }
+    bool allDigits = true;
+    for (const char ch : raw)
+    {
+        if (!std::isdigit(static_cast<unsigned char>(ch)))
+        {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits)
+    {
+        long long seconds = 0;
+        const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), seconds);
+        if (ec != std::errc{} || ptr != raw.data() + raw.size() || seconds < 0 ||
+            seconds > 86400LL * 365)
+        {
+            throw ArgumentError(std::format("Invalid --timeout duration: '{}'", raw));
+        }
+        return static_cast<int>(seconds);
+    }
+
+    long long totalSeconds = 0;
+    std::size_t pos = 0;
+    while (pos < raw.size())
+    {
+        std::size_t numEnd = pos;
+        while (numEnd < raw.size() && std::isdigit(static_cast<unsigned char>(raw[numEnd])))
+        {
+            ++numEnd;
+        }
+        if (numEnd == pos || numEnd == raw.size())
+        {
+            throw ArgumentError(std::format("Invalid --timeout duration: '{}'", raw));
+        }
+        long long value = 0;
+        const auto [ptr, ec] = std::from_chars(raw.data() + pos, raw.data() + numEnd, value);
+        if (ec != std::errc{} || ptr != raw.data() + numEnd)
+        {
+            throw ArgumentError(std::format("Invalid --timeout duration: '{}'", raw));
+        }
+        if (raw.substr(numEnd, 2) == "ms")
+        {
+            const long long addSeconds = (value + 999) / 1000;
+            if (addSeconds > 86400LL * 365 - totalSeconds)
+            {
+                throw ArgumentError(std::format("Timeout duration '{}' is too large", raw));
+            }
+            totalSeconds += addSeconds;
+            pos = numEnd + 2;
+            continue;
+        }
+        long long multiplier = 0;
+        switch (raw[numEnd])
+        {
+        case 's':
+            multiplier = 1;
+            break;
+        case 'm':
+            multiplier = 60;
+            break;
+        case 'h':
+            multiplier = 3600;
+            break;
+        case 'd':
+            multiplier = 86400;
+            break;
+        default:
+            throw ArgumentError(std::format("Invalid --timeout duration unit in '{}'", raw));
+        }
+        if (value > (86400LL * 365 - totalSeconds) / multiplier)
+        {
+            throw ArgumentError(std::format("Timeout duration '{}' is too large", raw));
+        }
+        totalSeconds += value * multiplier;
+        pos = numEnd + 1;
+    }
+    return static_cast<int>(totalSeconds);
+}
+
 std::string ValidateTailgateUrl(std::string& value)
 {
     if (value.empty() || value.rfind("https://", 0) == 0)
@@ -331,6 +416,7 @@ void RegisterSessionFlags(CLI::App* command,
 struct ParserScratch
 {
     SessionFlagsScratch UpScratch;
+    SessionFlagsScratch LoginScratch;
     SessionFlagsScratch DaemonScratch;
     bool SetShieldsUp = false;
     std::string SetAdvertiseTagsRaw;
@@ -341,8 +427,10 @@ struct ParserScratch
     bool SetExitNodeAllowLanAccess = false;
     bool SetSsh = false;
     std::string CertMinValidityRaw = "720h";
+    std::string TimeoutRaw;
     std::string SshTargetRaw;
     std::vector<std::string> SshCommandArgs;
+    bool NoLogsNoSupport = false;
 };
 
 void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
@@ -383,6 +471,13 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
     app.add_option("--outbound-http-proxy-listen",
                    result.Global.OutboundHttpProxyListen,
                    "Outbound HTTP proxy listen address (e.g. localhost:1056 or :1056)");
+    app.add_option("--port",
+                   result.Global.Port,
+                   "UDP port to listen on for WireGuard/peer traffic (0 = ephemeral)")
+        ->check(CLI::Range(0, 65535));
+    app.add_flag("--no-logs-no-support",
+                 scratch.NoLogsNoSupport,
+                 "Compatibility flag (no remote telemetry is sent)");
 
     CLI::App* up = app.add_subcommand(
         "up",
@@ -400,13 +495,34 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
     up->add_flag("--foreground",
                  result.Up.Foreground,
                  "Run the daemon in the foreground without forking");
+    up->add_option("--timeout",
+                   scratch.TimeoutRaw,
+                   "Maximum time to wait for connection (e.g. 10m, 30s)");
     RegisterSessionFlags(up, result.Up, result, scratch.UpScratch, Command::Up, false);
+
+    CLI::App* login = app.add_subcommand("login", "Log in to a Tailscale account");
+    login->usage("tailgate login [flags]");
+    login->add_flag("--qr", result.Up.Qr, "show QR code for login URLs");
+    login->add_option("--qr-format", result.Up.QrFormat, "QR code formatting")
+        ->check(CLI::IsMember({"auto", "ascii", "large", "small"}));
+    login->add_option("--timeout",
+                      scratch.TimeoutRaw,
+                      "Maximum time to wait for login completion (e.g. 10m, 30s)");
+    RegisterSessionFlags(login, result.Up, result, scratch.LoginScratch, Command::Login, false);
 
     CLI::App* daemon = app.add_subcommand(
         "daemon",
         "Run Tailgate in the foreground for init systems and service managers");
     daemon->usage("tailgate daemon [flags]");
     RegisterSessionFlags(daemon, result.Up, result, scratch.DaemonScratch, Command::Daemon, true);
+
+    CLI::App* cleanup =
+        app.add_subcommand("cleanup", "Clean up system resolver and runtime state");
+    cleanup->callback(
+        [&result]()
+        {
+            result.SelectedCommand = Command::Cleanup;
+        });
 
     CLI::App* down = app.add_subcommand("down", "Disconnect from Tailscale");
     down->usage("tailgate down");
@@ -845,19 +961,79 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
 
 } // namespace
 
-Arguments Arguments::Parse(const std::vector<std::string>& arguments)
+bool Arguments::IsDaemonBinaryName(std::string_view executablePath) noexcept
+{
+    const std::size_t slash = executablePath.find_last_of("/\\");
+    const std::string_view base =
+        slash == std::string_view::npos ? executablePath : executablePath.substr(slash + 1);
+    return base == "tailscaled";
+}
+
+Arguments Arguments::Parse(const std::vector<std::string>& arguments, bool daemonBinary)
 {
     Arguments result;
     ParserScratch scratch;
     CLI::App app;
     Configure(app, result, scratch);
 
+    std::vector<std::string> preprocessed;
+    preprocessed.reserve(arguments.size() + 1);
+    bool translatedTopFlag = false;
+    bool hasSubcommandOrHelp = false;
+    bool expectGlobalVal = false;
+    for (const std::string& arg : arguments)
+    {
+        if (expectGlobalVal)
+        {
+            expectGlobalVal = false;
+            preprocessed.push_back(arg);
+            continue;
+        }
+        if (!hasSubcommandOrHelp && !translatedTopFlag)
+        {
+            if (arg == "--version")
+            {
+                preprocessed.emplace_back("version");
+                translatedTopFlag = true;
+                hasSubcommandOrHelp = true;
+                continue;
+            }
+            if (arg == "--cleanup")
+            {
+                preprocessed.emplace_back("cleanup");
+                translatedTopFlag = true;
+                hasSubcommandOrHelp = true;
+                continue;
+            }
+            if (arg == "-h" || arg == "--help")
+            {
+                hasSubcommandOrHelp = true;
+            }
+            else if (arg == "--statedir" || arg == "--rundir" || arg == "--socket" ||
+                     arg == "--state" || arg == "--ca-bundle" || arg == "--udp-buffer-kb" ||
+                     arg == "--tun" || arg == "--socks5-server" ||
+                     arg == "--outbound-http-proxy-listen" || arg == "--port")
+            {
+                expectGlobalVal = true;
+            }
+            else if (!arg.starts_with('-'))
+            {
+                hasSubcommandOrHelp = true;
+            }
+        }
+        preprocessed.push_back(arg);
+    }
+    if (daemonBinary && !hasSubcommandOrHelp && !expectGlobalVal)
+    {
+        preprocessed.emplace_back("daemon");
+    }
+
     std::vector<std::string> storage{"tailgate"};
     bool seenSshSubcommand = false;
     bool sshExpectSocksValue = false;
     bool sshTargetSeen = false;
     bool sshInjectedDashDash = false;
-    for (const std::string& argument : arguments)
+    for (const std::string& argument : preprocessed)
     {
         if (seenSshSubcommand && !sshInjectedDashDash)
         {
@@ -936,7 +1112,12 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments)
     try
     {
         app.parse(static_cast<int>(argv.size()), argv.data());
-        if (result.SelectedCommand == Command::Up || result.SelectedCommand == Command::Daemon)
+        if (!scratch.TimeoutRaw.empty())
+        {
+            result.Up.TimeoutSeconds = ParseDurationSeconds(scratch.TimeoutRaw);
+        }
+        if (result.SelectedCommand == Command::Up || result.SelectedCommand == Command::Login ||
+            result.SelectedCommand == Command::Daemon)
         {
             NormalizeTailgateUrl(result.Up.TailgateUrl);
         }

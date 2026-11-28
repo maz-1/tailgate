@@ -34,6 +34,7 @@ struct ProxyRuntimeConfig
     std::string TunInterface = "tailgate0";
     std::string Socks5Server;
     std::string OutboundHttpProxyListen;
+    std::uint16_t Port = 0;
 };
 
 struct IdentityState

@@ -127,7 +127,9 @@ void RunDirectConnection(const std::string& authKey,
     const auto sharedEndpoint = tailgate::wgengine::magicsock::Bind(
         connection,
         tailgate::types::nettype::UdpSocketOptions{
-            .BindEndpoint = {},
+            .BindEndpoint = proxyRuntime.Port != 0
+                                ? tailgate::net::Endpoint(tailgate::net::Ipv4Address{}, proxyRuntime.Port)
+                                : tailgate::net::Endpoint{},
             .NetworkInterface = underlayInterface,
             .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token(),
         },

@@ -83,12 +83,14 @@ void PrintStatusJson(const Status& status, bool activeOnly)
                          {"Online", status.Online},
                          {"ShieldsUp", status.ShieldsUp},
                          {"NodeId", status.NodeId},
-                         {"TailscaleIPs", std::move(selfIps)},
+                         {"TailscaleIPs", selfIps},
                          {"Domain", status.Domain},
+                         {"CurrentTailnet", {{"Name", status.Domain}}},
                          {"Self",
                           {{"NodeId", status.NodeId},
                            {"HostName", status.Hostname},
                            {"DnsName", status.DnsName},
+                           {"TailscaleIPs", selfIps},
                            {"Owner", status.Owner},
                            {"Key", status.Key},
                            {"OS", status.OperatingSystem},
@@ -798,18 +800,20 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
 {
     try
     {
+        const bool daemonBinary =
+            argc > 0 && argv[0] != nullptr && cli::Arguments::IsDaemonBinaryName(argv[0]);
         std::vector<std::string> rawArguments;
         for (int index = 1; index < argc; ++index)
         {
             rawArguments.emplace_back(argv[index]);
         }
-        if (rawArguments.empty())
+        if (rawArguments.empty() && !daemonBinary)
         {
             std::cout << cli::Arguments::HelpText();
             return 0;
         }
 
-        const cli::Arguments arguments = cli::Arguments::Parse(rawArguments);
+        const cli::Arguments arguments = cli::Arguments::Parse(rawArguments, daemonBinary);
         if (arguments.SelectedCommand != cli::Command::Help)
         {
             frontend.Configure(arguments.Global);
@@ -825,8 +829,12 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             }
             return 0;
         }
+        case cli::Command::Login:
+            return frontend.Login(arguments.Up);
         case cli::Command::Daemon:
             return frontend.Daemon(arguments.Up);
+        case cli::Command::Cleanup:
+            return frontend.Cleanup();
         case cli::Command::Down:
             return frontend.Down();
         case cli::Command::Logout:

@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "State.h"
 
@@ -416,9 +417,17 @@ TEST(Given_State, When_DaemonStatusHasCertDomains_Then_JsonRoundTrips)
     tailgate::linux_frontend::DaemonStatus status;
     status.ProcessId = 4242;
     status.Online = true;
+    status.Hostname = "nanokvm";
+    status.Domain = "tail1234.ts.net";
+    status.Addresses = {"100.64.0.10", "fd7a:115c:a1e0::10"};
     status.CertDomains = {"node.example.ts.net", "alias.example.ts.net"};
 
     const std::string json = tailgate::linux_frontend::EncodeDaemonStatusJson(status);
+    const nlohmann::json parsed = nlohmann::json::parse(json);
+    EXPECT_EQ(parsed["CurrentTailnet"]["Name"], "tail1234.ts.net");
+    ASSERT_TRUE(parsed["Self"]["TailscaleIPs"].is_array());
+    EXPECT_EQ(parsed["Self"]["TailscaleIPs"],
+              (nlohmann::json::array({"100.64.0.10", "fd7a:115c:a1e0::10"})));
     const std::optional<tailgate::linux_frontend::DaemonStatus> decoded =
         tailgate::linux_frontend::DecodeDaemonStatusJson(json);
     ASSERT_TRUE(decoded.has_value());

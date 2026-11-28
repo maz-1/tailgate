@@ -12,7 +12,9 @@ namespace tailgate::cli
 enum class Command
 {
     Up,
+    Login,
     Daemon,
+    Cleanup,
     Down,
     Logout,
     Status,
@@ -47,6 +49,7 @@ struct GlobalOptions
     std::string Tun;
     std::string Socks5Server;
     std::string OutboundHttpProxyListen;
+    std::uint16_t Port = 0;
 };
 
 struct UpOptions
@@ -69,6 +72,7 @@ struct UpOptions
     bool Reset = false;
     bool Qr = false;
     bool Foreground = false;
+    int TimeoutSeconds = 0;
     bool HostnameSet = false;
     bool AcceptDnsSet = false;
     bool ExitNodeSet = false;
@@ -229,7 +233,9 @@ struct Arguments
     SshOptions Ssh;
     std::string HelpOutput;
 
-    [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);
+    [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments,
+                                         bool daemonBinary = false);
+    [[nodiscard]] static bool IsDaemonBinaryName(std::string_view executablePath) noexcept;
     [[nodiscard]] static std::string HelpText();
 };
 

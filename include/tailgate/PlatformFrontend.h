@@ -67,7 +67,9 @@ public:
     virtual ~IPlatformFrontend() = default;
     virtual void Configure(const cli::GlobalOptions& options) = 0;
     virtual UpResult Up(const cli::UpOptions& options) = 0;
+    virtual int Login(const cli::UpOptions& options) = 0;
     virtual int Daemon(const cli::UpOptions& options) = 0;
+    virtual int Cleanup() = 0;
     virtual int Down() = 0;
     virtual int Logout() = 0;
     virtual int Set(const cli::SetOptions& options) = 0;

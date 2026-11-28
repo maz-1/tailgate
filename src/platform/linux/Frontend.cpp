@@ -188,7 +188,8 @@ WaitForDaemonReload(pid_t pid, const std::string& ignoredError = {}, bool interr
         {
             throw std::runtime_error(latest.Error);
         }
-        if (latest.Online)
+        if (latest.Online || !latest.AuthorizationUrl.empty() ||
+            latest.BackendState == "NeedsLogin" || latest.BackendState == "NeedsMachineAuth")
         {
             return latest;
         }
@@ -1000,15 +1001,27 @@ public:
         if (!options.StateDir.empty() || !options.RunDir.empty() || !options.SocketPath.empty() ||
             !options.State.empty())
         {
-            if (!options.State.empty() && options.State != "mem:")
+            std::string resolvedStateDir = options.StateDir;
+            const bool memState = options.State == "mem:";
+            if (!memState && !options.State.empty() && resolvedStateDir.empty())
             {
-                throw std::runtime_error("unsupported --state value: " + options.State);
+                std::error_code ec;
+                if (std::filesystem::is_directory(options.State, ec))
+                {
+                    resolvedStateDir = options.State;
+                }
+                else
+                {
+                    const std::filesystem::path parent =
+                        std::filesystem::path(options.State).parent_path();
+                    resolvedStateDir = parent.empty() ? std::string(".") : parent.string();
+                }
             }
             tailgate::linux_frontend::ConfigureStorage(tailgate::linux_frontend::StorageConfig{
-                .StateDir = options.StateDir,
+                .StateDir = resolvedStateDir,
                 .RunDir = options.RunDir,
                 .SocketPath = options.SocketPath,
-                .MemoryState = options.State == "mem:",
+                .MemoryState = memState,
             });
         }
         if (!options.CaBundle.empty())
@@ -1020,7 +1033,7 @@ public:
             tailgate::linux_frontend::SetUdpSocketBufferKilobytes(*options.UdpBufferKb);
         }
         if (!options.Tun.empty() || !options.Socks5Server.empty() ||
-            !options.OutboundHttpProxyListen.empty())
+            !options.OutboundHttpProxyListen.empty() || options.Port != 0)
         {
 #if !TAILGATE_ENABLE_USERSPACE_NET
             if (options.Tun == "userspace-networking" || !options.Socks5Server.empty() ||
@@ -1035,6 +1048,7 @@ public:
                 .TunInterface = options.Tun.empty() ? std::string{"tailgate0"} : options.Tun,
                 .Socks5Server = options.Socks5Server,
                 .OutboundHttpProxyListen = options.OutboundHttpProxyListen,
+                .Port = options.Port,
             });
         }
     }
@@ -1044,11 +1058,81 @@ public:
         return RunUp(options);
     }
 
+    int Login(const cli::UpOptions& options) override
+    {
+        const auto currentSettings = tailgate::linux_frontend::ReadSettings().value_or(
+            tailgate::linux_frontend::SettingsState{});
+        const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
+        if (!existing || !tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
+        {
+            const UpResult result = RunUp(options);
+            return result.Ready ? 0 : 1;
+        }
+        if (existing->Online)
+        {
+            return 0;
+        }
+        const tailgate::linux_frontend::SettingsState requestedSettings =
+            ApplyUpOptions(currentSettings, options);
+        if (requestedSettings.AcceptDns != currentSettings.AcceptDns ||
+            requestedSettings.LoginServer != currentSettings.LoginServer ||
+            requestedSettings.Hostname != currentSettings.Hostname ||
+            requestedSettings.TailgateUrl != currentSettings.TailgateUrl)
+        {
+            tailgate::linux_frontend::WriteSettings(requestedSettings);
+            ReloadDaemon(static_cast<pid_t>(existing->ProcessId));
+        }
+
+        const int timeoutSecs = options.TimeoutSeconds > 0 ? options.TimeoutSeconds : 600;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSecs);
+        tailgate::linux_frontend::FileChangeWaiter changes(
+            tailgate::linux_frontend::RuntimeDirectory());
+        std::string printedUrl;
+        while (std::chrono::steady_clock::now() < deadline && !Lifecycle::Stopping())
+        {
+            const auto latest = tailgate::linux_frontend::ReadDaemonStatus();
+            if (!latest || latest->ProcessId != existing->ProcessId)
+            {
+                throw std::runtime_error("Tailgate daemon is not running");
+            }
+            if (latest->Online)
+            {
+                return 0;
+            }
+            if (!latest->AuthorizationUrl.empty() && latest->AuthorizationUrl != printedUrl)
+            {
+                printedUrl = latest->AuthorizationUrl;
+                PrintAuthorizationPrompt(printedUrl, latest->BackendState, options);
+            }
+            if (!latest->Error.empty() && latest->Error != existing->Error)
+            {
+                throw std::runtime_error(latest->Error);
+            }
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (remaining <= std::chrono::milliseconds::zero())
+            {
+                break;
+            }
+            (void)changes.WaitForChange(
+                tailgate::linux_frontend::DaemonStatusFileName, remaining, true);
+        }
+        throw std::runtime_error("timed out waiting for Tailscale login authorization");
+    }
+
     int Daemon(const cli::UpOptions& options) override
     {
         cli::UpOptions foregroundOptions = options;
         foregroundOptions.Foreground = true;
         (void)RunUp(foregroundOptions);
+        return 0;
+    }
+
+    int Cleanup() override
+    {
+        tailgate::linux_frontend::RestoreResolverConfiguration();
+        tailgate::linux_frontend::RemoveResolverBackup();
+        tailgate::linux_frontend::RemoveDaemonStatus();
         return 0;
     }
 
