@@ -1,3 +1,11 @@
+# 32-bit targets without 64-bit lock-free atomics (notably mipsel) need libatomic for the
+# std::atomic<std::uint64_t> users in the data plane. It must be the last library on the link
+# line, so append it to the driver's standard libraries instead of per-target link libraries.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " -latomic")
+    string(APPEND CMAKE_C_STANDARD_LIBRARIES " -latomic")
+endif()
+
 function(_tailgate_target_add_warning_flags target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)

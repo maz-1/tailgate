@@ -18,13 +18,13 @@ jobs:
             emulator: ""
           - triple: aarch64-linux-musl
             bootlin: aarch64
-            emulator: qemu-aarch64
+            emulator: qemu-aarch64-static
           - triple: arm-linux-musleabihf
             bootlin: armv7-eabihf
-            emulator: qemu-arm
+            emulator: qemu-arm-static
           - triple: mipsel-linux-musl
             bootlin: mips32el
-            emulator: qemu-mipsel
+            emulator: qemu-mipsel-static
     env:
       TRIPLE: ${{ matrix.triple }}
       BOOTLIN: ${{ matrix.bootlin }}
@@ -39,6 +39,10 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y cmake ninja-build qemu-user-static xz-utils
+
+    - name: Verify Emulator
+      if: matrix.emulator != ''
+      run: command -v "${EMULATOR}"
 
     - name: Install musl Toolchain
       run: |
