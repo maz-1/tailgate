@@ -25,6 +25,9 @@ jobs:
           - triple: mipsel-linux-musl
             bootlin: mips32el
             emulator: qemu-mipsel-static
+          - triple: riscv64-linux-musl
+            bootlin: riscv64-lp64d
+            emulator: qemu-riscv64-static
     env:
       TRIPLE: ${{ matrix.triple }}
       BOOTLIN: ${{ matrix.bootlin }}

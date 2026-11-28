@@ -24,6 +24,8 @@ jobs:
             bootlin: armv7-eabihf
           - triple: mipsel-linux-musl
             bootlin: mips32el
+          - triple: riscv64-linux-musl
+            bootlin: riscv64-lp64d
     env:
       TRIPLE: ${{ matrix.triple }}
       BOOTLIN: ${{ matrix.bootlin }}

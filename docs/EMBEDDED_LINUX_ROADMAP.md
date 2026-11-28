@@ -2,7 +2,7 @@
 
 ## 1. Scope & Non-Goals
 
-**Tailgate** is a C++20 Linux and Embedded Linux Tailscale-compatible client targeting OpenWrt routers, Buildroot/Yocto images, and x86_64/ARM/MIPS edge gateways without a Go runtime or garbage collector.
+**Tailgate** is a C++20 Linux and Embedded Linux Tailscale-compatible client targeting OpenWrt routers, Buildroot/Yocto images (including Sipeed NanoKVM `riscv64`), and x86_64/ARM/MIPS/RISC-V edge gateways without a Go runtime or garbage collector.
 
 ### Design Principles
 - **Small Static Footprint:** Statically linked `musl` builds omit heavy desktop/enterprise components by default (`TAILGATE_EMBEDDED_MINIMAL=ON`, staying under the 4 MiB stripped size budget).
@@ -36,7 +36,7 @@
 ### Services, SSH, TLS Certificates & CLI
 - **Serve, Funnel & TLS Certificates:** Tailnet HTTP/HTTPS `serve` reverse proxy with `PathPrefix` rewriting and trusted identity header injection ([ServeConfig.cpp](../src/core/serve/ServeConfig.cpp), [ServeServer.cpp](../src/platform/linux/ServeServer.cpp), [TlsServer.cpp](../src/core/serve/TlsServer.cpp)), TLS-terminated TCP Funnel (`443`/`8443`/`10000`) with ACME DNS-01 issuance & caching ([PeerApiServer.cpp](../src/platform/linux/PeerApiServer.cpp), [NodeBootstrap.cpp](../src/core/ipn/ipnlocal/NodeBootstrap.cpp)), `CertDomains` status exposure, and `tailgate cert` PEM export (`0644`/`0600`).
 - **Tailscale SSH:** Pure in-tree SSHv2 server and client over `libsodium` (`curve25519-sha256`, `ssh-ed25519`, `chacha20-poly1305@openssh.com` in [SshSession.cpp](../src/core/ssh/SshSession.cpp)), `SSHPolicy` authorization ([SshPolicy.cpp](../src/core/types/netmap/SshPolicy.cpp)), `/dev/ptmx` server ([SshServer.cpp](../src/platform/linux/SshServer.cpp)), and `tailgate ssh [user@]<host> [command...]` client ([SshClient.cpp](../src/platform/linux/SshClient.cpp)).
-- **Daemon Supervision, Flash Safety & Observability:** `--statedir`/`--rundir`/`--socket`/`--state=mem:` storage split, `fsync` + atomic `rename` with write deduplication and corrupt-state quarantine, `--ca-bundle` / embedded root CAs, systemd `NOTIFY_SOCKET` (`READY=1`/`RELOADING=1`/`WATCHDOG=1`/`STATUS=`), Unix socket LocalAPI (`/localapi/v0/{status,whois,health,metrics,down,reload}` in [LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp)), init templates in [contrib/init/](../contrib/init/), and CLI subcommands (`up`, `daemon`, `down`, `logout`, `switch`, `status`, `ping`, `nc`, `ssh`, `set`, `funnel`, `serve`, `cert`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`).
+- **Daemon Supervision, Flash Safety & Observability:** `--statedir`/`--rundir`/`--socket`/`--state=<file>`/`--state=mem:` storage split, `tailscaled` multi-call `argv[0]` dispatch (`--port`, `--version`, `--cleanup`, `--no-logs-no-support`), `fsync` + atomic `rename` with write deduplication and corrupt-state quarantine, `--ca-bundle` / embedded root CAs, systemd `NOTIFY_SOCKET` (`READY=1`/`RELOADING=1`/`WATCHDOG=1`/`STATUS=`), Unix socket LocalAPI (`/localapi/v0/{status,whois,health,metrics,down,reload}` in [LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp)), init templates in [contrib/init/](../contrib/init/), and CLI subcommands (`up`, `login`, `daemon`, `cleanup`, `down`, `logout`, `switch`, `status`, `ping`, `nc`, `ssh`, `set`, `funnel`, `serve`, `cert`, `expose`, `ip`, `whois`, `netcheck`, `health`, `metrics`, `version`, `exit-node list`, `bugreport`) with Go `Timeout`/`Self.TailscaleIPs`/`CurrentTailnet.Name` JSON compatibility.
 
 ---
 
@@ -45,7 +45,7 @@
 ### CMake Feature & Resource Toggles
 - **Minimal Profile (`TAILGATE_EMBEDDED_MINIMAL=ON`):** Enables `zstd` netmap compression, size optimization (`TAILGATE_OPTIMIZE_SIZE`), and embedded CA fallback (`TAILGATE_EMBED_CA_BUNDLE=ON`), while defaulting optional modules (`TAILGATE_ENABLE_{USERSPACE_NET,SSH,SERVE,FUNNEL,HOSTED,QR,TAILDRIVE}`) and `TAILGATE_HAS_NETSTACK` to `OFF` with conservative queue defaults (`--udp-buffer-kb`, `256` KiB UDP buffer, `256` pending DNS, `512` KiB pending peer bytes, `64` packet pool slots).
 - **Full Profile (`TAILGATE_EMBEDDED_MINIMAL=OFF`):** Enables all optional modules including Taildrive client, terminal QR rendering, hosted relay, SSH, Serve/Funnel, and userspace networking.
-- **Static Cross-Compilation:** [cmake/toolchains/embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake) with `-DTAILGATE_STATIC_LINKING=ON` supports Bootlin `musl` toolchains (`x86_64`, `aarch64`, `armv7hf`, `mipsel`) with optional `TAILGATE_ARMV8_CRYPTO` and `TAILGATE_ARMV7_NEON`.
+- **Static Cross-Compilation:** [cmake/toolchains/embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake) with `-DTAILGATE_STATIC_LINKING=ON` supports Bootlin `musl` toolchains (`x86_64`, `aarch64`, `armv7hf`, `mipsel`, `riscv64-lp64d`) with optional `TAILGATE_ARMV8_CRYPTO` and `TAILGATE_ARMV7_NEON`.
 
 ### Dependency Pruning Summary
 
@@ -61,7 +61,7 @@
 
 ## 4. Automated Workflows & Verification Gates
 
-- **Embedded CI & Size Gate ([.github/workflows/embedded.yml](../.github/workflows/embedded.yml)):** Cross-compiles and runs unit tests via `qemu-user` for `x86_64`, `aarch64`, `armv7hf`, and `mipsel` `musl` targets, enforcing the ≤ 4 MiB stripped binary budget with [scripts/check-size-budget.sh](../scripts/check-size-budget.sh).
+- **Embedded CI & Size Gate ([.github/workflows/embedded.yml](../.github/workflows/embedded.yml)):** Cross-compiles and runs unit tests via `qemu-user` for `x86_64`, `aarch64`, `armv7hf`, `mipsel`, and `riscv64` `musl` targets, enforcing the ≤ 4 MiB stripped binary budget with [scripts/check-size-budget.sh](../scripts/check-size-budget.sh).
 - **Headscale Interop Harness ([.github/workflows/interop.yml](../.github/workflows/interop.yml), [scripts/interop/run-headscale.sh](../scripts/interop/run-headscale.sh)):** Automated scenario suite (`userspace`, `baseline`, `acl`, `magicdns`, `subnet`, `exitnode`, `dnsmasq`, `ipv6`).
 - **Release Packaging ([.github/workflows/release.yml](../.github/workflows/release.yml), [scripts/package-release.sh](../scripts/package-release.sh)):** Produces stripped static `musl` tarballs (`tailgate-<version>-<triple>.tar.gz`) with `LICENSE.md`, `README.md`, `contrib/init/`, and `SHA256SUMS`.
 - **Remaining External Validation:** Live integration against official Tailscale SaaS control/DERP servers (non-mocked) and full multi-arch Docker/QEMU CI execution on external runners.
