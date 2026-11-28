@@ -1,0 +1,96 @@
+name: Embedded (musl)
+
+on:
+  push:
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  musl-cross:
+    name: ${{ matrix.triple }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: x86_64-linux-musl
+            bootlin: x86-64
+            emulator: ""
+          - triple: aarch64-linux-musl
+            bootlin: aarch64
+            emulator: qemu-aarch64
+          - triple: arm-linux-musleabihf
+            bootlin: armv7-eabihf
+            emulator: qemu-arm
+          - triple: mipsel-linux-musl
+            bootlin: mips32el
+            emulator: qemu-mipsel
+    env:
+      TRIPLE: ${{ matrix.triple }}
+      BOOTLIN: ${{ matrix.bootlin }}
+      EMULATOR: ${{ matrix.emulator }}
+      TOOLCHAIN_VERSION: stable-2024.05-1
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake ninja-build qemu-user-static xz-utils
+
+    - name: Install musl Toolchain
+      run: |
+        archive="${BOOTLIN}--musl--${TOOLCHAIN_VERSION}.tar.xz"
+        url="https://toolchains.bootlin.com/downloads/releases/toolchains/${BOOTLIN}/tarballs/${archive}"
+        curl -fsSL "$url" | tar -xJ -C "$HOME"
+        toolchain_dir=$(find "$HOME" -maxdepth 1 -type d -name "${BOOTLIN}--musl--*" | head -n 1)
+        if [ -z "$toolchain_dir" ]; then
+          echo "Bootlin toolchain extraction failed" >&2
+          exit 1
+        fi
+        compiler=$(basename "$(ls "$toolchain_dir"/bin/*-gcc | head -n 1)" -gcc)
+        echo "$toolchain_dir/bin" >> "$GITHUB_PATH"
+        echo "COMPILER_PREFIX=${compiler}-" >> "$GITHUB_ENV"
+        "$toolchain_dir/bin/${compiler}-gcc" --version | head -n 1
+
+    - name: Configure
+      run: |
+        emulator_args=()
+        if [ -n "${EMULATOR}" ]; then
+          emulator_args+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${EMULATOR}")
+        fi
+        cmake                                   \
+          -S .                                  \
+          -B build                              \
+          -G Ninja                              \
+          -DCMAKE_BUILD_TYPE=Release            \
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake \
+          -DTAILGATE_CROSS_TRIPLE="${TRIPLE}"   \
+          -DTAILGATE_CROSS_COMPILER_PREFIX="${COMPILER_PREFIX}" \
+          -DTAILGATE_EMBEDDED_MINIMAL=ON        \
+          -DTAILGATE_STATIC_LINKING=ON          \
+          -DTAILGATE_ARMV7_NEON=OFF             \
+          "${emulator_args[@]}"
+
+    - name: Build
+      run: cmake --build build --parallel "$(nproc)"
+
+    - name: Run Tests
+      run: ctest --output-on-failure --test-dir build
+
+    - name: Check Stripped Size Budget
+      run: |
+        "${COMPILER_PREFIX}strip" -o tailgate-stripped build/tailgate
+        sh scripts/check-size-budget.sh tailgate-stripped 4194304
+
+    - name: Upload Artifacts
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: tailgate-${{ matrix.triple }}
+        path: |
+          build/tailgate
+          tailgate-stripped
+        if-no-files-found: warn

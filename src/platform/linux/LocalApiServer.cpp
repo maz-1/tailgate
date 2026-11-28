@@ -556,6 +556,8 @@ void LocalApiServer::HandleClient(int clientFd)
                                                     {"backendState", m_status.BackendState},
                                                     {"pid", m_status.ProcessId},
                                                     {"error", m_status.Error},
+                                                    {"durableWrites", DurableWriteCount()},
+                                                    {"volatileWrites", VolatileWriteCount()},
                                                 })
                                      .dump();
         (void)WriteAll(clientFd,

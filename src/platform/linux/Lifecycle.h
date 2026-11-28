@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <optional>
 #include <string_view>
 
 namespace tailgate::linux_frontend
@@ -28,6 +29,13 @@ public:
     static void InterruptStartup() noexcept;
     [[nodiscard]] static bool StartupInterrupted() noexcept;
     static void NotifyServiceManager(std::string_view state) noexcept;
+
+    // Service-manager supervision, compatible with systemd's sd_notify/sd_watchdog_enabled.
+    // Returns the heartbeat period requested through WATCHDOG_USEC (half the configured
+    // WatchdogSec, at least one second) or nothing when no watchdog is configured.
+    [[nodiscard]] static std::optional<std::chrono::milliseconds> WatchdogInterval() noexcept;
+    static void NotifyWatchdog() noexcept;
+    static void PublishStatus(std::string_view status) noexcept;
 
 private:
     static std::atomic<std::sig_atomic_t> m_stopRequested;

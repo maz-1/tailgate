@@ -4,15 +4,20 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -20,6 +25,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <tailgate/base/Logging.h>
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/net/dns/ResolverConfig.h>
 
@@ -27,6 +33,11 @@ namespace tailgate::linux_frontend
 {
 namespace
 {
+
+// Flash-wear instrumentation: durable writes go to the persistent state directory, volatile
+// writes to the runtime directory (or other best-effort files such as /etc/resolv.conf).
+std::atomic<std::uint64_t> DurableWrites{0};
+std::atomic<std::uint64_t> VolatileWrites{0};
 
 struct InMemoryProfileState
 {
@@ -178,6 +189,78 @@ void SyncParentDirectory(const std::filesystem::path& path)
     }
 }
 
+std::string QuarantinePathFor(const std::string& path)
+{
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    std::string candidate = std::format("{}.corrupt.{}", path, seconds);
+    std::error_code ignored;
+    for (unsigned suffix = 1; std::filesystem::exists(candidate, ignored); ++suffix)
+    {
+        candidate = std::format("{}.corrupt.{}.{}", path, seconds, suffix);
+    }
+    return candidate;
+}
+
+void PruneQuarantinedFiles(const std::string& path, std::size_t keep)
+{
+    const std::filesystem::path target(path);
+    const std::filesystem::path parent = target.parent_path();
+    if (parent.empty())
+    {
+        return;
+    }
+    const std::string prefix = target.filename().string() + ".corrupt.";
+    std::vector<std::filesystem::path> quarantined;
+    std::error_code ignored;
+    for (const auto& entry : std::filesystem::directory_iterator(parent, ignored))
+    {
+        const std::string name = entry.path().filename().string();
+        if (name.starts_with(prefix))
+        {
+            quarantined.push_back(entry.path());
+        }
+    }
+    if (quarantined.size() <= keep)
+    {
+        return;
+    }
+    std::ranges::sort(quarantined);
+    for (std::size_t index = 0; index + keep < quarantined.size(); ++index)
+    {
+        std::filesystem::remove(quarantined[index], ignored);
+    }
+}
+
+void QuarantineCorruptFile(const std::string& path, std::string_view reason)
+{
+    const std::string destination = QuarantinePathFor(path);
+    std::error_code error;
+    std::filesystem::rename(path, destination, error);
+    if (error)
+    {
+        tailgate::base::Log(tailgate::base::LogLevel::Warning,
+                            "state",
+                            std::format("failed to quarantine corrupt state {}: {}",
+                                        path,
+                                        error.message()));
+        return;
+    }
+    tailgate::base::Log(tailgate::base::LogLevel::Warning,
+                        "state",
+                        std::format("quarantined corrupt state {} as {} ({})",
+                                    path,
+                                    destination,
+                                    reason));
+    PruneQuarantinedFiles(path, 3);
+}
+
+bool ProcessIsAlive(pid_t pid)
+{
+    return pid > 0 && (kill(pid, 0) == 0 || errno == EPERM);
+}
+
 void WriteFileAtomic(const std::string& path,
                      const std::string& contents,
                      mode_t mode,
@@ -229,6 +312,11 @@ void WriteFileAtomic(const std::string& path,
     if (syncToDisk)
     {
         SyncParentDirectory(path);
+        DurableWrites.fetch_add(1, std::memory_order_relaxed);
+    }
+    else
+    {
+        VolatileWrites.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -552,9 +640,11 @@ std::optional<IdentityState> ReadIdentity()
         return std::nullopt;
     }
     const nlohmann::json json = nlohmann::json::parse(stream, nullptr, false);
-    if (json.is_discarded())
+    if (json.is_discarded() || !json.is_object())
     {
-        throw std::runtime_error("Tailgate identity state is not valid JSON");
+        stream.close();
+        QuarantineCorruptFile(IdentityPath(), "invalid JSON");
+        return std::nullopt;
     }
     const std::vector<std::uint8_t> machine =
         tailgate::crypto::HexToBytes(json.value("MachinePrivateKey", ""));
@@ -565,7 +655,9 @@ std::optional<IdentityState> ReadIdentity()
     if (machine.size() != tailgate::crypto::Bytes32{}.size() ||
         node.size() != tailgate::crypto::Bytes32{}.size())
     {
-        throw std::runtime_error("Tailgate identity state contains invalid keys");
+        stream.close();
+        QuarantineCorruptFile(IdentityPath(), "invalid key material");
+        return std::nullopt;
     }
     IdentityState result;
     std::copy(machine.begin(), machine.end(), result.MachinePrivateKey.begin());
@@ -656,9 +748,11 @@ std::optional<SettingsState> ReadSettings()
         return std::nullopt;
     }
     const nlohmann::json json = nlohmann::json::parse(stream, nullptr, false);
-    if (json.is_discarded())
+    if (json.is_discarded() || !json.is_object())
     {
-        throw std::runtime_error("Tailgate settings state is not valid JSON");
+        stream.close();
+        QuarantineCorruptFile(SettingsPath(), "invalid JSON");
+        return std::nullopt;
     }
     return SettingsState{.Hostname = json.value("Hostname", ""),
                          .ExitNode = json.value("ExitNode", ""),
@@ -747,9 +841,11 @@ std::optional<tailgate::serve::acme::CertificateState> ReadAcmeState()
         return std::nullopt;
     }
     const nlohmann::json json = nlohmann::json::parse(stream, nullptr, false);
-    if (json.is_discarded())
+    if (json.is_discarded() || !json.is_object())
     {
-        throw std::runtime_error("Tailgate ACME state is not valid JSON");
+        stream.close();
+        QuarantineCorruptFile(AcmePath(), "invalid JSON");
+        return std::nullopt;
     }
     return tailgate::serve::acme::CertificateState{
         .Domain = json.value("Domain", ""),
@@ -795,15 +891,26 @@ std::optional<RelaySessionState> ReadRelaySession()
         return std::nullopt;
     }
     const nlohmann::json json = nlohmann::json::parse(stream, nullptr, false);
-    if (json.is_discarded())
+    if (json.is_discarded() || !json.is_object())
     {
-        throw std::runtime_error("Tailgate relay session is not valid JSON");
+        stream.close();
+        QuarantineCorruptFile(RelaySessionPath(), "invalid JSON");
+        return std::nullopt;
     }
-    return RelaySessionState{.ServerUrl = json.value("ServerUrl", ""),
-                             .Tailnet = json.value("Tailnet", ""),
-                             .RelayPublicKey = json.contains("RelayPublicKey")
-                                                   ? DecodeStoredKey(json, "RelayPublicKey")
-                                                   : tailgate::crypto::Bytes32{}};
+    try
+    {
+        return RelaySessionState{.ServerUrl = json.value("ServerUrl", ""),
+                                 .Tailnet = json.value("Tailnet", ""),
+                                 .RelayPublicKey = json.contains("RelayPublicKey")
+                                                       ? DecodeStoredKey(json, "RelayPublicKey")
+                                                       : tailgate::crypto::Bytes32{}};
+    }
+    catch (const std::exception&)
+    {
+        stream.close();
+        QuarantineCorruptFile(RelaySessionPath(), "invalid key material");
+        return std::nullopt;
+    }
 }
 
 void WriteRelaySession(const RelaySessionState& state)
@@ -907,6 +1014,64 @@ void RemoveResolverBackup()
     }
     std::error_code ignored;
     std::filesystem::remove(ResolverBackupPath(), ignored);
+}
+
+std::uint64_t DurableWriteCount()
+{
+    return DurableWrites.load(std::memory_order_relaxed);
+}
+
+std::uint64_t VolatileWriteCount()
+{
+    return VolatileWrites.load(std::memory_order_relaxed);
+}
+
+void ResetWriteCountersForTesting()
+{
+    DurableWrites.store(0, std::memory_order_relaxed);
+    VolatileWrites.store(0, std::memory_order_relaxed);
+}
+
+std::size_t RemoveStaleTemporaryFiles()
+{
+    std::size_t removed = 0;
+    for (const std::string& directory : {StateDirectory(), RuntimeDirectory()})
+    {
+        std::error_code iterationError;
+        if (!std::filesystem::is_directory(directory, iterationError))
+        {
+            continue;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(directory, iterationError))
+        {
+            if (iterationError)
+            {
+                break;
+            }
+            const std::string name = entry.path().filename().string();
+            const std::size_t marker = name.find(".tmp.");
+            if (marker == std::string::npos)
+            {
+                continue;
+            }
+            const std::string pidText = name.substr(marker + 5);
+            const pid_t owner =
+                static_cast<pid_t>(std::strtol(pidText.substr(0, pidText.find('.')).c_str(),
+                                               nullptr,
+                                               10));
+            if (owner == getpid() || ProcessIsAlive(owner))
+            {
+                // A live writer owns the temporary file; leave it alone.
+                continue;
+            }
+            std::error_code removeError;
+            if (std::filesystem::remove(entry.path(), removeError))
+            {
+                ++removed;
+            }
+        }
+    }
+    return removed;
 }
 
 } // namespace tailgate::linux_frontend

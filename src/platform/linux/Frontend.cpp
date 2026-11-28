@@ -501,6 +501,13 @@ void RunDaemonLoop(const tailgate::cli::UpOptions& options,
                                     tailgate::linux_frontend::RuntimeDirectory(),
                                     tailgate::linux_frontend::IsMemoryStateEnabled() ? "true"
                                                                                      : "false"));
+    if (const std::size_t removed = tailgate::linux_frontend::RemoveStaleTemporaryFiles();
+        removed > 0)
+    {
+        tailgate::base::Log(tailgate::base::LogLevel::Info,
+                            "state",
+                            std::format("removed {} stale temporary state files", removed));
+    }
 
     std::signal(SIGTERM, HandleStopSignal);
     std::signal(SIGINT, HandleStopSignal);

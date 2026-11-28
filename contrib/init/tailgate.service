@@ -10,6 +10,9 @@ ExecStart=/usr/bin/tailgate --statedir /var/lib/tailgate --rundir /run/tailgate 
 ExecReload=/bin/kill -USR1 $MAINPID
 Restart=on-failure
 RestartSec=5s
+# Restart the daemon when the event loop stalls instead of leaving a wedged tun device.
+WatchdogSec=30s
+TimeoutStopSec=20s
 StateDirectory=tailgate
 RuntimeDirectory=tailgate
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW

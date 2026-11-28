@@ -1,6 +1,7 @@
 #include "NodeHost.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -8,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <system_error>
 #include <thread>
@@ -443,12 +445,70 @@ void NodeHost::Run(const NodeHostOptions& options,
         }
     };
     notifyReadyIfNeeded();
+    std::string publishedServiceStatus;
+    const auto publishServiceStatus = [&](bool force)
+    {
+        std::string text =
+            m_status.BackendState.empty() ? std::string{"Starting"} : m_status.BackendState;
+        if (!m_status.Error.empty())
+        {
+            text += ": " + m_status.Error;
+        }
+        else if (!m_status.AuthorizationUrl.empty())
+        {
+            text += ": login at " + m_status.AuthorizationUrl;
+        }
+        if (!force && text == publishedServiceStatus)
+        {
+            return;
+        }
+        publishedServiceStatus = std::move(text);
+        Lifecycle::PublishStatus(publishedServiceStatus);
+    };
+    publishServiceStatus(true);
+    // The heartbeat is driven by a helper thread guarded by a liveness counter: a stalled main
+    // loop stops advancing the counter, so heartbeats stop and the service manager can restart us.
+    std::atomic<std::uint64_t> loopIterations = 0;
+    std::jthread watchdog;
+    if (const std::optional<std::chrono::milliseconds> watchdogInterval =
+            Lifecycle::WatchdogInterval())
+    {
+        watchdog = std::jthread(
+            [&loopIterations, interval = *watchdogInterval](std::stop_token stopToken)
+            {
+                std::uint64_t observed = loopIterations.load();
+                while (!stopToken.stop_requested())
+                {
+                    const auto step = std::min<std::chrono::milliseconds>(interval,
+                                                                          std::chrono::seconds(1));
+                    for (auto remaining = interval;
+                         remaining > std::chrono::milliseconds::zero() &&
+                         !stopToken.stop_requested();
+                         remaining -= step)
+                    {
+                        std::this_thread::sleep_for(std::min(step, remaining));
+                    }
+                    if (stopToken.stop_requested())
+                    {
+                        return;
+                    }
+                    const std::uint64_t current = loopIterations.load();
+                    if (current == observed)
+                    {
+                        continue;
+                    }
+                    observed = current;
+                    Lifecycle::NotifyWatchdog();
+                }
+            });
+    }
     StatusWriter writer;
     std::map<std::uint64_t, PingClient> pings;
     std::uint64_t nextPing = 1;
     auto nextStatus = m_time.Now() + StatusInterval;
     while (!Lifecycle::Stopping())
     {
+        loopIterations.fetch_add(1, std::memory_order_relaxed);
         if (Lifecycle::Reloading())
         {
             if (!modes.Reload())
@@ -493,6 +553,7 @@ void NodeHost::Run(const NodeHostOptions& options,
         if (modes.UpdateStatus(m_status))
         {
             writer.Submit(m_status);
+            publishServiceStatus(false);
         }
         const auto eventCount =
             std::max<std::size_t>(16, network.Peers().size() + m_session.DerpConnectionCount() + 8);
@@ -530,6 +591,7 @@ void NodeHost::Run(const NodeHostOptions& options,
 #endif
             status.ApplyNetwork(network);
             writer.Submit(m_status);
+            publishServiceStatus(false);
         }
         if (completed.Endpoints)
         {
@@ -623,6 +685,7 @@ void NodeHost::Run(const NodeHostOptions& options,
         if (!completed.Transport.PathEvents.empty() || m_time.Now() >= nextStatus)
         {
             writer.Submit(m_status);
+            publishServiceStatus(false);
             nextStatus = m_time.Now() + StatusInterval;
         }
         for (const auto& event : completed.Transport.PlatformEvents)
@@ -686,6 +749,7 @@ void NodeHost::Run(const NodeHostOptions& options,
             }
         }
     }
+    watchdog.request_stop();
     dnsBridge.Cleanup();
     if (!userspaceOnly)
     {

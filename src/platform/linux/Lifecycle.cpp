@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <system_error>
 
 #include <poll.h>
@@ -199,6 +200,65 @@ void Lifecycle::NotifyServiceManager(std::string_view state) noexcept
                  reinterpret_cast<const sockaddr*>(&address),
                  addressLength);
     close(fd);
+}
+
+std::optional<std::chrono::milliseconds> Lifecycle::WatchdogInterval() noexcept
+{
+    const char* socketPath = std::getenv("NOTIFY_SOCKET");
+    if (socketPath == nullptr || socketPath[0] == '\0')
+    {
+        return std::nullopt;
+    }
+    const char* configured = std::getenv("WATCHDOG_USEC");
+    if (configured == nullptr || configured[0] == '\0')
+    {
+        return std::nullopt;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long microseconds = std::strtoull(configured, &end, 10);
+    if (errno != 0 || end == configured || *end != '\0' || microseconds == 0)
+    {
+        return std::nullopt;
+    }
+    // systemd only accepts heartbeats from the process named by WATCHDOG_PID.
+    if (const char* expected = std::getenv("WATCHDOG_PID"); expected != nullptr && expected[0] != '\0')
+    {
+        errno = 0;
+        char* pidEnd = nullptr;
+        const long expectedPid = std::strtol(expected, &pidEnd, 10);
+        if (errno == 0 && pidEnd != expected && *pidEnd == '\0' &&
+            expectedPid != static_cast<long>(getpid()))
+        {
+            return std::nullopt;
+        }
+    }
+    // Heartbeat at half of WatchdogSec so a single missed wake-up does not trip the timer.
+    const auto heartbeat = std::max<long long>(1000, static_cast<long long>(microseconds / 2000));
+    return std::chrono::milliseconds(heartbeat);
+}
+
+void Lifecycle::NotifyWatchdog() noexcept
+{
+    NotifyServiceManager("WATCHDOG=1\n");
+}
+
+void Lifecycle::PublishStatus(std::string_view status) noexcept
+{
+    if (status.empty())
+    {
+        return;
+    }
+    constexpr std::size_t MaximumLength = 512;
+    std::string message{"STATUS="};
+    message.reserve(MaximumLength + message.size() + 1);
+    for (const char character : status.substr(0, MaximumLength))
+    {
+        // sd_notify treats the payload as newline-delimited assignments.
+        message.push_back(character == '\n' || character == '\r' ? ' ' : character);
+    }
+    message.push_back('\n');
+    NotifyServiceManager(message);
 }
 
 } // namespace tailgate::linux_frontend

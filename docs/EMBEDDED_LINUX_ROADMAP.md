@@ -51,6 +51,13 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF` — Complete Phase 3):**
     - Full build: **1190/1190** `ctest` passing (`10.14 s`); `tailgate` binary is **8.1M** unstripped / **7.0M** stripped (`text=7,244,629 B`, `data=67,616 B`, `bss=9,275,152 B`).
     - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`, with `Zstd 1.5.7`): **626/626** `ctest` passing (`7.55 s`), excluding `Boost`, `Expat`, and `Zint`; `tailgate` binary is **3.3M** unstripped / **2.5M** stripped (`text=2,538,727 B`, `data=39,552 B`, `bss=13,616 B`). *(Zero new third-party dependencies added in Phase 3; stripped minimal binary remains **2.5M**.)*
+- **Completed (`Phase 4 — Workstreams 4.1, 4.2 & 4.3` / Field Hardening, Self-Healing State & Verification Gates):**
+  - **Workstream 4.1 (Service-Manager Supervision):** [Lifecycle.cpp](../src/platform/linux/Lifecycle.cpp) now implements `sd_watchdog_enabled` semantics for `WATCHDOG_USEC`/`WATCHDOG_PID`, emits `WATCHDOG=1` heartbeats from a helper thread that only beats after the event loop advances (a stalled data plane stops heartbeats and is restarted), and publishes single-line `STATUS=` updates when the backend state changes ([NodeHost.cpp](../src/platform/linux/NodeHost.cpp)). The systemd unit enables `WatchdogSec=30s` and `TimeoutStopSec=20s` ([tailgate.service](../contrib/init/tailgate.service)).
+  - **Workstream 4.2 (Self-Healing State & Flash Hygiene):** Corrupt `identity.json`, `settings.json`, `acme.json`, and `relay-session.json` are quarantined as `<name>.corrupt.<epoch>` (newest three retained) and regenerated instead of aborting startup; `RemoveStaleTemporaryFiles()` reaps `.tmp.<pid>.<seq>` leftovers from crashed writers; durable/volatile write counters are exposed by `GET /localapi/v0/health` (`durableWrites`, `volatileWrites`) ([State.cpp](../src/platform/linux/State.cpp), [LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp)).
+  - **Workstream 4.3 (Verification Gates):** Added a musl cross-compilation CI matrix (`x86_64`, `aarch64`, `armv7hf`, `mipsel`) that runs the unit tests under `qemu-user`, a stripped-binary budget gate (4 MiB) via [scripts/check-size-budget.sh](../scripts/check-size-budget.sh), and reliability tests covering corrupt-state quarantine, dead-writer cleanup, power-loss leftovers, and zero durable writes during steady state ([Given_State.cpp](../tests/linux/Given_State.cpp), [Given_Lifecycle.cpp](../tests/linux/Given_Lifecycle.cpp)). Building the matrix exposed and fixed two cross-compilation defects: `try_compile` sub-projects re-read the toolchain without the top-level cache, so every object silently reverted to the aarch64 default and received `-march=armv8-a+crypto`; and lwIP's unused host example app failed generation inside musl sysroots ([embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake), [ThirdParty.cmake](../cmake/ThirdParty.cmake)). [embedded-linux.cmake](../cmake/toolchains/embedded-linux.cmake) now preserves command-line values, propagates the architecture inputs to `try_compile`, and accepts `TAILGATE_CROSS_COMPILER_PREFIX` for Bootlin toolchains whose compiler prefix differs from the triple. Native musl builds also require GCC 13+ (musl.cc's GCC 11.2.1 lacks `<format>`), so CI uses Bootlin `stable-2024.05-1` (GCC 13.3.0).
+  - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF` — Complete Phase 4):**
+    - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`, with `Zstd 1.5.7`): **638/638** `ctest` passing (`10.05 s`); `tailgate` binary is **3.3M** unstripped / **2.5M** stripped (`text=2,551,894 B`, `data=39,672 B`, `bss=13,616 B`). *(+12 tests and ~13 KB stripped over Phase 3.)*
+    - Static musl cross-build (`x86_64-linux-musl`, Bootlin GCC 13.3.0, `-DTAILGATE_STATIC_LINKING=ON`): **638/638** `ctest` passing (`9.98 s`, executed natively); stripped static binary is **3.1 MiB** (`text=3,177,878 B`, `data=58,272 B`, `bss=30,672 B`), within the 4 MiB gate.
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
@@ -58,6 +65,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 1** | Embedded-ready minimal production client | **Completed** *(Workstreams 1.1, 1.2 & 1.3 Completed)* |
 | **Phase 2** | Embedded router & edge gateway capabilities | **Completed** *(Workstreams 2.1, 2.2 & 2.3 Completed)* |
 | **Phase 3** | Optional edge operations extensions | **Completed** *(Workstreams 3.1, 3.2 & 3.3 Completed)* |
+| **Phase 4** | Field hardening, self-healing state & verification gates | **Completed** *(Workstreams 4.1, 4.2 & 4.3 Completed)* |
 
 ---
 
@@ -184,6 +192,17 @@ All three modular workstreams were delivered with **zero new third-party depende
 3. **Workstream 3.3 — Lightweight `serve`, DoH & System DNS Bridges (`TAILGATE_ENABLE_SERVE` + Core DNS) — *Completed***
    - Added `tailgate serve` HTTP reverse proxy with `Tailscale-User-{Login,Name}` & `X-Forwarded-*` header injection ([ServeConfig.cpp](../src/core/serve/ServeConfig.cpp), [ServeServer.cpp](../src/platform/linux/ServeServer.cpp)), RFC 8484 DoH upstream DNS over TLS 1.3 ([Doh.cpp](../src/core/net/dns/Doh.cpp), [DohClient.cpp](../src/platform/linux/DohClient.cpp), [DnsForwarder.cpp](../src/core/ipn/ipnlocal/DnsForwarder.cpp)), and `dnsmasq`/`systemd-resolved` split-DNS integration ([SystemDnsBridge.cpp](../src/platform/linux/SystemDnsBridge.cpp)).
 
+### Phase 4: Field Hardening & Verification Gates (Completed)
+
+**Goal:** Make field deployments observable and self-healing, and continuously verify the musl cross-compilation matrix and resource budgets.
+
+1. **Workstream 4.1 — Service-Manager Watchdog & Status Reporting — *Completed***
+   - Added `WATCHDOG_USEC`/`WATCHDOG_PID` parsing with `WATCHDOG=1` heartbeats issued only after event-loop progress, plus single-line `STATUS=` publishing ([Lifecycle.cpp](../src/platform/linux/Lifecycle.cpp), [NodeHost.cpp](../src/platform/linux/NodeHost.cpp)). The systemd unit ships `WatchdogSec=30s` and `TimeoutStopSec=20s` ([tailgate.service](../contrib/init/tailgate.service)).
+2. **Workstream 4.2 — Self-Healing State & Flash Hygiene — *Completed***
+   - Corrupt persistent JSON is quarantined (bounded to the newest three copies) and regenerated instead of blocking startup, crashed-writer `.tmp.<pid>.<seq>` files are reaped at daemon start, and `durableWrites`/`volatileWrites` counters are published through LocalAPI health ([State.cpp](../src/platform/linux/State.cpp), [LocalApiServer.cpp](../src/platform/linux/LocalApiServer.cpp)).
+3. **Workstream 4.3 — Verification Gates — *Completed***
+   - [embedded.yml](../.github/workflows/embedded.yml) cross-builds and tests `x86_64`/`aarch64`/`armv7hf`/`mipsel` musl targets (unit tests executed with `qemu-user`) and fails builds whose stripped binary exceeds 4 MiB ([scripts/check-size-budget.sh](../scripts/check-size-budget.sh)). Reliability tests cover quarantine recovery, stale-temp cleanup, power-loss leftovers, and zero durable flash writes in steady state. The toolchain now honors `TAILGATE_CROSS_TRIPLE`/`TAILGATE_CROSS_COMPILER_PREFIX`, propagates architecture variables into `try_compile`, and excludes lwIP's host example app from musl generation.
+
 ---
 
 ## 6. Summary & Verification Criteria
@@ -195,10 +214,11 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1** | Safe, pruned, musl-ready edge client | **Completed** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
 | **Phase 1 + 2** | Full embedded router & gateway client | **Completed** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
 | **Phase 1 + 2 + 3** | Full client + SSH / Userspace Net / Serve / DoH | **Completed** | `zstd` *(zero new deps in Phases 2–3)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
+| **Phase 1 + 2 + 3 + 4** | Production client + field hardening & verification gates | **Completed** | `zstd` *(zero new deps in Phases 2–4)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 
 ### Verification Criteria
 
-- **Cross-Compilation CI Matrix:** Green builds and unit tests across `x86_64-linux-musl`, `aarch64-linux-musl`, `armv7-linux-musleabihf`, and `mipsel-linux-musl` using GCC 12/13 (`libstdc++`).
-- **Resource Budgets:** Minimal Phase 1 stripped static binary ≤ 4 MB; idle RSS ≤ 15 MB on typical tailnets.
-- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence).
-- **Embedded Reliability Checks:** Flash-write frequency assertions (zero periodic writes to `--statedir` during steady-state traffic) and power-loss recovery tests on `identity.json`.
+- **Cross-Compilation CI Matrix:** Green builds and unit tests across `x86_64-linux-musl`, `aarch64-linux-musl`, `armv7-linux-musleabihf`, and `mipsel-linux-musl` using GCC 12/13 (`libstdc++`). *Implemented in Phase 4 ([embedded.yml](../.github/workflows/embedded.yml), Bootlin GCC 13.3.0 musl toolchains, `qemu-user` test execution); `x86_64-linux-musl` verified locally with 638/638 tests and a 3.1 MiB stripped static binary.*
+- **Resource Budgets:** Minimal Phase 1 stripped static binary ≤ 4 MB; idle RSS ≤ 15 MB on typical tailnets. *Binary budget enforced in CI by [scripts/check-size-budget.sh](../scripts/check-size-budget.sh); steady-state flash writes measured through the LocalAPI counters.*
+- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Outstanding: requires external control/DERP infrastructure.*
+- **Embedded Reliability Checks:** Flash-write frequency assertions (zero periodic writes to `--statedir` during steady-state traffic) and power-loss recovery tests on `identity.json`. *Implemented in Phase 4: `Given_State` tests plus `durableWrites`/`volatileWrites` LocalAPI health counters.*

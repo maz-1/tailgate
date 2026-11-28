@@ -35,6 +35,14 @@ if(TAILGATE_BUILD_LINUX)
     )
 endif()
 
+if(CMAKE_CROSSCOMPILING)
+    # lwIP unconditionally adds its host unix example app on Linux. It is not part of Tailgate,
+    # and its find_library() probes return NOTFOUND inside musl sysroots, which fails generation.
+    set(LIBPTHREAD pthread CACHE STRING "Placeholder for lwIP's unused unix example app")
+    set(LIBRT rt CACHE STRING "Placeholder for lwIP's unused unix example app")
+    set(LIBUTIL util CACHE STRING "Placeholder for lwIP's unused unix example app")
+endif()
+
 CPMAddPackage(
     NAME Lwip
     URL https://codeload.github.com/lwip-tcpip/lwip/tar.gz/refs/tags/STABLE-2_2_1_RELEASE
@@ -44,6 +52,9 @@ CPMAddPackage(
 )
 if(TARGET lwipcore)
     target_compile_options(lwipcore PRIVATE -Wno-error=unused-variable -Wno-error=unused-but-set-variable)
+endif()
+if(TARGET lwipcontribportunix)
+    set_target_properties(lwipcontribportunix PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
 unset(TAILGATE_LWIP_C_FLAGS)
 

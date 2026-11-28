@@ -1,7 +1,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <gtest/gtest.h>
@@ -9,6 +11,45 @@
 #include "State.h"
 
 #include "LinuxTestEnvironment.h"
+
+namespace
+{
+
+void WriteRawFile(const std::filesystem::path& path, const std::string& contents)
+{
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    stream << contents;
+}
+
+std::size_t CountFilesWithPrefix(const std::filesystem::path& directory, const std::string& prefix)
+{
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+    {
+        if (entry.path().filename().string().starts_with(prefix))
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// Returns a pid that is guaranteed to be unused: fork, exit, and reap the child.
+pid_t DeadProcessId()
+{
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        _exit(0);
+    }
+    if (child > 0)
+    {
+        (void)waitpid(child, nullptr, 0);
+    }
+    return child;
+}
+
+} // namespace
 
 TEST(Given_State, When_IdentityWithDiscoKeyAndPersisting_Then_AllClientKeysRoundTrip)
 {
@@ -169,4 +210,163 @@ TEST(Given_State, When_MemoryStateIsEnabled_Then_StateAndSettingsDoNotWriteToDis
     EXPECT_FALSE(tailgate::linux_frontend::ReadSettings().has_value());
 
     tailgate::linux_frontend::ResetStorageForTesting();
+}
+
+TEST(Given_State, When_IdentityStateIsCorrupt_Then_ItIsQuarantinedAndRecovered)
+{
+    tailgate::test::LinuxTestHome home("linux-corrupt-identity");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    WriteRawFile(state / "identity.json", "{ this is not valid json");
+
+    const auto restored = tailgate::linux_frontend::ReadIdentity();
+
+    EXPECT_FALSE(restored.has_value());
+    EXPECT_FALSE(std::filesystem::exists(state / "identity.json"));
+    EXPECT_EQ(CountFilesWithPrefix(state, "identity.json.corrupt."), 1U);
+
+    tailgate::linux_frontend::IdentityState identity;
+    identity.MachinePrivateKey.fill(4);
+    identity.NodePrivateKey.fill(5);
+    identity.DiscoPrivateKey.fill(6);
+    identity.Hostname = "recovered";
+    identity.RegistrationComplete = true;
+    tailgate::linux_frontend::WriteIdentity(identity);
+
+    const auto recovered = tailgate::linux_frontend::ReadIdentity();
+    ASSERT_TRUE(recovered.has_value());
+    EXPECT_EQ(recovered->Hostname, "recovered");
+    EXPECT_EQ(recovered->MachinePrivateKey, identity.MachinePrivateKey);
+}
+
+TEST(Given_State, When_IdentityKeysAreInvalid_Then_StateIsQuarantined)
+{
+    tailgate::test::LinuxTestHome home("linux-invalid-identity-keys");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    WriteRawFile(state / "identity.json",
+                 R"({"MachinePrivateKey":"00","NodePrivateKey":"00","Hostname":"broken"})");
+
+    EXPECT_FALSE(tailgate::linux_frontend::ReadIdentity().has_value());
+    EXPECT_FALSE(std::filesystem::exists(state / "identity.json"));
+    EXPECT_EQ(CountFilesWithPrefix(state, "identity.json.corrupt."), 1U);
+}
+
+TEST(Given_State, When_SettingsStateIsCorrupt_Then_DefaultsAreUsedAndFileQuarantined)
+{
+    tailgate::test::LinuxTestHome home("linux-corrupt-settings");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    WriteRawFile(state / "settings.json", R"({"Hostname": "truncated",)");
+
+    const auto settings = tailgate::linux_frontend::ReadSettings();
+
+    EXPECT_FALSE(settings.has_value());
+    EXPECT_FALSE(std::filesystem::exists(state / "settings.json"));
+    EXPECT_EQ(CountFilesWithPrefix(state, "settings.json.corrupt."), 1U);
+}
+
+TEST(Given_State, When_QuarantinedFilesAccumulate_Then_OnlyNewestAreRetained)
+{
+    tailgate::test::LinuxTestHome home("linux-quarantine-prune");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    for (int suffix = 0; suffix < 6; ++suffix)
+    {
+        WriteRawFile(state / ("identity.json.corrupt.100000000" + std::to_string(suffix)), "{}");
+    }
+    WriteRawFile(state / "identity.json", "not json at all");
+
+    EXPECT_FALSE(tailgate::linux_frontend::ReadIdentity().has_value());
+    EXPECT_EQ(CountFilesWithPrefix(state, "identity.json.corrupt."), 3U);
+}
+
+TEST(Given_State, When_CrashedWriterLeftTemporaryFiles_Then_OnlyDeadOnesAreRemoved)
+{
+    tailgate::test::LinuxTestHome home("linux-stale-temp");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    const pid_t deadPid = DeadProcessId();
+    ASSERT_GT(deadPid, 0);
+    const std::string deadLeftover = "identity.json.tmp." + std::to_string(deadPid) + ".1";
+    const std::string liveLeftover =
+        "identity.json.tmp." + std::to_string(static_cast<long>(getpid())) + ".1";
+    WriteRawFile(state / deadLeftover, "{\"partial\":");
+    WriteRawFile(state / liveLeftover, "{\"partial\":");
+    WriteRawFile(state / "settings.json", "{}");
+
+    const std::size_t removed = tailgate::linux_frontend::RemoveStaleTemporaryFiles();
+
+    EXPECT_EQ(removed, 1U);
+    EXPECT_FALSE(std::filesystem::exists(state / deadLeftover));
+    EXPECT_TRUE(std::filesystem::exists(state / liveLeftover));
+    EXPECT_TRUE(std::filesystem::exists(state / "settings.json"));
+}
+
+TEST(Given_State, When_PowerLossLeftPartialWrite_Then_ReadsRecoverAndNextWriteSucceeds)
+{
+    tailgate::test::LinuxTestHome home("linux-power-loss");
+    const std::filesystem::path state = home.Path() / ".tailgate";
+    std::filesystem::create_directories(state);
+    const pid_t deadPid = DeadProcessId();
+    ASSERT_GT(deadPid, 0);
+    WriteRawFile(state / ("identity.json.tmp." + std::to_string(deadPid) + ".1"),
+                 R"({"MachinePrivateKey":"truncated")");
+
+    EXPECT_FALSE(tailgate::linux_frontend::ReadIdentity().has_value());
+    EXPECT_EQ(tailgate::linux_frontend::RemoveStaleTemporaryFiles(), 1U);
+
+    tailgate::linux_frontend::IdentityState identity;
+    identity.MachinePrivateKey.fill(7);
+    identity.NodePrivateKey.fill(8);
+    identity.DiscoPrivateKey.fill(9);
+    identity.Hostname = "after-power-loss";
+    identity.RegistrationComplete = true;
+    tailgate::linux_frontend::WriteIdentity(identity);
+
+    const auto restored = tailgate::linux_frontend::ReadIdentity();
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_EQ(restored->Hostname, "after-power-loss");
+    EXPECT_EQ(CountFilesWithPrefix(state, "identity.json.tmp."), 0U);
+}
+
+TEST(Given_State, When_SteadyStateStatusUpdates_Then_NoDurableFlashWrites)
+{
+    tailgate::test::LinuxTestHome home("linux-write-budget");
+    const auto stateDir = (home.Path() / "persist").string();
+    const auto runDir = (home.Path() / "volatile").string();
+    tailgate::linux_frontend::ConfigureStorage(tailgate::linux_frontend::StorageConfig{
+        .StateDir = stateDir,
+        .RunDir = runDir,
+        .SocketPath = {},
+        .MemoryState = false,
+    });
+    tailgate::linux_frontend::ResetWriteCountersForTesting();
+
+    tailgate::linux_frontend::DaemonStatus status;
+    status.BackendState = "Running";
+    status.Online = true;
+    for (int iteration = 0; iteration < 5; ++iteration)
+    {
+        tailgate::linux_frontend::WriteDaemonStatus(status);
+    }
+
+    EXPECT_EQ(tailgate::linux_frontend::DurableWriteCount(), 0U);
+    EXPECT_GE(tailgate::linux_frontend::VolatileWriteCount(), 1U);
+
+    tailgate::linux_frontend::IdentityState identity;
+    identity.MachinePrivateKey.fill(1);
+    identity.NodePrivateKey.fill(2);
+    identity.DiscoPrivateKey.fill(3);
+    identity.Hostname = "budget";
+    tailgate::linux_frontend::WriteIdentity(identity);
+    const std::uint64_t durableAfterFirstWrite = tailgate::linux_frontend::DurableWriteCount();
+    EXPECT_EQ(durableAfterFirstWrite, 1U);
+
+    // Unchanged state must be deduplicated instead of rewriting flash.
+    tailgate::linux_frontend::WriteIdentity(identity);
+    EXPECT_EQ(tailgate::linux_frontend::DurableWriteCount(), durableAfterFirstWrite);
+
+    tailgate::linux_frontend::ResetStorageForTesting();
+    tailgate::linux_frontend::ResetWriteCountersForTesting();
 }

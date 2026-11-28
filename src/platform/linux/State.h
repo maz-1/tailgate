@@ -114,6 +114,15 @@ void RemoveRelaySession();
 void RemoveLegacyHostedProfiles();
 [[nodiscard]] bool IsProcessRunning(pid_t pid);
 
+// Flash-wear instrumentation. Durable writes target the persistent state directory (fsync +
+// atomic rename); volatile writes target the runtime directory or best-effort files.
+[[nodiscard]] std::uint64_t DurableWriteCount();
+[[nodiscard]] std::uint64_t VolatileWriteCount();
+void ResetWriteCountersForTesting();
+
+// Removes ".tmp.<pid>.<seq>" leftovers of writers that died mid-write. Returns the count.
+[[nodiscard]] std::size_t RemoveStaleTemporaryFiles();
+
 void SaveResolverConfiguration();
 void RestoreResolverConfiguration();
 void RemoveResolverBackup();
