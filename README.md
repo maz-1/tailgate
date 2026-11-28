@@ -18,7 +18,7 @@ Tailgate currently focuses on:
 
 ### Embedded Linux Build & Daemon Usage
 
-Minimal embedded build (prunes QR rendering, Taildrive/netstack, Userspace Net, SSH, Serve, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`; optional features can be re-enabled selectively with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`, `-DTAILGATE_ENABLE_SSH=ON`, `-DTAILGATE_ENABLE_SERVE=ON`):
+Minimal embedded build (prunes QR rendering, Taildrive/netstack, Userspace Net, SSH, Serve, Funnel/ACME, and Hosted mode; excludes `Boost`, `Expat`, and `Zint`; enables `-Os`/section GC and reduced queue/pool defaults; optional features can be re-enabled selectively with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`, `-DTAILGATE_ENABLE_SSH=ON`, `-DTAILGATE_ENABLE_SERVE=ON`):
 
 ```sh
 cmake -S . -B build-minimal -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -59,7 +59,7 @@ Key Linux daemon, storage, and resilience flags:
 - Funnel & Serve (`serve`, `funnel`)
 - Taildrive
 4. Diagnostics & Interface
-- CLI resembling the official `tailscale` client (including `ip`, `whois`, `netcheck`, `status`, `ping`, `set`, `serve`, `daemon`).
+- CLI resembling the official `tailscale` client (`up`, `daemon`, `down`, `logout`, `status`, `ping`, `set`, `funnel`, `serve`, `expose`, `ip`, `whois`, `netcheck`).
 
 ## Limitations
 
