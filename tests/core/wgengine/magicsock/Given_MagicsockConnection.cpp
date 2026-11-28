@@ -422,4 +422,49 @@ TEST_F(Given_MagicsockConnection,
     EXPECT_TRUE(m_socketFactory->States.front()->Closed);
 }
 
+TEST_F(Given_MagicsockConnection,
+       When_TransientSocketErrorCoexistsWithReadable_Then_SocketStaysLiveAndDeliversDatagram)
+{
+    const nettype::UdpDatagram datagram{.Source = Destination(), .Payload = {15, 16}};
+    ASSERT_TRUE(m_subject->Open(Options()));
+    ASSERT_EQ(m_socketFactory->States.size(), 1U);
+    m_socketFactory->States.front()->ClearErrorResult = true;
+    m_socketFactory->States.front()->Incoming.push_back(nettype::UdpReceiveResult{
+        .Result = nettype::SocketIoResult::Complete,
+        .Datagram = datagram,
+    });
+    const tailgate::base::Event event{
+        .Token = SocketToken,
+        .Readiness =
+            tailgate::base::EventReadiness::Error | tailgate::base::EventReadiness::Readable,
+    };
+
+    const magicsock::Connection::EventResult result =
+        m_subject->ProcessEvent(event, 1, TestReceiveSize);
+
+    EXPECT_TRUE(result.Handled);
+    EXPECT_EQ(result.Status, magicsock::Connection::EventStatus::Ready);
+    EXPECT_EQ(m_socketFactory->States.front()->ClearErrorCalls, 1U);
+    ASSERT_EQ(result.Datagrams.size(), 1U);
+    EXPECT_EQ(result.Datagrams.front().Payload, datagram.Payload);
+}
+
+TEST_F(Given_MagicsockConnection, When_FatalSocketErrorArrives_Then_EventStatusErrorIsReturned)
+{
+    ASSERT_TRUE(m_subject->Open(Options()));
+    ASSERT_EQ(m_socketFactory->States.size(), 1U);
+    m_socketFactory->States.front()->ClearErrorResult = false;
+    const tailgate::base::Event event{
+        .Token = SocketToken,
+        .Readiness = tailgate::base::EventReadiness::Error,
+    };
+
+    const magicsock::Connection::EventResult result =
+        m_subject->ProcessEvent(event, 1, TestReceiveSize);
+
+    EXPECT_TRUE(result.Handled);
+    EXPECT_EQ(result.Status, magicsock::Connection::EventStatus::Error);
+    EXPECT_EQ(m_socketFactory->States.front()->ClearErrorCalls, 1U);
+}
+
 } // namespace

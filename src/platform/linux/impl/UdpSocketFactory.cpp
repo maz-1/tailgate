@@ -107,6 +107,7 @@ bool IsUnavailableSendError(int error) noexcept
     {
     case EACCES:
     case EADDRNOTAVAIL:
+    case ECONNREFUSED:
     case EHOSTDOWN:
     case EHOSTUNREACH:
     case EMSGSIZE:
@@ -116,6 +117,24 @@ bool IsUnavailableSendError(int error) noexcept
         return true;
     default:
         return false;
+    }
+}
+
+bool IsTransientUdpError(int error) noexcept
+{
+    switch (error)
+    {
+    case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+    case EWOULDBLOCK:
+#endif
+    case EINTR:
+    case ENOBUFS:
+    case ECONNRESET:
+    case EPIPE:
+        return true;
+    default:
+        return IsUnavailableSendError(error);
     }
 }
 
@@ -208,25 +227,39 @@ public:
         }
         sockaddr_storage source{};
         socklen_t sourceSize = sizeof(source);
-        const ssize_t received = recvfrom(m_descriptor.Fd,
-                                          m_readBuffer.data(),
-                                          readSize,
-                                          MSG_DONTWAIT,
-                                          reinterpret_cast<sockaddr*>(&source),
-                                          &sourceSize);
-        if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        ssize_t received = -1;
+        for (std::size_t transientErrors = 0;; ++transientErrors)
         {
-            return {};
-        }
-        if (received < 0 && (errno == EBADF || errno == ENOTSOCK))
-        {
-            return tailgate::types::nettype::UdpReceiveResult{
-                .Result = tailgate::types::nettype::SocketIoResult::Closed,
-                .Datagram = {},
-            };
-        }
-        if (received < 0)
-        {
+            sourceSize = sizeof(source);
+            received = recvfrom(m_descriptor.Fd,
+                                m_readBuffer.data(),
+                                readSize,
+                                MSG_DONTWAIT,
+                                reinterpret_cast<sockaddr*>(&source),
+                                &sourceSize);
+            if (received >= 0)
+            {
+                break;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                return {};
+            }
+            if (errno == EBADF || errno == ENOTSOCK)
+            {
+                return tailgate::types::nettype::UdpReceiveResult{
+                    .Result = tailgate::types::nettype::SocketIoResult::Closed,
+                    .Datagram = {},
+                };
+            }
+            if (IsTransientUdpError(errno))
+            {
+                if (transientErrors + 1 >= BatchCapacity)
+                {
+                    return {};
+                }
+                continue;
+            }
             throw std::system_error(errno, std::generic_category());
         }
         return tailgate::types::nettype::UdpReceiveResult{
@@ -258,6 +291,7 @@ public:
         }
         EnsureBatchReadStorage(readSize);
         std::size_t totalReceived = 0;
+        std::size_t transientErrors = 0;
         terminalResult = tailgate::types::nettype::SocketIoResult::Complete;
         while (totalReceived < maximumDatagrams)
         {
@@ -293,6 +327,15 @@ public:
                 {
                     terminalResult = tailgate::types::nettype::SocketIoResult::Closed;
                     break;
+                }
+                if (IsTransientUdpError(errno))
+                {
+                    if (++transientErrors >= BatchCapacity)
+                    {
+                        terminalResult = tailgate::types::nettype::SocketIoResult::WouldBlock;
+                        break;
+                    }
+                    continue;
                 }
                 throw std::system_error(errno, std::generic_category());
             }
@@ -430,6 +473,21 @@ public:
             throw std::system_error(errno, std::generic_category());
         }
         return PortableEndpoint(endpoint);
+    }
+
+    bool ClearTransientError() override
+    {
+        if (m_descriptor.Fd < 0)
+        {
+            return false;
+        }
+        int socketError = 0;
+        socklen_t errorSize = sizeof(socketError);
+        if (getsockopt(m_descriptor.Fd, SOL_SOCKET, SO_ERROR, &socketError, &errorSize) != 0)
+        {
+            return false;
+        }
+        return socketError == 0 || IsTransientUdpError(socketError);
     }
 
     void SetWriteInterest(bool enabled) override

@@ -5,6 +5,11 @@ namespace tailgate::types::nettype
 
 UdpSocket::~UdpSocket() = default;
 
+bool UdpSocket::ClearTransientError()
+{
+    return false;
+}
+
 std::size_t UdpSocket::TryReceiveBatch(std::size_t maximumDatagrams,
                                        std::size_t maximumSize,
                                        std::vector<UdpDatagram>& datagrams,

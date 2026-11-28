@@ -239,7 +239,8 @@ ConnectionImpl::EventResult ConnectionImpl::ProcessEvent(const tailgate::base::E
         .Status = EventStatus::Ready,
         .Datagrams = {},
     };
-    if (tailgate::base::HasReadiness(event.Readiness, tailgate::base::EventReadiness::Error))
+    if (tailgate::base::HasReadiness(event.Readiness, tailgate::base::EventReadiness::Error) &&
+        !m_socket->ClearTransientError())
     {
         result.Status = EventStatus::Error;
         return result;

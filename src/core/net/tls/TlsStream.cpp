@@ -1,7 +1,10 @@
 #include "tailgate/net/tls/TlsStream.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include <mbedtls/error.h>
@@ -29,6 +32,76 @@ std::runtime_error TlsError(const std::string& operation, int error)
     return std::runtime_error(std::format("{}: {}.", operation, message.data()));
 }
 
+struct ParsedCaChain final
+{
+    mbedtls_x509_crt Chain{};
+
+    ParsedCaChain()
+    {
+        mbedtls_x509_crt_init(&Chain);
+    }
+
+    ~ParsedCaChain()
+    {
+        mbedtls_x509_crt_free(&Chain);
+    }
+
+    ParsedCaChain(const ParsedCaChain&) = delete;
+    ParsedCaChain& operator=(const ParsedCaChain&) = delete;
+};
+
+struct CaChainCacheEntry
+{
+    std::vector<std::uint8_t> TerminatedPem;
+    std::shared_ptr<const ParsedCaChain> Parsed;
+};
+
+std::shared_ptr<const ParsedCaChain> ParseOrLookupCaChain(const std::vector<std::uint8_t>& caPem)
+{
+    std::vector<std::uint8_t> terminatedCa = caPem;
+    if (terminatedCa.empty() || terminatedCa.back() != 0)
+    {
+        terminatedCa.push_back(0);
+    }
+
+    constexpr std::size_t MaxCacheEntries = 4;
+    static std::mutex cacheMutex;
+    static std::vector<CaChainCacheEntry> cache;
+
+    const std::lock_guard lock(cacheMutex);
+    for (auto it = cache.begin(); it != cache.end(); ++it)
+    {
+        if (it->TerminatedPem.size() == terminatedCa.size() && it->TerminatedPem == terminatedCa)
+        {
+            std::shared_ptr<const ParsedCaChain> matched = it->Parsed;
+            if (it != cache.begin())
+            {
+                std::rotate(cache.begin(), it, it + 1);
+            }
+            return matched;
+        }
+    }
+
+    auto parsed = std::make_shared<ParsedCaChain>();
+    const int result = mbedtls_x509_crt_parse(
+        const_cast<mbedtls_x509_crt*>(&parsed->Chain), terminatedCa.data(), terminatedCa.size());
+    if (result < 0)
+    {
+        throw TlsError("TLS CA parsing failed", result);
+    }
+
+    if (cache.size() >= MaxCacheEntries)
+    {
+        cache.pop_back();
+    }
+    cache.insert(cache.begin(),
+                 CaChainCacheEntry{
+                     .TerminatedPem = std::move(terminatedCa),
+                     .Parsed = parsed,
+                 });
+    return parsed;
+}
+
 } // namespace
 
 class TlsStream::Impl
@@ -40,18 +113,8 @@ public:
          bool allowTls13)
         : Impl(transport)
     {
-        std::vector<std::uint8_t> terminatedCa = caPem;
-        if (terminatedCa.empty() || terminatedCa.back() != 0)
-        {
-            terminatedCa.push_back(0);
-        }
-        int result =
-            mbedtls_x509_crt_parse(&Certificates, terminatedCa.data(), terminatedCa.size());
-        if (result < 0)
-        {
-            throw TlsError("TLS CA parsing failed", result);
-        }
-        result = mbedtls_ssl_config_defaults(&Config,
+        CaChain = ParseOrLookupCaChain(caPem);
+        int result = mbedtls_ssl_config_defaults(&Config,
                                              MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM,
                                              MBEDTLS_SSL_PRESET_DEFAULT);
@@ -60,7 +123,8 @@ public:
             throw TlsError("TLS configuration failed", result);
         }
         mbedtls_ssl_conf_authmode(&Config, MBEDTLS_SSL_VERIFY_REQUIRED);
-        mbedtls_ssl_conf_ca_chain(&Config, &Certificates, nullptr);
+        mbedtls_ssl_conf_ca_chain(
+            &Config, const_cast<mbedtls_x509_crt*>(&CaChain->Chain), nullptr);
         mbedtls_ssl_conf_min_tls_version(&Config, MBEDTLS_SSL_VERSION_TLS1_2);
         if (!allowTls13)
         {
@@ -113,7 +177,7 @@ public:
         }
         mbedtls_ssl_free(&Ssl);
         mbedtls_ssl_config_free(&Config);
-        mbedtls_x509_crt_free(&Certificates);
+        CaChain.reset();
     }
 
     static int Send(void* context, const unsigned char* data, std::size_t size)
@@ -156,9 +220,9 @@ public:
 
     tailgate::crypto::detail::PsaCryptoContext CryptoContext;
     ByteStream& Transport;
+    std::shared_ptr<const ParsedCaChain> CaChain;
     mbedtls_ssl_context Ssl{};
     mbedtls_ssl_config Config{};
-    mbedtls_x509_crt Certificates{};
     bool ReadWantsWrite = false;
     bool WriteWantsRead = false;
     bool HandshakeFinished = false;
@@ -174,7 +238,6 @@ private:
     {
         mbedtls_ssl_init(&Ssl);
         mbedtls_ssl_config_init(&Config);
-        mbedtls_x509_crt_init(&Certificates);
     }
 };
 

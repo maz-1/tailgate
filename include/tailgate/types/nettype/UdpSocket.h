@@ -58,6 +58,9 @@ public:
     // Port zero means native binding is still pending. A completed bind has a
     // nonzero port and signals Writable; setup failure signals Error instead.
     [[nodiscard]] virtual tailgate::net::Endpoint LocalEndpoint() const = 0;
+    // Clears any pending asynchronous socket error. Returns true if the error was a transient
+    // per-datagram/path error (such as ICMP unreachable/refused) and the socket remains usable.
+    [[nodiscard]] virtual bool ClearTransientError();
     virtual void SetWriteInterest(bool enabled) = 0;
     virtual void Close() noexcept = 0;
 };

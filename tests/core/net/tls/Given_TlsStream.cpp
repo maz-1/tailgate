@@ -128,3 +128,21 @@ TEST(Given_TlsStream, When_WriteInputProgresses_Then_WriteCompletes)
     EXPECT_EQ(calls, 3);
     EXPECT_EQ(readGeneration, 1U);
 }
+
+TEST(Given_TlsStream, When_MultipleStreamsShareCaBundle_Then_CachedStoreOutlivesSingleStream)
+{
+    tailgate::tests::fakes::FakeByteStream transportA("TLS transport A");
+    tailgate::tests::fakes::FakeByteStream transportB("TLS transport B");
+    transportA.ReadWouldBlock = true;
+    transportB.ReadWouldBlock = true;
+    const std::string certificate(tailgate::tests::fakes::ExampleCertificate);
+    const std::vector<std::uint8_t> caPem(certificate.begin(), certificate.end());
+
+    auto first = std::make_unique<tailgate::net::tls::TlsStream>(
+        transportA, "node.example.ts.net", caPem, false);
+    tailgate::net::tls::TlsStream second(transportB, "node.example.ts.net", caPem, false);
+    first.reset();
+
+    EXPECT_FALSE(second.HandshakeComplete());
+    EXPECT_TRUE(second.WriteNeedsRead());
+}

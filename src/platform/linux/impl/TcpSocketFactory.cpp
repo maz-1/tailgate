@@ -9,10 +9,13 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,6 +36,65 @@ namespace tailgate::linux_frontend::impl
 namespace
 {
 
+constexpr std::size_t MaxTls12OnlyHosts = 64;
+
+std::mutex& Tls12HostMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_set<std::string>& Tls12OnlyHosts()
+{
+    static std::unordered_set<std::string> hosts;
+    return hosts;
+}
+
+bool ShouldUseTls12Only(std::string_view serverName)
+{
+    if (serverName.empty())
+    {
+        return false;
+    }
+    const std::lock_guard lock(Tls12HostMutex());
+    return Tls12OnlyHosts().contains(std::string(serverName));
+}
+
+void RememberTls12OnlyHost(std::string_view serverName)
+{
+    if (serverName.empty())
+    {
+        return;
+    }
+    const std::lock_guard lock(Tls12HostMutex());
+    auto& hosts = Tls12OnlyHosts();
+    if (hosts.size() < MaxTls12OnlyHosts)
+    {
+        hosts.emplace(serverName);
+    }
+}
+
+bool IsUnknownX509OidError(const std::runtime_error& error) noexcept
+{
+    return std::string_view(error.what()).find("X509 - Requested OID is unknown") !=
+           std::string_view::npos;
+}
+
+std::unique_ptr<TcpStream> OpenConnectedTcpStream(const tailgate::types::nettype::TcpSocketOptions& options,
+                                                  TcpResolver& resolver,
+                                                  TcpSocketBinder& binder)
+{
+    return std::make_unique<TcpStream>(
+        resolver,
+        binder,
+        options.ConnectAddress,
+        options.Service,
+        options.NetworkInterface.value_or(std::string{}),
+        static_cast<int>(options.IoTimeout.count()),
+        static_cast<int>(options.ConnectTimeout.value_or(std::chrono::seconds{}).count()),
+        options.Cancellation);
+}
+
 class TcpSocket final : public tailgate::types::nettype::TcpSocket
 {
 public:
@@ -40,15 +102,7 @@ public:
               std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> eventRegistry,
               TcpResolver& resolver,
               TcpSocketBinder& binder)
-        : m_transport(std::make_unique<TcpStream>(
-              resolver,
-              binder,
-              options.ConnectAddress,
-              options.Service,
-              options.NetworkInterface.value_or(std::string{}),
-              static_cast<int>(options.IoTimeout.count()),
-              static_cast<int>(options.ConnectTimeout.value_or(std::chrono::seconds{}).count()),
-              options.Cancellation)),
+        : m_transport(OpenConnectedTcpStream(options, resolver, binder)),
           m_eventRegistry(std::move(eventRegistry)),
           m_readinessToken(options.ReadinessToken),
           m_ioTimeout(options.IoTimeout),
@@ -57,8 +111,27 @@ public:
     {
         if (options.TlsServerName)
         {
-            m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
-                *m_transport, *options.TlsServerName, LoadCaBundle(), options.AllowTls13);
+            const std::vector<std::uint8_t> caPem = LoadCaBundle();
+            const bool allowTls13 = options.AllowTls13 && !ShouldUseTls12Only(*options.TlsServerName);
+            try
+            {
+                m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
+                    *m_transport, *options.TlsServerName, caPem, allowTls13);
+            }
+            catch (const std::runtime_error& error)
+            {
+                // MbedTLS 4.1.0 TLS 1.3 fails on trailing unknown-OID metacerts (e.g. DERP
+                // Ed25519 keys) when extensions_len == 0; retry with TLS 1.2 on a fresh socket.
+                if (!allowTls13 || !IsUnknownX509OidError(error))
+                {
+                    throw;
+                }
+                m_tls.reset();
+                m_transport = OpenConnectedTcpStream(options, resolver, binder);
+                m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
+                    *m_transport, *options.TlsServerName, caPem, false);
+                RememberTls12OnlyHost(*options.TlsServerName);
+            }
         }
         if (options.NonBlockingAfterConnect)
         {

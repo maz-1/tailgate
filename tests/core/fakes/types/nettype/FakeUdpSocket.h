@@ -30,6 +30,8 @@ struct FakeUdpSocketState
     std::function<void(const tailgate::net::Endpoint&, const std::vector<std::uint8_t>&)> OnSend;
     bool Closed = false;
     bool WriteInterest = false;
+    bool ClearErrorResult = false;
+    std::size_t ClearErrorCalls = 0;
 };
 
 class FakeUdpSocket final : public tailgate::types::nettype::UdpSocket
@@ -82,6 +84,12 @@ public:
     tailgate::net::Endpoint LocalEndpoint() const override
     {
         return m_state->LocalEndpoint;
+    }
+
+    bool ClearTransientError() override
+    {
+        ++m_state->ClearErrorCalls;
+        return m_state->ClearErrorResult;
     }
 
     void SetWriteInterest(bool enabled) override

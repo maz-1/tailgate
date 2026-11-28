@@ -380,3 +380,17 @@ TEST(Given_LinuxUdpSocketFactory,
     EXPECT_EQ(received[1].Payload, segA2);
     EXPECT_EQ(received[2].Payload, segA3);
 }
+
+TEST(Given_LinuxUdpSocketFactory, When_ClearingSocketErrorOnOpenOrClosedSocket_Then_ReportsStatus)
+{
+    auto registry = std::make_shared<tailgate::linux_frontend::event::EventRegistry>();
+    tailgate::linux_frontend::impl::UdpSocketFactory factory(registry);
+    tailgate::types::nettype::UdpSocketOptions options;
+    options.BindEndpoint = tailgate::net::Endpoint(Loopback, 0);
+    auto socket = factory.OpenUdpSocket(options);
+    ASSERT_NE(socket, nullptr);
+
+    EXPECT_TRUE(socket->ClearTransientError());
+    socket->Close();
+    EXPECT_FALSE(socket->ClearTransientError());
+}
