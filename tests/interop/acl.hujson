@@ -1,0 +1,5 @@
+{
+  "acls": [
+    { "action": "accept", "src": ["alice"], "dst": ["bob:*"] }
+  ]
+}

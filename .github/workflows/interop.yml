@@ -7,9 +7,9 @@ on:
 
 jobs:
   headscale:
-    name: Headscale 0.22.3 two-node tailnet
+    name: Headscale 0.22.3 scenarios
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
     - name: Checkout
       uses: actions/checkout@v6
@@ -19,6 +19,11 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y cmake ninja-build
 
+    - name: Verify TUN Support
+      run: |
+        docker run --rm --cap-add=NET_ADMIN --device /dev/net/tun alpine:3.20 \
+          sh -c 'test -c /dev/net/tun'
+
     - name: Configure
       run: |
         cmake                             \
@@ -27,7 +32,6 @@ jobs:
           -G Ninja                        \
           -DCMAKE_BUILD_TYPE=Release      \
           -DTAILGATE_EMBEDDED_MINIMAL=ON  \
-          -DTAILGATE_ENABLE_USERSPACE_NET=ON \
           -DTAILGATE_STATIC_LINKING=OFF
 
     - name: Build
@@ -36,4 +40,4 @@ jobs:
     - name: Run Headscale Interop
       run: |
         TAILGATE_BINARY=build-interop/tailgate \
-          bash scripts/interop/run-headscale.sh
+          bash scripts/interop/run-headscale.sh all

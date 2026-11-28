@@ -126,3 +126,28 @@ TEST(Given_RouterConfig, When_AcceptRoutesIsFalse_Then_ExternalSubnetsAreFiltere
                         tailgate::net::packet::IpPrefix::TryParse("2001:db8::/32").value()),
               fullWithExit.RoutesV6().end());
 }
+
+TEST(Given_RouterConfig, When_MagicDnsDomainIsPresent_Then_ServiceIpRouteIsAdded)
+{
+    tailgate::types::netmap::NetworkConfig networkMap;
+    networkMap.SelfAddress("100.64.0.5");
+    networkMap.MagicDnsDomain("example.internal");
+
+    const tailgate::wgengine::router::Config result =
+        tailgate::wgengine::router::Config::Build(networkMap);
+
+    EXPECT_EQ(result.Routes(),
+              (std::vector<tailgate::net::packet::Ipv4Prefix>{TailnetRoute, DnsRoute}));
+}
+
+TEST(Given_RouterConfig, When_MagicDnsDomainIsEmpty_Then_ServiceIpRouteIsNotAdded)
+{
+    tailgate::types::netmap::NetworkConfig networkMap;
+    networkMap.SelfAddress("100.64.0.5");
+
+    const tailgate::wgengine::router::Config result =
+        tailgate::wgengine::router::Config::Build(networkMap);
+
+    EXPECT_EQ(result.Routes(),
+              (std::vector<tailgate::net::packet::Ipv4Prefix>{TailnetRoute}));
+}

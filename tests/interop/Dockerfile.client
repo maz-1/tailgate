@@ -1,0 +1,5 @@
+FROM ubuntu:24.04
+# Tooling for the Headscale interop scenarios: route inspection and real ICMP/DNS traffic.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates dnsutils iproute2 iputils-ping \
+  && rm -rf /var/lib/apt/lists/*

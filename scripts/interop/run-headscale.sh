@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Headscale interoperability test.
+# Headscale interoperability scenarios for Tailgate.
 #
-# Registers two Tailgate nodes against a self-hosted Headscale control server and verifies
-# netmap parsing, embedded DERP relay connectivity, and peer ping.
+# Scenarios (first argument, default "baseline"; "all" runs every scenario):
+#   baseline  registration, netmap visibility, and bidirectional ICMP over the TUN
+#   acl       destination-side ACL enforcement (alice -> bob allowed, bob -> alice denied)
+#   magicdns  100.100.100.100 answers peer names from the netmap
 #
 # Requirements:
-#   - docker + openssl
-#   - a Linux Tailgate binary built with -DTAILGATE_ENABLE_USERSPACE_NET=ON so the clients
-#     need neither /dev/net/tun nor CAP_NET_ADMIN
+#   - docker with permission to run --cap-add=NET_ADMIN --device /dev/net/tun
+#   - openssl
+#   - a Linux Tailgate binary (TUN mode; the default build works)
 #
 # Usage:
-#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh
+#   TAILGATE_BINARY=build/tailgate scripts/interop/run-headscale.sh [all|baseline|acl|magicdns]
 #
 # Environment:
 #   TAILGATE_BINARY   Linux tailgate binary (default: build/tailgate)
 #   HEADSCALE_IMAGE   control server image (default: headscale/headscale:0.22.3)
-#   CLIENT_IMAGE      client container image (default: ubuntu:24.04)
+#   CLIENT_IMAGE      client image; built from tests/interop/Dockerfile.client when unset
 #   KEEP=1            keep containers and the working directory for debugging
 set -euo pipefail
 
@@ -23,16 +25,16 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
 binary=${TAILGATE_BINARY:-$repo_root/build/tailgate}
 headscale_image=${HEADSCALE_IMAGE:-headscale/headscale:0.22.3}
-client_image=${CLIENT_IMAGE:-ubuntu:24.04}
+client_image=${CLIENT_IMAGE:-tailgate-interop-client:local}
+scenario=${1:-baseline}
 
 suffix=$$
-network="tailgate-interop-$suffix"
-headscale_name="tailgate-headscale-$suffix"
-node1_name="tailgate-node1-$suffix"
-node2_name="tailgate-node2-$suffix"
 workdir=$(mktemp -d)
+containers=()
+networks=()
 
-log() { printf '%s\n' "==> $*"; }
+log() { printf '%s\n' "==> $*" >&2; }
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
     local status=$?
@@ -40,133 +42,234 @@ cleanup() {
         log "KEEP=1: leaving containers and $workdir in place"
         return "$status"
     fi
-    docker rm -f "$node1_name" "$node2_name" "$headscale_name" >/dev/null 2>&1 || true
-    docker network rm "$network" >/dev/null 2>&1 || true
+    local name
+    for name in "${containers[@]:-}"; do
+        [ -n "$name" ] && docker rm -f "$name" >/dev/null 2>&1 || true
+    done
+    for name in "${networks[@]:-}"; do
+        [ -n "$name" ] && docker network rm "$name" >/dev/null 2>&1 || true
+    done
     rm -rf "$workdir"
     return "$status"
 }
 trap cleanup EXIT
 
 for tool in docker openssl; do
-    command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
+    command -v "$tool" >/dev/null || fail "$tool is required"
 done
-[ -f "$binary" ] || { echo "tailgate binary not found: $binary" >&2; exit 1; }
+[ -f "$binary" ] || fail "tailgate binary not found: $binary"
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
-# Docker Desktop needs Windows paths for bind mounts; container-internal paths must stay verbatim.
+docker_root=$repo_root
 if command -v cygpath >/dev/null 2>&1; then
     workdir=$(cygpath -m "$workdir")
     binary=$(cygpath -m "$binary")
+    docker_root=$(cygpath -m "$repo_root")
 fi
 
-log "workdir: $workdir"
+if [ -z "${CLIENT_IMAGE:-}" ]; then
+    log "building client image $client_image"
+    docker build -q -t "$client_image" -f "$docker_root/tests/interop/Dockerfile.client" \
+        "$docker_root/tests/interop" >/dev/null
+fi
+
 log "tailgate: $binary"
 log "headscale: $headscale_image"
 
-# 1. Private CA and a server certificate for the in-network alias "headscale".
-mkdir -p "$workdir/certs" "$workdir/data"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$workdir/ca.key" \
-    -out "$workdir/certs/ca.crt" -days 2 -subj "/CN=tailgate-interop-ca" >/dev/null 2>&1
-openssl req -newkey rsa:2048 -nodes -keyout "$workdir/certs/tls.key" \
-    -out "$workdir/tls.csr" -subj "/CN=headscale" >/dev/null 2>&1
-printf 'subjectAltName=DNS:headscale\n' >"$workdir/ext.cnf"
-openssl x509 -req -in "$workdir/tls.csr" -CA "$workdir/certs/ca.crt" -CAkey "$workdir/ca.key" \
-    -CAcreateserial -out "$workdir/certs/tls.crt" -days 2 \
-    -extfile "$workdir/ext.cnf" >/dev/null 2>&1
-cp "$repo_root/tests/interop/headscale-config.yaml" "$workdir/config.yaml"
+start_headscale() {
+    local name=$1
+    local dir="$workdir/$name"
+    local network="tailgate-interop-$name-$suffix"
+    local container="tailgate-hs-$name-$suffix"
 
-# 2. Control server.
-docker network create "$network" >/dev/null
-docker run -d --name "$headscale_name" --network "$network" --network-alias headscale \
-    -v "$workdir:/etc/headscale:ro" -v "$workdir/data:/var/lib/headscale" \
-    "$headscale_image" headscale serve >/dev/null
+    mkdir -p "$dir/certs" "$dir/data"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/ca.key" \
+        -out "$dir/certs/ca.crt" -days 2 -subj "/CN=tailgate-interop-ca" >/dev/null 2>&1
+    openssl req -newkey rsa:2048 -nodes -keyout "$dir/certs/tls.key" \
+        -out "$dir/tls.csr" -subj "/CN=headscale" >/dev/null 2>&1
+    printf 'subjectAltName=DNS:headscale\n' >"$dir/ext.cnf"
+    openssl x509 -req -in "$dir/tls.csr" -CA "$dir/certs/ca.crt" -CAkey "$dir/ca.key" \
+        -CAcreateserial -out "$dir/certs/tls.crt" -days 2 \
+        -extfile "$dir/ext.cnf" >/dev/null 2>&1
 
-wait_for_headscale() {
+    cp "$repo_root/tests/interop/headscale-config.yaml" "$dir/config.yaml"
+    case "$name" in
+    acl)
+        cp "$repo_root/tests/interop/acl.hujson" "$dir/acl.hujson"
+        sed -i 's|^acl_policy_path: ""|acl_policy_path: /etc/headscale/acl.hujson|' "$dir/config.yaml"
+        ;;
+    magicdns)
+        sed -i 's/^  magic_dns: false/  magic_dns: true/; s/^  nameservers: \[\]/  nameservers: [1.1.1.1]/' \
+            "$dir/config.yaml"
+        ;;
+    esac
+
+    docker network create "$network" >/dev/null
+    networks+=("$network")
+    docker run -d --name "$container" --network "$network" --network-alias headscale \
+        -v "$dir:/etc/headscale:ro" -v "$dir/data:/var/lib/headscale" \
+        "$headscale_image" headscale serve >/dev/null
+    containers+=("$container")
+
     for _ in $(seq 1 60); do
-        if docker exec "$headscale_name" headscale nodes list >/dev/null 2>&1; then
+        if docker exec "$container" headscale nodes list >/dev/null 2>&1; then
+            printf '%s' "$container"
             return 0
         fi
         sleep 1
     done
-    docker logs "$headscale_name" >&2 || true
-    return 1
+    docker logs "$container" >&2 || true
+    fail "headscale ($name) did not become ready"
 }
-wait_for_headscale || { echo "headscale did not become ready" >&2; exit 1; }
 
-docker exec "$headscale_name" headscale users create tailnet >/dev/null
-auth_key=$(docker exec "$headscale_name" headscale preauthkeys create --user tailnet \
-    --reusable --expiration 1h | tr -d '\r\n')
-log "preauth key: $auth_key"
+create_key() {
+    local headscale=$1 user=$2
+    docker exec "$headscale" headscale users create "$user" >/dev/null 2>&1 || true
+    docker exec "$headscale" headscale preauthkeys create --user "$user" \
+        --reusable --expiration 1h | tr -d '\r\n'
+}
 
-# 3. Two clients in userspace-networking mode.
 start_node() {
-    local name=$1 hostname=$2
+    local name=$1 network=$2 dir=$3 hostname=$4 key=$5
     docker run -d --name "$name" --network "$network" \
+        --cap-add=NET_ADMIN --device /dev/net/tun \
         -v "$binary:/usr/local/bin/tailgate:ro" \
-        -v "$workdir:/etc/headscale:ro" \
+        -v "$dir:/etc/headscale:ro" \
         "$client_image" /usr/local/bin/tailgate \
         --ca-bundle=/etc/headscale/certs/ca.crt \
         --state=mem: \
-        --tun=userspace-networking \
-        up --login-server=https://headscale --auth-key="$auth_key" \
+        up --login-server=https://headscale --auth-key="$key" \
         --hostname="$hostname" --accept-dns=false --foreground >/dev/null
-}
-start_node "$node1_name" node1
-start_node "$node2_name" node2
-
-node_status() {
-    docker exec "$1" /usr/local/bin/tailgate --state=mem: status --json
+    containers+=("$name")
 }
 
-wait_for_running() {
+wait_for_ip() {
     local name=$1
     for _ in $(seq 1 90); do
-        if node_status "$name" 2>/dev/null | grep -q '"BackendState": "Running"'; then
-            return 0
+        if docker exec "$name" /usr/local/bin/tailgate --state=mem: status --json 2>/dev/null |
+            grep -q '"BackendState": "Running"'; then
+            local address
+            address=$(docker exec "$name" /usr/local/bin/tailgate --state=mem: ip -4 2>/dev/null |
+                tr -d '\r\n')
+            if [ -n "$address" ]; then
+                printf '%s' "$address"
+                return 0
+            fi
         fi
         sleep 1
     done
-    docker logs "$name" >&2 || true
     return 1
 }
-wait_for_running "$node1_name" || { echo "node1 did not reach Running" >&2; exit 1; }
-wait_for_running "$node2_name" || { echo "node2 did not reach Running" >&2; exit 1; }
 
-node1_ip=$(docker exec "$node1_name" /usr/local/bin/tailgate --state=mem: ip -4 | tr -d '\r\n')
-node2_ip=$(docker exec "$node2_name" /usr/local/bin/tailgate --state=mem: ip -4 | tr -d '\r\n')
-log "node1 address: $node1_ip"
-log "node2 address: $node2_ip"
-[ -n "$node1_ip" ] && [ -n "$node2_ip" ] ||
-    { echo "nodes did not receive tailnet addresses" >&2; exit 1; }
-[ "$node1_ip" != "$node2_ip" ] ||
-    { echo "nodes received the same address: $node1_ip" >&2; exit 1; }
+assert_ping_ok() {
+    local from=$1 target=$2 label=$3
+    for _ in $(seq 1 20); do
+        if docker exec "$from" ping -c 3 -W 4 "$target" 2>&1 | grep -q ' 0% packet loss'; then
+            log "$label: ping $from -> $target succeeded"
+            return 0
+        fi
+        sleep 2
+    done
+    docker logs "$from" >&2 || true
+    fail "$label: expected ping from $from to $target to succeed"
+}
 
-# 4. Peer visibility, then reachability (DERP or direct).
-for _ in $(seq 1 60); do
-    if node_status "$node2_name" | grep -q '"HostName": "node1"'; then
-        break
+assert_ping_denied() {
+    local from=$1 target=$2 label=$3
+    local output
+    output=$(docker exec "$from" ping -c 3 -W 4 "$target" 2>&1 || true)
+    if printf '%s' "$output" | grep -q ' 100% packet loss'; then
+        log "$label: ping $from -> $target denied as expected"
+        return 0
     fi
-    sleep 1
-done
-node_status "$node2_name" | grep -q '"HostName": "node1"' ||
-    { echo "node2 does not see node1 in its netmap" >&2; exit 1; }
-log "node2 sees node1 in the netmap"
+    printf '%s\n' "$output" >&2
+    fail "$label: expected ping from $from to $target to be dropped by the ACL"
+}
 
-ping_output=""
-for _ in $(seq 1 30); do
-    if ping_output=$(docker exec "$node1_name" /usr/local/bin/tailgate --state=mem: \
-            ping "$node2_ip" -c 3 --timeout 5 2>&1) &&
-        printf '%s' "$ping_output" | grep -q 'pong from'; then
-        break
-    fi
-    ping_output=""
-    sleep 2
-done
-if [ -z "$ping_output" ]; then
-    docker logs "$node1_name" >&2 || true
-    docker logs "$node2_name" >&2 || true
-    echo "ping from node1 to node2 ($node2_ip) failed" >&2
-    exit 1
-fi
-printf '%s\n' "$ping_output"
+node_dns_name() {
+    docker exec "$1" /usr/local/bin/tailgate --state=mem: status --json 2>/dev/null |
+        grep -m1 '"DnsName"' | sed 's/.*: "\(.*\)".*/\1/'
+}
 
-log "Headscale interop checks passed"
+NODE1=""
+NODE2=""
+IP1=""
+IP2=""
+
+start_pair() {
+    local name=$1
+    local headscale dir network key1 key2
+    headscale=$(start_headscale "$name")
+    dir="$workdir/$name"
+    network="tailgate-interop-$name-$suffix"
+    key1=$(create_key "$headscale" alice)
+    key2=$(create_key "$headscale" bob)
+    NODE1="tailgate-node1-$name-$suffix"
+    NODE2="tailgate-node2-$name-$suffix"
+    start_node "$NODE1" "$network" "$dir" node1 "$key1"
+    start_node "$NODE2" "$network" "$dir" node2 "$key2"
+    IP1=$(wait_for_ip "$NODE1") || {
+        docker logs "$NODE1" >&2 || true
+        fail "$name: node1 did not become ready"
+    }
+    IP2=$(wait_for_ip "$NODE2") || {
+        docker logs "$NODE2" >&2 || true
+        fail "$name: node2 did not become ready"
+    }
+    log "$name: node1=$IP1 node2=$IP2"
+}
+
+run_baseline() {
+    start_pair baseline
+
+    docker exec "$NODE1" ip route show table 52 | grep -q '100.64.0.0/10' ||
+        fail "baseline: 100.64.0.0/10 route is missing from table 52"
+    docker exec "$NODE2" /usr/local/bin/tailgate --state=mem: status --json |
+        grep -q '"HostName": "node1"' ||
+        fail "baseline: node2 does not see node1 in its netmap"
+
+    assert_ping_ok "$NODE1" "$IP2" baseline
+    assert_ping_ok "$NODE2" "$IP1" baseline
+}
+
+run_acl() {
+    start_pair acl
+
+    # Headscale applies ACLs at the destination, so alice -> bob is allowed while the reverse
+    # direction has no rule and must be dropped by node1's inbound packet filter.
+    assert_ping_ok "$NODE1" "$IP2" acl
+    assert_ping_denied "$NODE2" "$IP1" acl
+}
+
+run_magicdns() {
+    start_pair magicdns
+
+    docker exec "$NODE1" ip route show table 52 | grep -q '100.100.100.100' ||
+        fail "magicdns: 100.100.100.100 route is missing from table 52"
+
+    local dns_name answer=""
+    dns_name=$(node_dns_name "$NODE2")
+    [ -n "$dns_name" ] || fail "magicdns: node2 has no MagicDNS name"
+    for _ in $(seq 1 20); do
+        answer=$(docker exec "$NODE1" dig +short +time=3 +tries=1 @100.100.100.100 \
+            "$dns_name" A 2>/dev/null | tr -d '\r' | head -n 1)
+        [ "$answer" = "$IP2" ] && break
+        sleep 2
+    done
+    [ "$answer" = "$IP2" ] ||
+        fail "magicdns: expected $dns_name -> $IP2, got '$answer'"
+    log "magicdns: $dns_name -> $answer"
+}
+
+case "$scenario" in
+baseline) run_baseline ;;
+acl) run_acl ;;
+magicdns) run_magicdns ;;
+all)
+    run_baseline
+    run_acl
+    run_magicdns
+    ;;
+*) fail "unknown scenario: $scenario (expected baseline, acl, magicdns, or all)" ;;
+esac
+
+log "Headscale interop checks passed: $scenario"

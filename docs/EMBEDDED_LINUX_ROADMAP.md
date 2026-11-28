@@ -64,6 +64,10 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Workstream 5.2 (Release Pipeline):** Added [package-release.sh](../scripts/package-release.sh) and [release.yml](../.github/workflows/release.yml): `v*` tags build stripped static musl artifacts for `x86_64`/`aarch64`/`armv7hf`/`mipsel`, bundle `LICENSE.md`, `README.md`, and `contrib/init/`, publish `SHA256SUMS`, and attach everything to a GitHub release.
   - **Verified measurements:** Extended build (`FUNNEL`/`SERVE`/`SSH`/`USERSPACE_NET`): **758/758** `ctest` passing (`10.73 s`); minimal build: **641/641** (`9.79 s`); static `x86_64-linux-musl`: **641/641** (`8.66 s`), **3.1 MiB** stripped. Headscale 0.22.3 two-node interop passes locally (registration, netmap, DERP relay, direct path, and `ping`).
   - **Cross-compilation matrix re-verified after the CI fixes:** `x86_64-linux-musl` **641/641** (native), `aarch64-linux-musl` **641/641**, `armv7-linux-musleabihf` **641/641**, `mipsel-linux-musl` **641/641** (all via `qemu-*-static`); stripped sizes **3.1 / 3.0 / 2.8 / 3.8 MiB**, all within the 4 MiB gate.
+- **Completed (`Phase 6 — Workstreams 6.1 & 6.2` / Extended Headscale Interop: ACL & MagicDNS):**
+  - **Workstream 6.1 (TUN-Mode Scenario Harness):** [run-headscale.sh](../scripts/interop/run-headscale.sh) now runs isolated scenarios against real TUN devices (`--cap-add=NET_ADMIN --device /dev/net/tun`) with per-user Headscale keys: `baseline` (bidirectional ICMP and `table 52` routing), `acl`, and `magicdns`. Scenarios query MagicDNS directly at `100.100.100.100`, so they never rewrite the container resolver, and a client image is built from [Dockerfile.client](../tests/interop/Dockerfile.client). [interop.yml](../.github/workflows/interop.yml) verifies TUN support and then runs `all`.
+  - **Workstream 6.2 (Interop-Driven ACL & MagicDNS Fixes):** Real TUN traffic exposed two defects. Host queries had no route to `100.100.100.100`, so MagicDNS packets left through the default gateway; [Config.cpp](../src/core/wgengine/router/Config.cpp) now installs the service-IP `/32` route whenever MagicDNS is enabled. Resolvers also refused names outside the local MagicDNS domain, but Headscale derives `<host>.<user>.<base>` per owner, so peers of another user were forwarded upstream; [TailnetDns.cpp](../src/core/net/dns/TailnetDns.cpp) now answers exact node names regardless of domain. Regression tests cover both ([Given_RouterConfig.cpp](../tests/core/wgengine/router/Given_RouterConfig.cpp), [Given_TailnetDns.cpp](../tests/core/net/dns/Given_TailnetDns.cpp)).
+  - **Verified measurements:** Extended build **761/761** `ctest` (`11.07 s`); minimal build **644/644** (`10.08 s`); static `x86_64-linux-musl` **644/644** (`9.94 s`, 3.1 MiB stripped); cross targets `aarch64-linux-musl`/`armv7-linux-musleabihf`/`mipsel-linux-musl` **644/644** each (3.0 / 2.8 / 3.8 MiB stripped). Headscale scenarios pass locally: `baseline` (bidirectional ICMP), `acl` (`alice→bob` allowed, `bob→alice` dropped), and `magicdns` (`node2.bob.example.internal → 100.64.0.2`).
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
@@ -73,6 +77,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 3** | Optional edge operations extensions | **Completed** *(Workstreams 3.1, 3.2 & 3.3 Completed)* |
 | **Phase 4** | Field hardening, self-healing state & verification gates | **Completed** *(Workstreams 4.1, 4.2 & 4.3 Completed)* |
 | **Phase 5** | Headscale interoperability & release pipeline | **Completed** *(Workstreams 5.1 & 5.2 Completed)* |
+| **Phase 6** | Extended Headscale interop: ACL & MagicDNS | **Completed** *(Workstreams 6.1 & 6.2 Completed)* |
 
 ---
 
@@ -220,6 +225,15 @@ All three modular workstreams were delivered with **zero new third-party depende
 2. **Workstream 5.2 — Release Pipeline — *Completed***
    - [package-release.sh](../scripts/package-release.sh) assembles `tailgate-<version>-<triple>.tar.gz` containing the stripped static binary, `LICENSE.md`, `README.md`, and `contrib/init/`. [release.yml](../.github/workflows/release.yml) builds all four musl targets on `v*` tags, emits `SHA256SUMS`, and creates the GitHub release with generated notes.
 
+### Phase 6: Extended Interoperability — ACL & MagicDNS (Completed)
+
+**Goal:** Exercise the security and tailnet-DNS data paths against a real control plane rather than unit fakes.
+
+1. **Workstream 6.1 — TUN-Mode Scenario Harness — *Completed***
+   - [run-headscale.sh](../scripts/interop/run-headscale.sh) starts a fresh Headscale 0.22.3 per scenario with two users (`alice`, `bob`) and two TUN-mode nodes, then asserts real traffic: `baseline` (bidirectional ICMP plus `table 52` routing), `acl` (Headscale policy allows `alice→bob` and drops `bob→alice` at the destination), and `magicdns` (`100.100.100.100/32` route present and peer names resolved). Scenarios query MagicDNS directly, avoiding container resolver rewrites, and CI runs `all` after a TUN availability check.
+2. **Workstream 6.2 — Interop-Driven Fixes — *Completed***
+   - Added the `100.100.100.100/32` tunnel route whenever MagicDNS is enabled ([Config.cpp](../src/core/wgengine/router/Config.cpp)), and made the local resolver answer exact peer names even when they belong to another Headscale user's domain ([TailnetDns.cpp](../src/core/net/dns/TailnetDns.cpp)).
+
 ---
 
 ## 6. Summary & Verification Criteria
@@ -233,10 +247,11 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1 + 2 + 3** | Full client + SSH / Userspace Net / Serve / DoH | **Completed** | `zstd` *(zero new deps in Phases 2–3)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 | **Phase 1 + 2 + 3 + 4** | Production client + field hardening & verification gates | **Completed** | `zstd` *(zero new deps in Phases 2–4)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 | **Phase 1 + 2 + 3 + 4 + 5** | Production client + interop validation & release artifacts | **Completed** | `zstd` *(zero new deps in Phases 2–5)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
+| **Phase 1 + 2 + 3 + 4 + 5 + 6** | Production client + ACL/MagicDNS interop | **Completed** | `zstd` *(zero new deps in Phases 2–6)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 
 ### Verification Criteria
 
 - **Cross-Compilation CI Matrix:** Green builds and unit tests across `x86_64-linux-musl`, `aarch64-linux-musl`, `armv7-linux-musleabihf`, and `mipsel-linux-musl` using GCC 12/13 (`libstdc++`). *Implemented in Phase 4 ([embedded.yml](../.github/workflows/embedded.yml), Bootlin GCC 13.3.0 musl toolchains, `qemu-user` test execution); `x86_64-linux-musl` verified locally with 638/638 tests and a 3.1 MiB stripped static binary.*
 - **Resource Budgets:** Minimal Phase 1 stripped static binary ≤ 4 MB; idle RSS ≤ 15 MB on typical tailnets. *Binary budget enforced in CI by [scripts/check-size-budget.sh](../scripts/check-size-budget.sh); steady-state flash writes measured through the LocalAPI counters.*
-- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Partially implemented in Phase 5: automated Headscale 0.22.3 control + embedded DERP two-node suite ([interop.yml](../.github/workflows/interop.yml), `ping` over DERP and direct paths). ACL/subnet/exit-node scenarios and official Tailscale control still require additional account and routing infrastructure.*
+- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Implemented in Phases 5–6 for Headscale: control + embedded DERP with a two-node tailnet, ACL allow/deny enforcement, and cross-user MagicDNS ([interop.yml](../.github/workflows/interop.yml)). Subnet routing, exit node forwarding, IPv6 underlay, `dnsmasq` coexistence, and official Tailscale control remain outstanding.*
 - **Embedded Reliability Checks:** Flash-write frequency assertions (zero periodic writes to `--statedir` during steady-state traffic) and power-loss recovery tests on `identity.json`. *Implemented in Phase 4: `Given_State` tests plus `durableWrites`/`volatileWrites` LocalAPI health counters.*

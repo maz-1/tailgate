@@ -349,18 +349,13 @@ TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
          question->Type != DnsTypeAny))
     {
     }
-    else if (!IsTailnetName(config, question->Name))
-    {
-        responseCode = DnsResponseCodeRefused;
-    }
     else
     {
+        // Answer exact node names even when they live outside this node's MagicDNS domain:
+        // Headscale derives "<host>.<user>.<base>" from the owner, so peers owned by another
+        // user would otherwise be refused and forwarded upstream.
         const TailnetHost host = FindHost(config, question->Name);
-        if (!host.Found)
-        {
-            responseCode = DnsResponseCodeNameError;
-        }
-        else
+        if (host.Found)
         {
             if (question->Type == DnsTypeA || question->Type == DnsTypeAny)
             {
@@ -370,6 +365,14 @@ TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
             {
                 ipv6 = host.Ipv6;
             }
+        }
+        else if (!IsTailnetName(config, question->Name))
+        {
+            responseCode = DnsResponseCodeRefused;
+        }
+        else
+        {
+            responseCode = DnsResponseCodeNameError;
         }
     }
     const std::vector<std::uint8_t> dnsResponse =

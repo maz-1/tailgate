@@ -12,6 +12,9 @@ namespace
 
 constexpr tailgate::net::packet::Ipv4Prefix
     TailnetRoute(tailgate::net::Ipv4Address::FromOctets(100, 64, 0, 0).HostOrder(), 10);
+// MagicDNS answers on 100.100.100.100 from inside the tunnel, so host queries need a route.
+constexpr tailgate::net::packet::Ipv4Prefix
+    MagicDnsHostRoute(tailgate::net::Ipv4Address::FromOctets(100, 100, 100, 100).HostOrder(), 32);
 constexpr tailgate::net::packet::Ipv4Prefix
     LowerDefaultRoute(tailgate::net::Ipv4Address::FromOctets(0, 0, 0, 0).HostOrder(), 1);
 constexpr tailgate::net::packet::Ipv4Prefix
@@ -73,6 +76,10 @@ Config Config::Build(const tailgate::types::netmap::NetworkConfig& networkMap,
     }
 
     AppendRoute(result.m_routes, TailnetRoute);
+    if (!networkMap.MagicDnsDomain().empty())
+    {
+        AppendRoute(result.m_routes, MagicDnsHostRoute);
+    }
     if (options.RouteAllTraffic)
     {
         AppendRoute(result.m_routes, LowerDefaultRoute);

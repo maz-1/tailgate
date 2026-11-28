@@ -156,3 +156,21 @@ TEST(Given_TailnetDns, When_NonMagicDnsPacketAndBuildingHostedDnsResponse_Then_I
 
     EXPECT_FALSE(response.has_value());
 }
+
+TEST(Given_TailnetDns, When_PeerNameIsOutsideLocalMagicDnsDomain_Then_ExactNameIsAnswered)
+{
+    // Headscale names nodes "<host>.<user>.<base>", so peers owned by another user live outside
+    // this node's MagicDNS domain. Exact node names must still resolve locally.
+    tailgate::types::netmap::NetworkConfig config = TestConfig();
+    tailgate::types::netmap::PeerConfig peer;
+    peer.Name("colleague.bob.example.internal.");
+    peer.Address("100.64.0.3");
+    peer.Addresses({"100.64.0.3"});
+    config.Peers({std::move(peer)});
+
+    const DnsObservation result = ObserveResponse(config, "colleague.bob.example.internal");
+
+    EXPECT_TRUE(result.HasResponse);
+    EXPECT_EQ(result.ResponseCode, 0);
+    EXPECT_EQ(result.Addresses, (std::vector<std::string>{"100.64.0.3"}));
+}

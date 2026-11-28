@@ -1,34 +1,37 @@
 # Headscale interoperability harness
 
-`run-headscale.sh` stands up a private Headscale control server with an embedded DERP relay,
-registers two Tailgate nodes through it, and asserts that:
+`run-headscale.sh` stands up a private Headscale control server with an embedded DERP relay and
+runs Tailgate nodes against it inside Docker. Scenarios are selected by the first argument
+(default `baseline`, or `all`):
 
-- both nodes reach `BackendState=Running` and receive distinct `100.64.0.0/10` addresses,
-- each node sees the other in its netmap,
-- `tailgate ping` succeeds between them (via DERP and/or a direct path).
+| Scenario | Verifies |
+| :--- | :--- |
+| `baseline` | Registration, netmap visibility, `100.64.0.0/10` routing, and bidirectional ICMP over the TUN |
+| `acl` | Destination-side ACL enforcement from a Headscale policy (`alice -> bob` allowed, `bob -> alice` dropped) |
+| `magicdns` | The `100.100.100.100` route and MagicDNS answers for peer names, including peers owned by another Headscale user |
 
-The control server runs with TLS from a throwaway CA; clients trust it through `--ca-bundle`.
-Nodes use `--tun=userspace-networking`, so the test needs neither `/dev/net/tun` nor
-`CAP_NET_ADMIN`, and works in unprivileged CI containers.
+Each scenario gets a fresh control server (TLS from a throwaway CA), two users (`alice`, `bob`),
+and two nodes in TUN mode. Nodes use `--accept-dns=false`; MagicDNS is queried directly so the
+test never rewrites the container's `/etc/resolv.conf`.
 
 ## Requirements
 
-- `docker` and `openssl`
-- a Linux `tailgate` binary built with `-DTAILGATE_ENABLE_USERSPACE_NET=ON`
+- `docker` able to run `--cap-add=NET_ADMIN --device /dev/net/tun`
+- `openssl`
+- a Linux `tailgate` binary (the default TUN build; userspace networking is not used)
 
 ## Usage
 
 ```sh
-cmake -S . -B build-interop -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DTAILGATE_EMBEDDED_MINIMAL=ON \
-  -DTAILGATE_ENABLE_USERSPACE_NET=ON
+cmake -S . -B build-interop -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAILGATE_EMBEDDED_MINIMAL=ON
 cmake --build build-interop
-TAILGATE_BINARY=build-interop/tailgate scripts/interop/run-headscale.sh
+TAILGATE_BINARY=build-interop/tailgate scripts/interop/run-headscale.sh all
 ```
 
-Environment overrides: `HEADSCALE_IMAGE` (default `headscale/headscale:0.22.3`),
-`CLIENT_IMAGE` (default `ubuntu:24.04`), and `KEEP=1` to keep containers and the working
+Environment overrides: `HEADSCALE_IMAGE` (default `headscale/headscale:0.22.3`), `CLIENT_IMAGE`
+(built from `Dockerfile.client` when unset), and `KEEP=1` to keep containers and the working
 directory for debugging.
 
 `headscale-config.yaml` is pinned to the Headscale 0.22.3 schema; update it together with
-`HEADSCALE_IMAGE` when bumping the control server.
+`HEADSCALE_IMAGE` when bumping the control server. `acl.hujson` is the policy used by the `acl`
+scenario.
