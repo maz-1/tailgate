@@ -273,100 +273,117 @@ platform::NetcheckReport RunNetcheckProbe(const Status& status, bool verbose)
         derpLatencies[idx].RegionCode = target.RegionCode;
         derpLatencies[idx].RegionName = target.RegionName;
         derpLatencies[idx].Host = target.Host;
+    }
 
+    // Resolve every target before sending anything: a lookup can stall for seconds, and time
+    // spent resolving between sends would be charged to the probes already in flight.
+    std::vector<std::vector<impl::TcpAddress>> stunAddresses(targets.size());
+    std::vector<std::vector<impl::TcpAddress>> tcpAddresses(targets.size());
+    for (std::size_t idx = 0; idx < targets.size(); ++idx)
+    {
+        const StunTarget& target = targets[idx];
         try
         {
-            bool sentV4 = false;
-            bool sentV6 = false;
-            for (const impl::TcpAddress& addr :
-                 resolver.Resolve(target.Host, std::to_string(target.Port), ResolveTimeout, {}))
-            {
-                if ((addr.Family == AF_INET && sentV4) || (addr.Family == AF_INET6 && sentV6))
-                {
-                    continue;
-                }
-                if (addr.Family != AF_INET && addr.Family != AF_INET6)
-                {
-                    continue;
-                }
-                UniqueFd fd(socket(addr.Family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-                if (fd.Fd < 0)
-                {
-                    continue;
-                }
-                ApplySocketFwMark(fd.Fd);
-                const net::stun::TransactionId txId = net::stun::TransactionId::Generate(random);
-                const std::vector<std::uint8_t> req = txId.BuildBindingRequest();
-                const auto started = std::chrono::steady_clock::now();
-                const ssize_t sent = sendto(fd.Fd,
-                                            req.data(),
-                                            req.size(),
-                                            0,
-                                            reinterpret_cast<const sockaddr*>(&addr.Address),
-                                            addr.Length);
-                if (sent == static_cast<ssize_t>(req.size()))
-                {
-                    PendingProbe probe;
-                    probe.ProbeKind = addr.Family == AF_INET ? PendingProbe::Kind::StunV4
-                                                             : PendingProbe::Kind::StunV6;
-                    probe.TargetIndex = idx;
-                    probe.Socket = std::move(fd);
-                    probe.TxId = txId;
-                    probe.StartedAt = started;
-                    probes.push_back(std::move(probe));
-                    if (addr.Family == AF_INET)
-                    {
-                        sentV4 = true;
-                    }
-                    else
-                    {
-                        sentV6 = true;
-                    }
-                }
-            }
+            stunAddresses[idx] =
+                resolver.Resolve(target.Host, std::to_string(target.Port), ResolveTimeout, {});
         }
         catch (...)
         {
         }
-
         try
         {
-            for (const impl::TcpAddress& addr :
-                 resolver.Resolve(target.Host, "443", ResolveTimeout, {}))
-            {
-                if (addr.Family != AF_INET && addr.Family != AF_INET6)
-                {
-                    continue;
-                }
-                UniqueFd fd(socket(addr.Family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-                if (fd.Fd < 0)
-                {
-                    continue;
-                }
-                ApplySocketFwMark(fd.Fd);
-                const auto started = std::chrono::steady_clock::now();
-                const int rc =
-                    connect(fd.Fd, reinterpret_cast<const sockaddr*>(&addr.Address), addr.Length);
-                if (rc == 0)
-                {
-                    derpLatencies[idx].Reachable = true;
-                    derpLatencies[idx].LatencyMs = 1;
-                    break;
-                }
-                if (errno == EINPROGRESS)
-                {
-                    PendingProbe probe;
-                    probe.ProbeKind = PendingProbe::Kind::DerpTcp;
-                    probe.TargetIndex = idx;
-                    probe.Socket = std::move(fd);
-                    probe.StartedAt = started;
-                    probes.push_back(std::move(probe));
-                    break;
-                }
-            }
+            tcpAddresses[idx] = resolver.Resolve(target.Host, "443", ResolveTimeout, {});
         }
         catch (...)
         {
+        }
+    }
+
+    // Send all probes back to back so a round-trip timer only covers wire time.
+    for (std::size_t idx = 0; idx < targets.size(); ++idx)
+    {
+        bool sentV4 = false;
+        bool sentV6 = false;
+        for (const impl::TcpAddress& addr : stunAddresses[idx])
+        {
+            if ((addr.Family == AF_INET && sentV4) || (addr.Family == AF_INET6 && sentV6))
+            {
+                continue;
+            }
+            if (addr.Family != AF_INET && addr.Family != AF_INET6)
+            {
+                continue;
+            }
+            UniqueFd fd(socket(addr.Family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+            if (fd.Fd < 0)
+            {
+                continue;
+            }
+            ApplySocketFwMark(fd.Fd);
+            const net::stun::TransactionId txId = net::stun::TransactionId::Generate(random);
+            const std::vector<std::uint8_t> req = txId.BuildBindingRequest();
+            const auto started = std::chrono::steady_clock::now();
+            const ssize_t sent = sendto(fd.Fd,
+                                        req.data(),
+                                        req.size(),
+                                        0,
+                                        reinterpret_cast<const sockaddr*>(&addr.Address),
+                                        addr.Length);
+            if (sent == static_cast<ssize_t>(req.size()))
+            {
+                PendingProbe probe;
+                probe.ProbeKind =
+                    addr.Family == AF_INET ? PendingProbe::Kind::StunV4 : PendingProbe::Kind::StunV6;
+                probe.TargetIndex = idx;
+                probe.Socket = std::move(fd);
+                probe.TxId = txId;
+                probe.StartedAt = started;
+                probes.push_back(std::move(probe));
+                if (addr.Family == AF_INET)
+                {
+                    sentV4 = true;
+                }
+                else
+                {
+                    sentV6 = true;
+                }
+            }
+        }
+    }
+
+    for (std::size_t idx = 0; idx < targets.size(); ++idx)
+    {
+        for (const impl::TcpAddress& addr : tcpAddresses[idx])
+        {
+            if (addr.Family != AF_INET && addr.Family != AF_INET6)
+            {
+                continue;
+            }
+            UniqueFd fd(socket(addr.Family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+            if (fd.Fd < 0)
+            {
+                continue;
+            }
+            ApplySocketFwMark(fd.Fd);
+            const auto started = std::chrono::steady_clock::now();
+            const int rc =
+                connect(fd.Fd, reinterpret_cast<const sockaddr*>(&addr.Address), addr.Length);
+            if (rc == 0)
+            {
+                derpLatencies[idx].Reachable = true;
+                derpLatencies[idx].LatencyMs = 1;
+                break;
+            }
+            if (errno == EINPROGRESS)
+            {
+                PendingProbe probe;
+                probe.ProbeKind = PendingProbe::Kind::DerpTcp;
+                probe.TargetIndex = idx;
+                probe.Socket = std::move(fd);
+                probe.StartedAt = started;
+                probes.push_back(std::move(probe));
+                break;
+            }
         }
     }
 

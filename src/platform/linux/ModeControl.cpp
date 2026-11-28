@@ -131,7 +131,11 @@ bool ModeControl::Reload()
     {
         return false;
     }
+    // Identical preferences still carry a new revision. Keep the connection but republish the
+    // status so `tailgate set` sees the revision applied instead of waiting for a reload that
+    // never happens and then failing.
     m_settings = next;
+    m_reported = false;
     return true;
 }
 
