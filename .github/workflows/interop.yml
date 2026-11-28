@@ -1,0 +1,39 @@
+name: Interop (Headscale)
+
+on:
+  push:
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  headscale:
+    name: Headscale 0.22.3 two-node tailnet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake ninja-build
+
+    - name: Configure
+      run: |
+        cmake                             \
+          -S .                            \
+          -B build-interop                \
+          -G Ninja                        \
+          -DCMAKE_BUILD_TYPE=Release      \
+          -DTAILGATE_EMBEDDED_MINIMAL=ON  \
+          -DTAILGATE_ENABLE_USERSPACE_NET=ON \
+          -DTAILGATE_STATIC_LINKING=OFF
+
+    - name: Build
+      run: cmake --build build-interop --parallel "$(nproc)"
+
+    - name: Run Headscale Interop
+      run: |
+        TAILGATE_BINARY=build-interop/tailgate \
+          bash scripts/interop/run-headscale.sh

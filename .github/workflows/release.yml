@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.triple }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: x86_64-linux-musl
+            bootlin: x86-64
+          - triple: aarch64-linux-musl
+            bootlin: aarch64
+          - triple: arm-linux-musleabihf
+            bootlin: armv7-eabihf
+          - triple: mipsel-linux-musl
+            bootlin: mips32el
+    env:
+      TRIPLE: ${{ matrix.triple }}
+      BOOTLIN: ${{ matrix.bootlin }}
+      TOOLCHAIN_VERSION: stable-2024.05-1
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+
+    - name: Install Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake ninja-build xz-utils
+
+    - name: Install musl Toolchain
+      run: |
+        archive="${BOOTLIN}--musl--${TOOLCHAIN_VERSION}.tar.xz"
+        url="https://toolchains.bootlin.com/downloads/releases/toolchains/${BOOTLIN}/tarballs/${archive}"
+        curl -fsSL "$url" | tar -xJ -C "$HOME"
+        toolchain_dir=$(find "$HOME" -maxdepth 1 -type d -name "${BOOTLIN}--musl--*" | head -n 1)
+        if [ -z "$toolchain_dir" ]; then
+          echo "Bootlin toolchain extraction failed" >&2
+          exit 1
+        fi
+        compiler=$(basename "$(ls "$toolchain_dir"/bin/*-gcc | head -n 1)" -gcc)
+        echo "$toolchain_dir/bin" >> "$GITHUB_PATH"
+        echo "COMPILER_PREFIX=${compiler}-" >> "$GITHUB_ENV"
+
+    - name: Configure
+      run: |
+        cmake                                     \
+          -S .                                    \
+          -B build                                \
+          -G Ninja                                \
+          -DCMAKE_BUILD_TYPE=Release              \
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake \
+          -DTAILGATE_CROSS_TRIPLE="${TRIPLE}"     \
+          -DTAILGATE_CROSS_COMPILER_PREFIX="${COMPILER_PREFIX}" \
+          -DTAILGATE_EMBEDDED_MINIMAL=ON          \
+          -DTAILGATE_STATIC_LINKING=ON            \
+          -DTAILGATE_ARMV7_NEON=OFF               \
+          -DTAILGATE_BUILD_TESTS=OFF
+
+    - name: Build
+      run: cmake --build build --parallel "$(nproc)"
+
+    - name: Package
+      run: |
+        "${COMPILER_PREFIX}strip" -o tailgate-stripped build/tailgate
+        version="${GITHUB_REF_NAME#v}"
+        sh scripts/package-release.sh "${version}" tailgate-stripped "${TRIPLE}" dist
+
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: tailgate-${{ matrix.triple }}
+        path: dist/*.tar.gz
+        if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Download Artifacts
+      uses: actions/download-artifact@v8
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Create Checksums
+      run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
+
+    - name: Publish
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "${GITHUB_REF_NAME}" \
+          --repo "${GITHUB_REPOSITORY}" \
+          --generate-notes \
+          dist/*.tar.gz dist/SHA256SUMS

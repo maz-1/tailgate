@@ -58,6 +58,11 @@ This document defines the capability gaps, dependency strategy, and phased imple
   - **Verified GCC 13.3.0 Release Measurements (`x86_64` Linux, `-DTAILGATE_STATIC_LINKING=OFF` — Complete Phase 4):**
     - Minimal build (`-DTAILGATE_EMBEDDED_MINIMAL=ON`, with `Zstd 1.5.7`): **638/638** `ctest` passing (`10.05 s`); `tailgate` binary is **3.3M** unstripped / **2.5M** stripped (`text=2,551,894 B`, `data=39,672 B`, `bss=13,616 B`). *(+12 tests and ~13 KB stripped over Phase 3.)*
     - Static musl cross-build (`x86_64-linux-musl`, Bootlin GCC 13.3.0, `-DTAILGATE_STATIC_LINKING=ON`): **638/638** `ctest` passing (`9.98 s`, executed natively); stripped static binary is **3.1 MiB** (`text=3,177,878 B`, `data=58,272 B`, `bss=30,672 B`), within the 4 MiB gate.
+- **Completed (`Phase 5 — Workstreams 5.1 & 5.2` / Headscale Interoperability, Release Pipeline):**
+  - **Workstream 5.1 (Headscale Interop Harness):** Added [run-headscale.sh](../scripts/interop/run-headscale.sh) plus a config pinned to Headscale 0.22.3 ([headscale-config.yaml](../tests/interop/headscale-config.yaml)): it generates a throwaway CA, serves control and the embedded DERP relay over TLS, registers two `--tun=userspace-networking` clients, and asserts distinct tailnet addresses, peer visibility, and `tailgate ping` over both DERP and direct paths. [interop.yml](../.github/workflows/interop.yml) runs it on every push and pull request.
+  - **Interop-driven fixes:** The first real Headscale run exposed netmap fields the server omits. [NetworkMapParser.cpp](../src/core/control/client/NetworkMapParser.cpp) now tolerates absent `Peers`, `DNSConfig`, and `DNSConfig.Routes`, accepts maps without an upstream resolver instead of rejecting them, and falls back to the lowest advertised DERP region for single-node tailnets. Regression tests cover each case ([Given_NetworkMapParser.cpp](../tests/core/control/client/Given_NetworkMapParser.cpp)).
+  - **Workstream 5.2 (Release Pipeline):** Added [package-release.sh](../scripts/package-release.sh) and [release.yml](../.github/workflows/release.yml): `v*` tags build stripped static musl artifacts for `x86_64`/`aarch64`/`armv7hf`/`mipsel`, bundle `LICENSE.md`, `README.md`, and `contrib/init/`, publish `SHA256SUMS`, and attach everything to a GitHub release.
+  - **Verified measurements:** Extended build (`FUNNEL`/`SERVE`/`SSH`/`USERSPACE_NET`): **758/758** `ctest` passing (`10.73 s`); minimal build: **641/641** (`9.79 s`); static `x86_64-linux-musl`: **641/641** (`8.66 s`), **3.1 MiB** stripped. Headscale 0.22.3 two-node interop passes locally (registration, netmap, DERP relay, direct path, and `ping`).
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
@@ -66,6 +71,7 @@ This document defines the capability gaps, dependency strategy, and phased imple
 | **Phase 2** | Embedded router & edge gateway capabilities | **Completed** *(Workstreams 2.1, 2.2 & 2.3 Completed)* |
 | **Phase 3** | Optional edge operations extensions | **Completed** *(Workstreams 3.1, 3.2 & 3.3 Completed)* |
 | **Phase 4** | Field hardening, self-healing state & verification gates | **Completed** *(Workstreams 4.1, 4.2 & 4.3 Completed)* |
+| **Phase 5** | Headscale interoperability & release pipeline | **Completed** *(Workstreams 5.1 & 5.2 Completed)* |
 
 ---
 
@@ -203,6 +209,16 @@ All three modular workstreams were delivered with **zero new third-party depende
 3. **Workstream 4.3 — Verification Gates — *Completed***
    - [embedded.yml](../.github/workflows/embedded.yml) cross-builds and tests `x86_64`/`aarch64`/`armv7hf`/`mipsel` musl targets (unit tests executed with `qemu-user`) and fails builds whose stripped binary exceeds 4 MiB ([scripts/check-size-budget.sh](../scripts/check-size-budget.sh)). Reliability tests cover quarantine recovery, stale-temp cleanup, power-loss leftovers, and zero durable flash writes in steady state. The toolchain now honors `TAILGATE_CROSS_TRIPLE`/`TAILGATE_CROSS_COMPILER_PREFIX`, propagates architecture variables into `try_compile`, and excludes lwIP's host example app from musl generation.
 
+### Phase 5: Interoperability & Release Readiness (Completed)
+
+**Goal:** Validate the client against a real self-hosted control plane and ship reproducible release artifacts.
+
+1. **Workstream 5.1 — Headscale Interop Harness — *Completed***
+   - [run-headscale.sh](../scripts/interop/run-headscale.sh) starts Headscale 0.22.3 with a runtime CA and TLS on the in-network alias `headscale`, creates a reusable preauth key, and runs two `--tun=userspace-networking` clients with `--ca-bundle`. It asserts `BackendState=Running`, distinct `100.64.0.0/10` addresses, mutual peer visibility, and `tailgate ping` success over DERP plus a direct path. The harness needs neither `/dev/net/tun` nor `CAP_NET_ADMIN`; [interop.yml](../.github/workflows/interop.yml) runs it in CI.
+   - Interop testing drove tolerant netmap parsing in [NetworkMapParser.cpp](../src/core/control/client/NetworkMapParser.cpp) for omitted `Peers`/`DNSConfig`/`DNSConfig.Routes` fields, resolver-less maps, and single-node DERP region selection.
+2. **Workstream 5.2 — Release Pipeline — *Completed***
+   - [package-release.sh](../scripts/package-release.sh) assembles `tailgate-<version>-<triple>.tar.gz` containing the stripped static binary, `LICENSE.md`, `README.md`, and `contrib/init/`. [release.yml](../.github/workflows/release.yml) builds all four musl targets on `v*` tags, emits `SHA256SUMS`, and creates the GitHub release with generated notes.
+
 ---
 
 ## 6. Summary & Verification Criteria
@@ -215,10 +231,11 @@ All three modular workstreams were delivered with **zero new third-party depende
 | **Phase 1 + 2** | Full embedded router & gateway client | **Completed** | `zstd` | `lwIP`, `Expat`, `Zint`, `Boost` |
 | **Phase 1 + 2 + 3** | Full client + SSH / Userspace Net / Serve / DoH | **Completed** | `zstd` *(zero new deps in Phases 2–3)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 | **Phase 1 + 2 + 3 + 4** | Production client + field hardening & verification gates | **Completed** | `zstd` *(zero new deps in Phases 2–4)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
+| **Phase 1 + 2 + 3 + 4 + 5** | Production client + interop validation & release artifacts | **Completed** | `zstd` *(zero new deps in Phases 2–5)* | `Expat`, `Zint`, `Boost` (`lwIP` kept only if userspace net/Taildrive enabled) |
 
 ### Verification Criteria
 
 - **Cross-Compilation CI Matrix:** Green builds and unit tests across `x86_64-linux-musl`, `aarch64-linux-musl`, `armv7-linux-musleabihf`, and `mipsel-linux-musl` using GCC 12/13 (`libstdc++`). *Implemented in Phase 4 ([embedded.yml](../.github/workflows/embedded.yml), Bootlin GCC 13.3.0 musl toolchains, `qemu-user` test execution); `x86_64-linux-musl` verified locally with 638/638 tests and a 3.1 MiB stripped static binary.*
 - **Resource Budgets:** Minimal Phase 1 stripped static binary ≤ 4 MB; idle RSS ≤ 15 MB on typical tailnets. *Binary budget enforced in CI by [scripts/check-size-budget.sh](../scripts/check-size-budget.sh); steady-state flash writes measured through the LocalAPI counters.*
-- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Outstanding: requires external control/DERP infrastructure.*
+- **Interoperability Suites:** Automated integration tests against both official Tailscale control/DERP and Headscale (ACL enforcement, subnet routing, exit node forwarding, IPv6 cellular underlay, and `dnsmasq` coexistence). *Partially implemented in Phase 5: automated Headscale 0.22.3 control + embedded DERP two-node suite ([interop.yml](../.github/workflows/interop.yml), `ping` over DERP and direct paths). ACL/subnet/exit-node scenarios and official Tailscale control still require additional account and routing infrastructure.*
 - **Embedded Reliability Checks:** Flash-write frequency assertions (zero periodic writes to `--statedir` during steady-state traffic) and power-loss recovery tests on `identity.json`. *Implemented in Phase 4: `Given_State` tests plus `durableWrites`/`volatileWrites` LocalAPI health counters.*

@@ -53,6 +53,30 @@ std::vector<std::string> StringArray(const nlohmann::json& object, const char* n
     return object.at(name).get<std::vector<std::string>>();
 }
 
+// Control servers differ in which optional fields they emit (Headscale omits empty "Peers" and
+// "DNSConfig.Routes" entirely), so lookups must tolerate absent or mistyped values.
+const nlohmann::json& ObjectField(const nlohmann::json& object, const char* name)
+{
+    static const nlohmann::json empty = nlohmann::json::object();
+    const auto found = object.find(name);
+    if (found == object.end() || !found->is_object())
+    {
+        return empty;
+    }
+    return *found;
+}
+
+const nlohmann::json& ArrayField(const nlohmann::json& object, const char* name)
+{
+    static const nlohmann::json empty = nlohmann::json::array();
+    const auto found = object.find(name);
+    if (found == object.end() || !found->is_array())
+    {
+        return empty;
+    }
+    return *found;
+}
+
 std::optional<std::string> KeyText(const nlohmann::json& value, const char* prefix)
 {
     if (value.is_string())
@@ -128,7 +152,7 @@ std::pair<std::string, int> StunEndpoint(const nlohmann::json& region)
 std::vector<std::string> DnsResolvers(const nlohmann::json& dns)
 {
     std::vector<std::string> result;
-    for (const auto& [domain, route] : dns.at("Routes").items())
+    for (const auto& [domain, route] : ObjectField(dns, "Routes").items())
     {
         (void)domain;
         if (route.is_array())
@@ -507,9 +531,9 @@ PeerConfig Peer(const nlohmann::json& node,
 
 std::vector<PeerConfig> Peers(const nlohmann::json& map, const std::vector<UserProfile>& profiles)
 {
-    const nlohmann::json& regions = map.at("DERPMap").at("Regions");
+    const nlohmann::json& regions = ObjectField(ObjectField(map, "DERPMap"), "Regions");
     std::vector<PeerConfig> result;
-    for (const nlohmann::json& node : map.at("Peers"))
+    for (const nlohmann::json& node : ArrayField(map, "Peers"))
     {
         const auto addresses = StringArray(node, "Addresses");
         if (addresses.empty())
@@ -543,7 +567,7 @@ void ApplyDnsConfig(NetworkConfig& config, const nlohmann::json& dns)
     }
     config.DnsDefaultResolvers(std::move(defaultResolvers));
     std::vector<NetworkConfig::DnsRoute> routes;
-    for (const auto& [suffix, resolvers] : dns.at("Routes").items())
+    for (const auto& [suffix, resolvers] : ObjectField(dns, "Routes").items())
     {
         routes.push_back(
             NetworkConfig::DnsRoute{.Suffix = suffix, .Resolvers = ResolverArray(resolvers)});
@@ -627,7 +651,7 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
     result.Capabilities(Capabilities(map));
     ApplyHostInfoMetadata(result, node);
     ApplySelfAddresses(result, node);
-    const nlohmann::json& dns = map.at("DNSConfig");
+    const nlohmann::json& dns = ObjectField(map, "DNSConfig");
     ApplyDnsConfig(result, dns);
     result.Peers(Peers(map, result.UserProfiles()));
     (void)ApplyCapabilityFilterUpdate(result, map);
@@ -660,10 +684,8 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
             break;
         }
     }
-    if (result.DnsResolver().empty())
-    {
-        throw std::runtime_error("Network map did not provide a reachable IPv4 DNS resolver.");
-    }
+    // Headscale without split DNS (or a client running with DNS disabled) advertises no
+    // upstream resolver; that disables forwarding instead of rejecting the whole netmap.
     if (result.DerpRegion() == 0)
     {
         const auto peer = std::find_if(result.Peers().begin(),
@@ -672,14 +694,42 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
                                        {
                                            return value.DerpRegion() != 0;
                                        });
-        if (peer == result.Peers().end())
+        if (peer != result.Peers().end())
         {
-            throw std::runtime_error("Network map did not provide a DERP region.");
+            result.DerpRegion(peer->DerpRegion());
         }
-        result.DerpRegion(peer->DerpRegion());
     }
-    const nlohmann::json& region =
-        map.at("DERPMap").at("Regions").at(std::format("{}", result.DerpRegion()));
+    const nlohmann::json& regions = ObjectField(ObjectField(map, "DERPMap"), "Regions");
+    if (result.DerpRegion() == 0)
+    {
+        // Single-node tailnets have no peer to borrow a region from; use the lowest advertised.
+        for (const auto& [identifier, ignored] : regions.items())
+        {
+            (void)ignored;
+            int regionId = 0;
+            const char* begin = identifier.data();
+            const char* end = begin + identifier.size();
+            const auto [parsed, error] = std::from_chars(begin, end, regionId);
+            if (error != std::errc{} || parsed != end || regionId <= 0)
+            {
+                continue;
+            }
+            if (result.DerpRegion() == 0 || regionId < result.DerpRegion())
+            {
+                result.DerpRegion(regionId);
+            }
+        }
+    }
+    if (result.DerpRegion() == 0)
+    {
+        throw std::runtime_error("Network map did not provide a DERP region.");
+    }
+    const auto regionEntry = regions.find(std::format("{}", result.DerpRegion()));
+    if (regionEntry == regions.end() || !regionEntry->is_object())
+    {
+        throw std::runtime_error("Network map did not describe the selected DERP region.");
+    }
+    const nlohmann::json& region = *regionEntry;
     result.DerpCode(region.value("RegionCode", std::format("derp-{}", result.DerpRegion())));
     result.DerpHost(DerpHost(region));
     const auto [stunHost, stunPort] = StunEndpoint(region);

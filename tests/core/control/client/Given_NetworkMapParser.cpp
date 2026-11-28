@@ -552,3 +552,73 @@ TEST(Given_NetworkMapParser,
     ASSERT_EQ(config.DnsRoutes()[0].Resolvers.size(), 1U);
     EXPECT_EQ(config.DnsRoutes()[0].Resolvers[0], "100.100.100.101");
 }
+
+TEST(Given_NetworkMapParser, When_HeadscaleOmitsEmptyPeersAndDnsRoutes_Then_NetmapStillParses)
+{
+    // Headscale 0.22 emits neither "Peers" (no peers) nor "DNSConfig.Routes" (no split DNS).
+    const std::string json = R"({
+        "Domain":"example.internal",
+        "Node":{
+            "ID":2,
+            "Name":"node1.example.internal.",
+            "Key":"nodekey:self",
+            "Addresses":["100.64.0.2/32"],
+            "MachineAuthorized":true
+        },
+        "DNSConfig":{"Domains":[],"Resolvers":[],"Proxied":false},
+        "DERPMap":{
+            "Regions":{
+                "999":{
+                    "RegionCode":"headscale",
+                    "RegionName":"Headscale Embedded DERP",
+                    "Nodes":[{"HostName":"headscale","DERPPort":443,"STUNPort":3478}]
+                }
+            }
+        }
+    })";
+
+    const auto config = tailgate::control::client::NetworkMapParser::Parse(json);
+
+    EXPECT_TRUE(config.Peers().empty());
+    EXPECT_TRUE(config.DnsResolver().empty());
+    EXPECT_EQ(config.DerpRegion(), 999);
+    EXPECT_EQ(config.DerpCode(), "headscale");
+    EXPECT_EQ(config.DerpHost(), "headscale");
+    EXPECT_EQ(config.SelfName(), "node1.example.internal");
+}
+
+TEST(Given_NetworkMapParser,
+     When_SingleNodeMapWithoutPeersOrResolvers_Then_LowestDerpRegionIsSelected)
+{
+    const std::string json = R"({
+        "Node":{"ID":5,"Name":"solo.example.internal.","Addresses":["100.64.0.5/32"]},
+        "DERPMap":{
+            "Regions":{
+                "999":{"RegionCode":"fallback","Nodes":[{"HostName":"fallback.example.com"}]},
+                "7":{"RegionCode":"primary","Nodes":[{"HostName":"primary.example.com"}]}
+            }
+        }
+    })";
+
+    const auto config = tailgate::control::client::NetworkMapParser::Parse(json);
+
+    EXPECT_EQ(config.DerpRegion(), 7);
+    EXPECT_EQ(config.DerpCode(), "primary");
+    EXPECT_EQ(config.DerpHost(), "primary.example.com");
+}
+
+TEST(Given_NetworkMapParser, When_DnsConfigIsAbsent_Then_NetmapParsesWithoutResolvers)
+{
+    const std::string json = R"({
+        "Node":{"ID":6,"Name":"nodns.example.internal.","Addresses":["100.64.0.6/32"]},
+        "DERPMap":{
+            "Regions":{"1":{"RegionCode":"test","Nodes":[{"HostName":"derp.example.com"}]}}
+        }
+    })";
+
+    const auto config = tailgate::control::client::NetworkMapParser::Parse(json);
+
+    EXPECT_TRUE(config.DnsResolver().empty());
+    EXPECT_TRUE(config.DnsRoutes().empty());
+    EXPECT_EQ(config.DerpRegion(), 1);
+}
