@@ -843,6 +843,10 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
         {
             const Status status = frontend.ReadStatus();
             PrintStatus(status, arguments.Status);
+            if (arguments.Status.Json && status.ProcessId > 0)
+            {
+                return 0;
+            }
             return status.Online ? 0 : 1;
         }
         case cli::Command::Ping:

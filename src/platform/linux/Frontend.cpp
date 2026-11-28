@@ -1524,6 +1524,7 @@ public:
         }
         if (!tailgate::linux_frontend::IsProcessRunning(status->ProcessId))
         {
+            status->ProcessId = 0;
             status->Online = false;
             status->BackendState = "Stopped";
             tailgate::linux_frontend::RestoreResolverConfiguration();
