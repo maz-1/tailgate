@@ -341,6 +341,8 @@ struct ParserScratch
     bool SetExitNodeAllowLanAccess = false;
     bool SetSsh = false;
     std::string CertMinValidityRaw = "720h";
+    std::string SshTargetRaw;
+    std::vector<std::string> SshCommandArgs;
 };
 
 void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
@@ -798,6 +800,47 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
             }
             result.SelectedCommand = Command::Nc;
         });
+
+    CLI::App* sshCmd = app.add_subcommand("ssh", "Connect to a Tailscale SSH peer");
+    sshCmd->add_option("--socks5-server",
+                       result.Ssh.Socks5Server,
+                       "SOCKS5 proxy address (host:port); defaults to daemon listener if running");
+    sshCmd->add_option("target", scratch.SshTargetRaw, "[user@]<host>")->required();
+    sshCmd->add_option("command", scratch.SshCommandArgs, "Remote command to execute")
+        ->expected(-1);
+    sshCmd->callback(
+        [&result, &scratch]()
+        {
+            const std::size_t at = scratch.SshTargetRaw.find('@');
+            if (at != std::string::npos)
+            {
+                result.Ssh.Username = scratch.SshTargetRaw.substr(0, at);
+                result.Ssh.Target = scratch.SshTargetRaw.substr(at + 1);
+                if (result.Ssh.Username.empty() || result.Ssh.Target.empty())
+                {
+                    throw CLI::ValidationError("ssh target must be <host> or <user>@<host>");
+                }
+            }
+            else
+            {
+                result.Ssh.Username.clear();
+                result.Ssh.Target = scratch.SshTargetRaw;
+            }
+            if (result.Ssh.Target.empty())
+            {
+                throw CLI::ValidationError("ssh target must not be empty");
+            }
+            result.Ssh.Command.clear();
+            for (const std::string& arg : scratch.SshCommandArgs)
+            {
+                if (!result.Ssh.Command.empty())
+                {
+                    result.Ssh.Command += ' ';
+                }
+                result.Ssh.Command += arg;
+            }
+            result.SelectedCommand = Command::Ssh;
+        });
 }
 
 } // namespace
@@ -810,8 +853,68 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments)
     Configure(app, result, scratch);
 
     std::vector<std::string> storage{"tailgate"};
+    bool seenSshSubcommand = false;
+    bool sshExpectSocksValue = false;
+    bool sshTargetSeen = false;
+    bool sshInjectedDashDash = false;
     for (const std::string& argument : arguments)
     {
+        if (seenSshSubcommand && !sshInjectedDashDash)
+        {
+            if (sshExpectSocksValue)
+            {
+                sshExpectSocksValue = false;
+                storage.push_back(argument);
+                continue;
+            }
+            if (argument == "--")
+            {
+                sshInjectedDashDash = true;
+                storage.push_back(argument);
+                continue;
+            }
+            if (!sshTargetSeen)
+            {
+                if (argument == "--socks5-server")
+                {
+                    sshExpectSocksValue = true;
+                    storage.push_back(argument);
+                    continue;
+                }
+                if (argument.starts_with("--") || (argument.size() > 1 && argument[0] == '-'))
+                {
+                    storage.push_back(argument);
+                    continue;
+                }
+                sshTargetSeen = true;
+                storage.push_back(argument);
+                continue;
+            }
+            sshInjectedDashDash = true;
+            storage.emplace_back("--");
+            storage.push_back(argument);
+            continue;
+        }
+        if (storage.size() == 1 || (!argument.starts_with('-') && storage.back().starts_with('-')))
+        {
+            // Check subcommand boundary lazily below
+        }
+        if (argument == "ssh" && !seenSshSubcommand)
+        {
+            bool onlyGlobalFlagsBefore = true;
+            for (std::size_t idx = 1; idx < storage.size(); ++idx)
+            {
+                if (!storage[idx].starts_with('-'))
+                {
+                    onlyGlobalFlagsBefore = false;
+                    break;
+                }
+            }
+            if (onlyGlobalFlagsBefore)
+            {
+                seenSshSubcommand = true;
+            }
+        }
         if (argument == "--exit-node=" || argument == "--tailgate=" ||
             argument == "--login-server=" || argument == "--advertise-tags=" ||
             argument == "--advertise-routes=")

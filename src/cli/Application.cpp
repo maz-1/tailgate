@@ -869,6 +869,8 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
             return RunSwitch(frontend, arguments.Switch);
         case cli::Command::Nc:
             return frontend.Nc(arguments.Nc);
+        case cli::Command::Ssh:
+            return frontend.Ssh(arguments.Ssh);
         case cli::Command::Help:
             std::cout << (arguments.HelpOutput.empty() ? cli::Arguments::HelpText()
                                                        : arguments.HelpOutput);

@@ -560,3 +560,23 @@ TEST(Given_Arguments, When_ParsingNcCommand_Then_TargetPortAndProxyAreValidated)
     EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"nc", "web", "70000"}),
                  tailgate::cli::ArgumentError);
 }
+
+TEST(Given_Arguments, When_ParsingSshCommand_Then_UserHostCommandAndProxyAreParsed)
+{
+    const auto sshSimple = tailgate::cli::Arguments::Parse({"ssh", "web"});
+    EXPECT_EQ(sshSimple.SelectedCommand, tailgate::cli::Command::Ssh);
+    EXPECT_EQ(sshSimple.Ssh.Target, "web");
+    EXPECT_TRUE(sshSimple.Ssh.Username.empty());
+    EXPECT_TRUE(sshSimple.Ssh.Command.empty());
+
+    const auto sshExec = tailgate::cli::Arguments::Parse(
+        {"ssh", "--socks5-server=127.0.0.1:1055", "ops@web.example.ts.net", "uname", "-a"});
+    EXPECT_EQ(sshExec.SelectedCommand, tailgate::cli::Command::Ssh);
+    EXPECT_EQ(sshExec.Ssh.Socks5Server, "127.0.0.1:1055");
+    EXPECT_EQ(sshExec.Ssh.Username, "ops");
+    EXPECT_EQ(sshExec.Ssh.Target, "web.example.ts.net");
+    EXPECT_EQ(sshExec.Ssh.Command, "uname -a");
+
+    EXPECT_THROW((void)tailgate::cli::Arguments::Parse({"ssh", "@web"}),
+                 tailgate::cli::ArgumentError);
+}

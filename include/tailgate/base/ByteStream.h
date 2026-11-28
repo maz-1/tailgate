@@ -59,16 +59,21 @@ public:
 
     [[nodiscard]] virtual std::vector<std::uint8_t> ReadExact(std::size_t byteCount)
     {
-        std::vector<std::uint8_t> result;
-        result.reserve(byteCount);
-        while (result.size() < byteCount)
+        std::vector<std::uint8_t> result(byteCount);
+        std::size_t offset = 0;
+        while (offset < byteCount)
         {
-            std::vector<std::uint8_t> part = ReadSome(byteCount - result.size());
+            std::vector<std::uint8_t> part = ReadSome(byteCount - offset);
             if (part.empty())
             {
                 throw std::runtime_error("Stream closed before enough bytes were read.");
             }
-            result.insert(result.end(), part.begin(), part.end());
+            const std::size_t chunk = (std::min)(part.size(), byteCount - offset);
+            for (std::size_t index = 0; index < chunk; ++index)
+            {
+                result[offset + index] = part[index];
+            }
+            offset += chunk;
         }
         return result;
     }

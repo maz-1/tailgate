@@ -216,6 +216,7 @@ TEST(Given_Ssh, When_UsingHostKeyAndChaChaCipher_Then_SignaturesAndPacketsRoundT
     EXPECT_EQ(res1.ConsumedBytes, wire1.size());
 
     auto badWire2 = wire2;
+    ASSERT_FALSE(badWire2.empty());
     badWire2.back() ^= 0x01U;
     const auto resBad = rx.OpenPacket(badWire2);
     EXPECT_EQ(resBad.Status, OpenSshChaCha20Poly1305Cipher::OpenStatus::InvalidMac);
@@ -422,4 +423,86 @@ TEST(Given_Ssh, When_RunningSshServerSessionStateMachine_Then_HandshakeAuthAndEx
     ASSERT_EQ(pktOut.Status, OpenSshChaCha20Poly1305Cipher::OpenStatus::Complete);
     EXPECT_EQ(pktOut.Payload[0], 94);
     EXPECT_TRUE(server.Closed());
+}
+
+TEST(Given_Ssh, When_PairingSshClientSessionWithServerSession_Then_ExecAndExitStatusSucceed)
+{
+    const auto hostKey = Ed25519HostKey::Generate();
+    std::string serverCommand;
+    SshServerSession server(
+        hostKey,
+        SshServerCallbacks{
+            .AuthorizeUser =
+                [](std::string_view user) -> SshAuthDecision
+            { return {.Allowed = (user == "ops"), .BannerMessage = "Welcome\n"}; },
+            .StartSession =
+                [&](const SshSessionRequest& req)
+            {
+                serverCommand = req.Command;
+                return req.IsExec && req.Command == "echo hi";
+            },
+            .OnChannelInput = [](std::span<const std::uint8_t>) {},
+            .OnWindowChange = [](std::uint32_t, std::uint32_t) {},
+            .OnChannelEof = []() {},
+        });
+
+    std::string bannerText;
+    std::string stdoutText;
+    bool exitSeen = false;
+    SshClientSession client(
+        SshClientOptions{
+            .Username = "ops",
+            .Command = "echo hi",
+            .Pty = SshPtySpec{.Term = "xterm", .Columns = 80, .Rows = 24},
+            .VerifyHostKey =
+                [&](std::span<const std::uint8_t> blob)
+            { return std::ranges::equal(blob, hostKey.PublicKeyBlob()); },
+        },
+        SshClientCallbacks{
+            .OnBanner = [&](std::string_view b) { bannerText.append(b); },
+            .OnStdout =
+                [&](std::span<const std::uint8_t> d)
+            { stdoutText.append(reinterpret_cast<const char*>(d.data()), d.size()); },
+            .OnStderr = {},
+            .OnExitStatus = [&](std::uint32_t code)
+            {
+                EXPECT_EQ(code, 0U);
+                exitSeen = true;
+            },
+            .OnClose = {},
+        });
+
+    std::vector<std::uint8_t> toClient = server.InitialBanner();
+    std::vector<std::uint8_t> toServer = client.Start();
+    for (int step = 0; step < 16 && !client.Ready(); ++step)
+    {
+        if (!toClient.empty())
+        {
+            ASSERT_TRUE(client.Feed(toClient));
+            toClient.clear();
+            auto more = client.TakeOutput();
+            toServer.insert(toServer.end(), more.begin(), more.end());
+        }
+        if (!toServer.empty())
+        {
+            ASSERT_TRUE(server.Feed(toServer));
+            toServer.clear();
+            auto more = server.TakeOutput();
+            toClient.insert(toClient.end(), more.begin(), more.end());
+        }
+    }
+    ASSERT_TRUE(client.Ready()) << client.Error();
+    EXPECT_EQ(serverCommand, "echo hi");
+    EXPECT_EQ(bannerText, "Welcome\n\r\n");
+
+    const std::string reply = "hi\n";
+    server.SendChannelData({reinterpret_cast<const std::uint8_t*>(reply.data()), reply.size()});
+    server.SendExitStatus(0);
+    server.SendChannelEofAndClose();
+    auto tail = server.TakeOutput();
+    ASSERT_FALSE(client.Feed(tail) && !client.Closed());
+    EXPECT_TRUE(client.Closed());
+    EXPECT_TRUE(exitSeen);
+    EXPECT_EQ(client.ExitCode(), 0);
+    EXPECT_EQ(stdoutText, "hi\n");
 }

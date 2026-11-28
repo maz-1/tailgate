@@ -67,6 +67,7 @@
 #endif
 #include "Registration.h"
 #if TAILGATE_ENABLE_SSH
+#include "SshClient.h"
 #include "SshServer.h"
 #endif
 #include "State.h"
@@ -1765,6 +1766,16 @@ public:
             status, options.Target, options.Port, options.Socks5Server);
         tailgate::linux_frontend::RelayBidirectionalFd(STDIN_FILENO, STDOUT_FILENO, peerFd.Fd);
         return 0;
+    }
+
+    int Ssh(const cli::SshOptions& options) override
+    {
+#if !TAILGATE_ENABLE_SSH
+        (void)options;
+        throw std::runtime_error("Tailscale SSH client is disabled in this embedded build");
+#else
+        return tailgate::linux_frontend::RunSshClient(ReadStatus(), options);
+#endif
     }
 };
 

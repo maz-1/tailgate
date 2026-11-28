@@ -292,13 +292,17 @@ std::vector<std::uint8_t> BuildDnsResponse(const std::vector<std::uint8_t>& quer
     const std::uint16_t flags = DnsQueryResponseFlag | DnsAuthoritativeFlag |
                                 (requestFlags & DnsRecursionDesiredFlag) | responseCode;
     std::vector<std::uint8_t> response;
-    response.reserve(question.EndOffset + ipv4.size() * 16U + ipv6.size() * 28U);
-    Append16(response, Read16(query, 0));
-    Append16(response, flags);
-    Append16(response, 1);
-    Append16(response, static_cast<std::uint16_t>(ipv4.size() + ipv6.size()));
-    Append16(response, 0);
-    Append16(response, 0);
+    const std::size_t answerCount = ipv4.size() + ipv6.size();
+    const std::uint16_t txId = Read16(query, 0);
+    response.push_back(static_cast<std::uint8_t>(txId >> 8U));
+    response.push_back(static_cast<std::uint8_t>(txId & 0xFFU));
+    response.push_back(static_cast<std::uint8_t>(flags >> 8U));
+    response.push_back(static_cast<std::uint8_t>(flags & 0xFFU));
+    response.push_back(0);
+    response.push_back(1);
+    response.push_back(static_cast<std::uint8_t>(answerCount >> 8U));
+    response.push_back(static_cast<std::uint8_t>(answerCount & 0xFFU));
+    response.insert(response.end(), 4, 0);
     response.insert(response.end(),
                     query.begin() + static_cast<std::ptrdiff_t>(DnsHeaderSize),
                     query.begin() + static_cast<std::ptrdiff_t>(question.EndOffset));

@@ -51,7 +51,11 @@ TEST_F(Given_MapStreamResponse, When_LengthStartsWithJsonBrace_Then_LengthIsNotD
     std::string json = R"({"Domain":"example.ts.net"})";
     json.resize(mapSize, ' ');
     std::vector<std::uint8_t> body{'{', 'l', 0, 0};
-    body.insert(body.end(), json.begin(), json.end());
+    body.reserve(4 + json.size());
+    for (const char ch : json)
+    {
+        body.push_back(static_cast<std::uint8_t>(ch));
+    }
 
     const auto decoded = tailgate::control::client::MapStreamResponse::DecodeMap(body, mapSize);
 
@@ -64,7 +68,11 @@ TEST_F(Given_MapStreamResponse, When_SecondLengthByteIsJsonBrace_Then_LengthIsNo
     std::string json = R"({"Domain":"example.ts.net"})";
     json.resize(mapSize, ' ');
     std::vector<std::uint8_t> body{0, '{', 0, 0};
-    body.insert(body.end(), json.begin(), json.end());
+    body.reserve(4 + json.size());
+    for (const char ch : json)
+    {
+        body.push_back(static_cast<std::uint8_t>(ch));
+    }
 
     const auto decoded = tailgate::control::client::MapStreamResponse::DecodeMap(body, mapSize);
 
@@ -136,13 +144,15 @@ TEST_F(Given_MapStreamResponse, When_PayloadIsZstdCompressed_Then_DecompressionR
     compressed.resize(compressedSize);
 
     const std::uint32_t frameLength = static_cast<std::uint32_t>(compressed.size());
-    std::vector<std::uint8_t> body{
-        static_cast<std::uint8_t>(frameLength & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU),
-    };
-    body.insert(body.end(), compressed.begin(), compressed.end());
+    std::vector<std::uint8_t> body(4 + compressed.size());
+    body[0] = static_cast<std::uint8_t>(frameLength & 0xFFU);
+    body[1] = static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU);
+    body[2] = static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU);
+    body[3] = static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU);
+    for (std::size_t idx = 0; idx < compressed.size(); ++idx)
+    {
+        body[4 + idx] = compressed[idx];
+    }
 
     const auto decoded =
         tailgate::control::client::MapStreamResponse::DecodeMap(body, json.size() + 64);
@@ -160,13 +170,15 @@ TEST_F(Given_MapStreamResponse, When_ZstdOutputExceedsMaximum_Then_Decompression
     compressed.resize(compressedSize);
 
     const std::uint32_t frameLength = static_cast<std::uint32_t>(compressed.size());
-    std::vector<std::uint8_t> body{
-        static_cast<std::uint8_t>(frameLength & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU),
-        static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU),
-    };
-    body.insert(body.end(), compressed.begin(), compressed.end());
+    std::vector<std::uint8_t> body(4 + compressed.size());
+    body[0] = static_cast<std::uint8_t>(frameLength & 0xFFU);
+    body[1] = static_cast<std::uint8_t>((frameLength >> 8U) & 0xFFU);
+    body[2] = static_cast<std::uint8_t>((frameLength >> 16U) & 0xFFU);
+    body[3] = static_cast<std::uint8_t>((frameLength >> 24U) & 0xFFU);
+    for (std::size_t idx = 0; idx < compressed.size(); ++idx)
+    {
+        body[4 + idx] = compressed[idx];
+    }
 
     EXPECT_THROW((void)tailgate::control::client::MapStreamResponse::DecodeMap(body, 256),
                  tailgate::control::client::InvalidMapResponse);

@@ -32,6 +32,7 @@ enum class Command
     BugReport,
     Switch,
     Nc,
+    Ssh,
     Help,
 };
 
@@ -197,6 +198,14 @@ struct NcOptions
     std::string Socks5Server;
 };
 
+struct SshOptions
+{
+    std::string Target;
+    std::string Username;
+    std::string Command;
+    std::string Socks5Server;
+};
+
 struct Arguments
 {
     Command SelectedCommand = Command::Help;
@@ -217,6 +226,7 @@ struct Arguments
     ExitNodeListOptions ExitNodeList;
     SwitchOptions Switch;
     NcOptions Nc;
+    SshOptions Ssh;
     std::string HelpOutput;
 
     [[nodiscard]] static Arguments Parse(const std::vector<std::string>& arguments);

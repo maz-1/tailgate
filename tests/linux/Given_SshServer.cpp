@@ -15,6 +15,7 @@
 #include <tailgate/ssh/SshCrypto.h>
 #include <tailgate/ssh/SshSession.h>
 
+#include "SshClient.h"
 #include "SshServer.h"
 #include "UniqueFd.h"
 
@@ -372,5 +373,75 @@ TEST(Given_SshServer, When_AuthenticatingAndRunningExec_Then_PtyOutputIsReturned
 
     EXPECT_NE(stdoutData.find("ssh-ok"), std::string::npos);
     EXPECT_TRUE(sawExitZero);
+    server.Stop();
+}
+
+TEST(Given_SshServer, When_UsingSshClientOverLoopbackTcp_Then_ExecOutputAndExitCodeRoundTrip)
+{
+    tailgate::linux_frontend::SshServer server(
+        "127.0.0.1",
+        0,
+        tailgate::ssh::Ed25519HostKey::Generate(),
+        [](const std::string&, const std::string& user) -> SshAuthDecision
+        {
+            if (user == "ops")
+            {
+                return {.Allowed = true, .BannerMessage = ""};
+            }
+            return {.Allowed = false, .BannerMessage = "unauthorized"};
+        });
+    ASSERT_NE(server.Port(), 0);
+
+    const auto runExec = [&](const std::string& user, const std::string& cmd, std::string& out) -> int
+    {
+        UniqueFd sock(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(server.Port());
+        if (connect(sock.Fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0)
+        {
+            return -1;
+        }
+        int inPipe[2]{-1, -1};
+        int outPipe[2]{-1, -1};
+        int errPipe[2]{-1, -1};
+        if (pipe(inPipe) != 0 || pipe(outPipe) != 0 || pipe(errPipe) != 0)
+        {
+            return -1;
+        }
+        UniqueFd inR(inPipe[0]), inW(inPipe[1]);
+        UniqueFd outR(outPipe[0]), outW(outPipe[1]);
+        UniqueFd errR(errPipe[0]), errW(errPipe[1]);
+        inW.Reset();
+
+        const int code = tailgate::linux_frontend::RunSshClientOnFd(
+            sock.Fd,
+            inR.Fd,
+            outW.Fd,
+            errW.Fd,
+            tailgate::ssh::SshClientOptions{
+                .Username = user,
+                .Command = cmd,
+                .Pty = std::nullopt,
+                .VerifyHostKey = {},
+            });
+        outW.Reset();
+        errW.Reset();
+        char buf[512];
+        ssize_t n = 0;
+        while ((n = read(outR.Fd, buf, sizeof(buf))) > 0)
+        {
+            out.append(buf, static_cast<std::size_t>(n));
+        }
+        return code;
+    };
+
+    std::string stdoutText;
+    EXPECT_EQ(runExec("ops", "printf client-ok && exit 7", stdoutText), 7);
+    EXPECT_EQ(stdoutText, "client-ok");
+
+    std::string deniedText;
+    EXPECT_THROW((void)runExec("mallory", "id", deniedText), std::runtime_error);
     server.Stop();
 }
