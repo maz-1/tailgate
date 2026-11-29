@@ -3,5 +3,6 @@ tailgate_add_test_library(
     Given_ReplayWindow.cpp
     Given_WireGuardRouter.cpp
     Given_WireGuardTunnel.cpp
+    Given_WireGuardTxPath.cpp
 )
 target_link_libraries(tailgate_tests_core_wgengine_wireguard PRIVATE tailgate_core)

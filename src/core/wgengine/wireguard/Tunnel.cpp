@@ -22,6 +22,7 @@ extern "C"
 }
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/TaskPool.h>
 #include <tailgate/crypto/Chacha20Poly1305.h>
 #include <tailgate/wgengine/wireguard/ReplayWindow.h>
 
@@ -99,21 +100,24 @@ std::array<std::uint8_t, WireGuardNonceSize> TransportNonce(std::uint64_t counte
     return nonce;
 }
 
-void EncryptTransport(std::uint8_t* output,
-                      const std::uint8_t* input,
-                      std::size_t inputSize,
-                      wireguard_keypair& keypair)
+// Encrypts one frame at an explicit counter. Callers own the counter, which lets a batch reserve a
+// contiguous range up front and keep the on-wire order even when workers run in parallel.
+// `input` may alias `output`: both implementations support in-place encryption.
+void EncryptTransportAt(std::uint8_t* output,
+                        const std::uint8_t* input,
+                        std::size_t inputSize,
+                        const wireguard_keypair& keypair,
+                        std::uint64_t counter)
 {
 #if TAILGATE_EMBEDDED_FASTPATH
-    const auto nonce = TransportNonce(keypair.sending_counter);
+    const auto nonce = TransportNonce(counter);
     tailgate::crypto::Chacha20Poly1305Encrypt(
         output, input, inputSize, keypair.sending_key, nonce.data());
-    ++keypair.sending_counter;
 #else
     EnsureSodium();
     constexpr std::uint8_t EmptyPayload = 0;
     const std::uint8_t* plaintext = inputSize == 0 ? &EmptyPayload : input;
-    const auto nonce = TransportNonce(keypair.sending_counter);
+    const auto nonce = TransportNonce(counter);
     unsigned long long encryptedSize = 0;
     if (crypto_aead_chacha20poly1305_ietf_encrypt(output,
                                                   &encryptedSize,
@@ -128,8 +132,54 @@ void EncryptTransport(std::uint8_t* output,
     {
         throw std::runtime_error("WireGuard transport encryption failed.");
     }
-    ++keypair.sending_counter;
 #endif
+}
+
+std::size_t PaddedLength(std::size_t size) noexcept
+{
+    return (size + WireGuardPaddingAlignment - 1U) & ~(WireGuardPaddingAlignment - 1U);
+}
+
+// Builds the whole transport frame in pooled storage: header, once-copied plaintext, zeroed padding
+// tail and tag. The ciphertext replaces the plaintext in place, so no scratch buffer is involved.
+void BuildTransportFrame(const wireguard_keypair& keypair,
+                         std::uint64_t counter,
+                         std::span<const std::uint8_t> plaintext,
+                         tailgate::types::nettype::PacketBuffer& frame)
+{
+    const std::size_t paddedLength = PaddedLength(plaintext.size());
+    const std::size_t frameSize =
+        sizeof(message_transport_data) + paddedLength + WIREGUARD_AUTHTAG_LEN;
+    if (!frame.Valid() || frame.Capacity() < frameSize)
+    {
+        frame = tailgate::types::nettype::PacketBuffer::Reserve(frameSize);
+    }
+    auto* header = reinterpret_cast<message_transport_data*>(frame.Data());
+    header->type = MESSAGE_TRANSPORT_DATA;
+    header->receiver = keypair.remote_index;
+    WriteCounter(header->counter, counter);
+    std::uint8_t* const payload = frame.Data() + sizeof(message_transport_data);
+    if (!plaintext.empty())
+    {
+        std::copy(plaintext.begin(), plaintext.end(), payload);
+    }
+    std::fill(payload + plaintext.size(),
+              payload + static_cast<std::ptrdiff_t>(paddedLength),
+              0);
+    frame.Resize(frameSize);
+    EncryptTransportAt(header->enc_packet, header->enc_packet, paddedLength, keypair, counter);
+}
+
+void NoteTransportSent(wireguard_peer& peer, wireguard_keypair& keypair)
+{
+    const std::uint32_t now = wireguard_sys_now();
+    keypair.last_tx = now;
+    peer.last_tx = now;
+    if (keypair.sending_counter >= REKEY_AFTER_MESSAGES ||
+        (keypair.initiator && wireguard_expired(keypair.keypair_millis, REKEY_AFTER_TIME)))
+    {
+        peer.send_handshake = true;
+    }
 }
 
 bool DecryptTransport(std::uint8_t* output,
@@ -363,7 +413,6 @@ public:
     bool ManualUnderLoad = false;
     std::uint32_t HandshakeWindowStartMs = 0;
     std::uint32_t HandshakeWindowCount = 0;
-    std::vector<std::uint8_t> EncryptScratch;
 };
 
 WireGuardTunnel::WireGuardTunnel(const Key& privateKey)
@@ -697,57 +746,63 @@ WireGuardTunnel::ProcessPacket(std::span<const std::uint8_t> packet,
 std::vector<std::uint8_t> WireGuardTunnel::Encrypt(PeerId peerId,
                                                    std::span<const std::uint8_t> plaintext)
 {
+    tailgate::types::nettype::PacketBuffer frame;
+    Encrypt(peerId, plaintext, frame);
+    return std::vector<std::uint8_t>(frame.begin(), frame.end());
+}
+
+void WireGuardTunnel::Encrypt(PeerId peerId,
+                              std::span<const std::uint8_t> plaintext,
+                              tailgate::types::nettype::PacketBuffer& frame)
+{
     wireguard_peer& peer = *Implementation->GetPeer(peerId).Peer();
     wireguard_keypair* keypair = FindSendingKeypair(peer);
     if (keypair == nullptr)
     {
         throw std::runtime_error("WireGuard peer has no usable session.");
     }
+    const std::uint64_t counter = keypair->sending_counter;
+    BuildTransportFrame(*keypair, counter, plaintext, frame);
+    keypair->sending_counter = counter + 1;
+    NoteTransportSent(peer, *keypair);
+}
 
-    const std::size_t paddedLength =
-        (plaintext.size() + WireGuardPaddingAlignment - 1U) & ~(WireGuardPaddingAlignment - 1U);
-    std::vector<std::uint8_t> packet(
-        sizeof(message_transport_data) + paddedLength + WIREGUARD_AUTHTAG_LEN, 0);
-    auto* header = reinterpret_cast<message_transport_data*>(packet.data());
-    header->type = MESSAGE_TRANSPORT_DATA;
-    header->receiver = keypair->remote_index;
-    WriteCounter(header->counter, keypair->sending_counter);
-#if TAILGATE_EMBEDDED_FASTPATH
-    // Encrypt straight from the caller's buffer when it already fills its padding, and otherwise
-    // reuse the scratch buffer while zeroing only the padding tail instead of the whole frame.
-    const std::uint8_t* source = plaintext.data();
-    std::size_t sourceSize = plaintext.size();
-    if (paddedLength != plaintext.size())
+void WireGuardTunnel::EncryptBatch(PeerId peerId,
+                                   std::span<const tailgate::types::nettype::PacketBuffer> plaintexts,
+                                   std::vector<tailgate::types::nettype::PacketBuffer>& frames,
+                                   tailgate::base::TaskPool* pool)
+{
+    wireguard_peer& peer = *Implementation->GetPeer(peerId).Peer();
+    wireguard_keypair* keypair = FindSendingKeypair(peer);
+    if (keypair == nullptr)
     {
-        std::vector<std::uint8_t>& scratch = Implementation->EncryptScratch;
-        if (scratch.size() < paddedLength)
+        throw std::runtime_error("WireGuard peer has no usable session.");
+    }
+    frames.clear();
+    if (plaintexts.empty())
+    {
+        return;
+    }
+    frames.resize(plaintexts.size());
+    const std::uint64_t first = keypair->sending_counter;
+    const auto encryptOne = [&](std::size_t index)
+    {
+        BuildTransportFrame(
+            *keypair, first + index, plaintexts[index].Bytes(), frames[index]);
+    };
+    if (pool != nullptr && pool->Workers() > 1 && plaintexts.size() > 1)
+    {
+        pool->Run(plaintexts.size(), encryptOne);
+    }
+    else
+    {
+        for (std::size_t index = 0; index < plaintexts.size(); ++index)
         {
-            scratch.resize(paddedLength);
+            encryptOne(index);
         }
-        std::uint8_t* const begin = scratch.data();
-        std::copy(plaintext.begin(), plaintext.end(), begin);
-        const auto paddingBegin = begin + static_cast<std::ptrdiff_t>(plaintext.size());
-        std::fill(paddingBegin, begin + static_cast<std::ptrdiff_t>(paddedLength), 0);
-        source = scratch.data();
-        sourceSize = paddedLength;
     }
-    EncryptTransport(header->enc_packet, source, sourceSize, *keypair);
-#else
-    Implementation->EncryptScratch.assign(paddedLength, 0);
-    std::copy(plaintext.begin(), plaintext.end(), Implementation->EncryptScratch.begin());
-    EncryptTransport(
-        header->enc_packet, Implementation->EncryptScratch.data(), paddedLength, *keypair);
-#endif
-
-    const std::uint32_t now = wireguard_sys_now();
-    keypair->last_tx = now;
-    peer.last_tx = now;
-    if (keypair->sending_counter >= REKEY_AFTER_MESSAGES ||
-        (keypair->initiator && wireguard_expired(keypair->keypair_millis, REKEY_AFTER_TIME)))
-    {
-        peer.send_handshake = true;
-    }
-    return packet;
+    keypair->sending_counter = first + plaintexts.size();
+    NoteTransportSent(peer, *keypair);
 }
 
 WireGuardTunnel::TimerAction WireGuardTunnel::UpdateTimers(PeerId peerId)

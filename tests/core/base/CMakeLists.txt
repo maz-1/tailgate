@@ -6,6 +6,7 @@ tailgate_add_test_library(
     Given_Logging.cpp
     Given_PacketPool.cpp
     Given_Strings.cpp
+    Given_TaskPool.cpp
 )
 target_link_libraries(
     tailgate_tests_core_base

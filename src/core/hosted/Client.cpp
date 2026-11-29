@@ -48,10 +48,11 @@ void AppendTransportPackets(
 {
     for (auto& packet : packets)
     {
+        const std::vector<std::uint8_t> payload(packet.Payload.begin(), packet.Payload.end());
         AppendFrame(output,
                     Frame(MessageType::ClientPacket,
                           ProtocolCodec::EncodePeerPacket(
-                              PeerPacket(packet.Peer, std::move(packet.Payload), packet.Control))));
+                              PeerPacket(packet.Peer, payload, packet.Control))));
     }
 }
 

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/base/TaskPool.h>
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
@@ -57,14 +58,17 @@ public:
         Bytes32 PublicKey{};
         WireGuardTunnel::PeerId TunnelPeer = 0;
         bool Active = true;
-        std::deque<std::vector<std::uint8_t>> Pending;
+        std::deque<tailgate::types::nettype::PacketBuffer> Pending;
         std::size_t PendingBytes = 0;
     };
 
     Impl(const Bytes32& privateKey,
          const std::vector<tailgate::types::netmap::PeerConfig>& peers,
-         std::string exitNode)
-        : Tunnel(privateKey), ExitNode(std::move(exitNode))
+         std::string exitNode,
+         std::size_t datapathWorkers)
+        : Tunnel(privateKey),
+          Workers(datapathWorkers),
+          ExitNode(std::move(exitNode))
     {
         UpdatePeers(peers, ExitNode);
     }
@@ -191,13 +195,13 @@ public:
         return found == Peers.end() ? nullptr : &*found;
     }
 
-    void Queue(Peer& peer, std::vector<std::uint8_t> plaintext)
+    void Queue(Peer& peer, std::span<const std::uint8_t> plaintext)
     {
         while (!peer.Pending.empty() &&
                (peer.Pending.size() >= MaximumPendingPacketsPerPeer ||
                 peer.PendingBytes + plaintext.size() > MaximumPendingBytesPerPeer))
         {
-            peer.PendingBytes -= peer.Pending.front().size();
+            peer.PendingBytes -= peer.Pending.front().Size();
             peer.Pending.pop_front();
             Log(LogLevel::Warning,
                 "wireguard",
@@ -206,12 +210,12 @@ public:
         if (plaintext.size() <= MaximumPendingBytesPerPeer)
         {
             peer.PendingBytes += plaintext.size();
-            peer.Pending.push_back(std::move(plaintext));
+            peer.Pending.push_back(tailgate::types::nettype::PacketBuffer::CopyFrom(plaintext));
         }
     }
 
     TransportPacket Wrap(const Peer& peer,
-                         std::vector<std::uint8_t> payload,
+                         tailgate::types::nettype::PacketBuffer payload,
                          bool control,
                          bool expectResponse = true,
                          bool handshake = false) const
@@ -225,15 +229,43 @@ public:
         };
     }
 
+    TransportPacket WrapFrame(const Peer& peer,
+                              std::vector<std::uint8_t> payload,
+                              bool control,
+                              bool expectResponse = true,
+                              bool handshake = false) const
+    {
+        return Wrap(peer,
+                    tailgate::types::nettype::PacketBuffer::CopyFrom(payload),
+                    control,
+                    expectResponse,
+                    handshake);
+    }
+
     std::vector<TransportPacket> Flush(Peer& peer)
     {
-        std::vector<TransportPacket> result;
+        // Drain the queue first so a session-establishment burst is encrypted as one batch: the
+        // counters are reserved up front, so worker threads cannot reorder the frames.
+        std::vector<tailgate::types::nettype::PacketBuffer> plaintexts;
+        plaintexts.reserve(peer.Pending.size());
         while (Tunnel.HasSession(peer.TunnelPeer) && !peer.Pending.empty())
         {
-            std::vector<std::uint8_t> plaintext = std::move(peer.Pending.front());
+            tailgate::types::nettype::PacketBuffer plaintext = std::move(peer.Pending.front());
             peer.Pending.pop_front();
-            peer.PendingBytes -= plaintext.size();
-            result.push_back(Wrap(peer, Tunnel.Encrypt(peer.TunnelPeer, plaintext), false));
+            peer.PendingBytes -= plaintext.Size();
+            plaintexts.push_back(std::move(plaintext));
+        }
+        if (plaintexts.empty() || !Tunnel.HasSession(peer.TunnelPeer))
+        {
+            return {};
+        }
+        std::vector<tailgate::types::nettype::PacketBuffer> frames;
+        Tunnel.EncryptBatch(peer.TunnelPeer, plaintexts, frames, &Workers);
+        std::vector<TransportPacket> result;
+        result.reserve(frames.size());
+        for (tailgate::types::nettype::PacketBuffer& frame : frames)
+        {
+            result.push_back(Wrap(peer, std::move(frame), false));
         }
         return result;
     }
@@ -242,10 +274,12 @@ public:
     {
         if (Tunnel.HasSession(peer.TunnelPeer))
         {
-            out.push_back(Wrap(peer, Tunnel.Encrypt(peer.TunnelPeer, plaintext), false));
+            tailgate::types::nettype::PacketBuffer frame;
+            Tunnel.Encrypt(peer.TunnelPeer, plaintext, frame);
+            out.push_back(Wrap(peer, std::move(frame), false));
             return;
         }
-        Queue(peer, std::vector<std::uint8_t>(plaintext.begin(), plaintext.end()));
+        Queue(peer, plaintext);
         std::vector<TransportPacket> started = Start(peer);
         out.insert(out.end(),
                    std::make_move_iterator(started.begin()),
@@ -266,7 +300,7 @@ public:
         {
             return {};
         }
-        return {Wrap(peer, Tunnel.CreateHandshake(peer.TunnelPeer), true, true, true)};
+        return {WrapFrame(peer, Tunnel.CreateHandshake(peer.TunnelPeer), true, true, true)};
     }
 
     WireGuardRouter::ReceiveResult Receive(Peer& peer, WireGuardTunnel::ReceivedPacket received)
@@ -280,7 +314,7 @@ public:
         };
         if (!received.Reply.empty())
         {
-            result.Outbound.push_back(Wrap(peer, std::move(received.Reply), true, false));
+            result.Outbound.push_back(WrapFrame(peer, std::move(received.Reply), true, false));
         }
         if (received.SessionEstablished)
         {
@@ -298,6 +332,7 @@ public:
     }
 
     WireGuardTunnel Tunnel;
+    tailgate::base::TaskPool Workers;
     std::deque<Peer> Peers;
     std::vector<Peer*> Routes;
 #if TAILGATE_EMBEDDED_FASTPATH
@@ -310,8 +345,10 @@ public:
 
 WireGuardRouter::WireGuardRouter(const Bytes32& nodePrivateKey,
                                  const std::vector<tailgate::types::netmap::PeerConfig>& peers,
-                                 std::string exitNode)
-    : m_impl(std::make_unique<Impl>(nodePrivateKey, peers, std::move(exitNode)))
+                                 std::string exitNode,
+                                 std::size_t datapathWorkers)
+    : m_impl(std::make_unique<Impl>(
+          nodePrivateKey, peers, std::move(exitNode), datapathWorkers))
 {
 }
 
@@ -454,13 +491,14 @@ std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::UpdateTimers()
         const WireGuardTunnel::TimerAction action = m_impl->Tunnel.UpdateTimers(peer->TunnelPeer);
         if (action == WireGuardTunnel::TimerAction::SendHandshake)
         {
-            result.push_back(m_impl->Wrap(
+            result.push_back(m_impl->WrapFrame(
                 *peer, m_impl->Tunnel.CreateHandshake(peer->TunnelPeer), true, true, true));
         }
         else if (action == WireGuardTunnel::TimerAction::SendKeepalive)
         {
-            result.push_back(
-                m_impl->Wrap(*peer, m_impl->Tunnel.Encrypt(peer->TunnelPeer, {}), true, false));
+            tailgate::types::nettype::PacketBuffer frame;
+            m_impl->Tunnel.Encrypt(peer->TunnelPeer, {}, frame);
+            result.push_back(m_impl->Wrap(*peer, std::move(frame), true, false));
         }
     }
     return result;

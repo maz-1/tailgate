@@ -1,12 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
-#include <utility>
-#include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace tailgate::types::nettype
@@ -18,6 +18,10 @@ namespace tailgate::types::nettype
 // shared views, so the data plane does not allocate or copy per packet: the socket reads straight
 // into pooled storage, GRO segments become views at different offsets, and ciphertext is decrypted
 // in place. Storage returns to the pool when the last view goes away.
+//
+// The reference count is intrusive on purpose. A std::shared_ptr would allocate a control block on
+// every send even when the data block itself came from the pool, which is exactly the per-packet
+// allocation this class exists to remove.
 class PacketBuffer final
 {
 public:
@@ -28,6 +32,9 @@ public:
     using iterator = const std::uint8_t*;
     using const_iterator = const std::uint8_t*;
 
+    // Opaque shared storage; only defined by the implementation so the pool can hold it.
+    struct Storage;
+
     PacketBuffer() noexcept = default;
     // Convenience for tests and local-service payloads. The data path uses Reserve/CopyFrom
     // explicitly so an accidental allocation is never hidden behind an implicit conversion.
@@ -35,6 +42,12 @@ public:
     // Compatibility for callers that still own a vector. Hot paths use Reserve/CopyFrom
     // explicitly so this copy is never accidental.
     PacketBuffer(std::vector<std::uint8_t> bytes);
+
+    PacketBuffer(const PacketBuffer& other) noexcept;
+    PacketBuffer(PacketBuffer&& other) noexcept;
+    PacketBuffer& operator=(const PacketBuffer& other) noexcept;
+    PacketBuffer& operator=(PacketBuffer&& other) noexcept;
+    ~PacketBuffer();
 
     // Acquires storage with at least `capacity` bytes and a zero-length view.
     [[nodiscard]] static PacketBuffer Reserve(std::size_t capacity);
@@ -131,11 +144,12 @@ public:
     [[nodiscard]] PacketBuffer TakeHead(std::size_t size);
 
 private:
-    struct Storage;
+    PacketBuffer(Storage* storage, std::size_t offset, std::size_t size) noexcept;
+    static void Retain(Storage* storage) noexcept;
+    static void Release(Storage* storage) noexcept;
+    void Reset() noexcept;
 
-    PacketBuffer(std::shared_ptr<Storage> storage, std::size_t offset, std::size_t size) noexcept;
-
-    std::shared_ptr<Storage> m_storage;
+    Storage* m_storage = nullptr;
     std::size_t m_offset = 0;
     std::size_t m_size = 0;
 };

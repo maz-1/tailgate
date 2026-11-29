@@ -16,81 +16,34 @@ namespace
 // push/pop of a pointer.
 constexpr std::size_t MaximumPooledBlocks = TAILGATE_PACKET_POOL_SLOTS;
 
+} // namespace
+
+struct PacketBuffer::Storage
+{
+    // Starts at one because the buffer that acquires the storage owns the first reference. A
+    // 32-bit counter keeps the hot path free of libatomic's 64-bit lock emulation on 32-bit
+    // targets; a packet never has 2^32 live views.
+    std::atomic<std::uint32_t> References{1};
+    std::uint8_t* Block = nullptr;
+    std::size_t Capacity = 0;
+};
+
+namespace
+{
+
 std::mutex& PoolMutex() noexcept
 {
     static std::mutex mutex;
     return mutex;
 }
 
-std::vector<std::uint8_t*>& PooledBlocks() noexcept
+std::vector<PacketBuffer::Storage*>& PooledStorages() noexcept
 {
-    static std::vector<std::uint8_t*> blocks;
-    return blocks;
-}
-
-std::uint8_t* AcquireBlock(std::size_t capacity)
-{
-    if (capacity == PacketBuffer::MaximumPooledCapacity)
-    {
-        std::lock_guard lock(PoolMutex());
-        std::vector<std::uint8_t*>& pool = PooledBlocks();
-        if (!pool.empty())
-        {
-            std::uint8_t* block = pool.back();
-            pool.pop_back();
-            return block;
-        }
-    }
-    // `new std::uint8_t[n]` leaves trivial elements uninitialised, which is what a receive buffer
-    // wants: any zero-fill here would cost as much as the copy it replaces.
-    return new std::uint8_t[capacity];
-}
-
-void ReleaseBlock(std::uint8_t* block, std::size_t capacity) noexcept
-{
-    if (block == nullptr)
-    {
-        return;
-    }
-    if (capacity == PacketBuffer::MaximumPooledCapacity)
-    {
-        std::lock_guard lock(PoolMutex());
-        std::vector<std::uint8_t*>& pool = PooledBlocks();
-        if (pool.size() < MaximumPooledBlocks)
-        {
-            pool.push_back(block);
-            return;
-        }
-    }
-    delete[] block;
+    static std::vector<PacketBuffer::Storage*> storages;
+    return storages;
 }
 
 } // namespace
-
-struct PacketBuffer::Storage
-{
-    Storage(std::uint8_t* block, std::size_t capacity) noexcept : Block(block), Capacity(capacity)
-    {
-    }
-
-    ~Storage()
-    {
-        ReleaseBlock(Block, Capacity);
-    }
-
-    Storage(const Storage&) = delete;
-    Storage& operator=(const Storage&) = delete;
-
-    std::uint8_t* Block = nullptr;
-    std::size_t Capacity = 0;
-};
-
-PacketBuffer::PacketBuffer(std::shared_ptr<Storage> storage,
-                           std::size_t offset,
-                           std::size_t size) noexcept
-    : m_storage(std::move(storage)), m_offset(offset), m_size(size)
-{
-}
 
 PacketBuffer::PacketBuffer(std::initializer_list<std::uint8_t> bytes)
     : PacketBuffer(CopyFrom(std::span<const std::uint8_t>(bytes.begin(), bytes.size())))
@@ -102,10 +55,115 @@ PacketBuffer::PacketBuffer(std::vector<std::uint8_t> bytes)
 {
 }
 
+PacketBuffer::PacketBuffer(const PacketBuffer& other) noexcept
+    : m_storage(other.m_storage), m_offset(other.m_offset), m_size(other.m_size)
+{
+    Retain(m_storage);
+}
+
+PacketBuffer::PacketBuffer(PacketBuffer&& other) noexcept
+    : m_storage(std::exchange(other.m_storage, nullptr)),
+      m_offset(std::exchange(other.m_offset, 0)),
+      m_size(std::exchange(other.m_size, 0))
+{
+}
+
+PacketBuffer& PacketBuffer::operator=(const PacketBuffer& other) noexcept
+{
+    if (this != &other)
+    {
+        Retain(other.m_storage);
+        Release(m_storage);
+        m_storage = other.m_storage;
+        m_offset = other.m_offset;
+        m_size = other.m_size;
+    }
+    return *this;
+}
+
+PacketBuffer& PacketBuffer::operator=(PacketBuffer&& other) noexcept
+{
+    if (this != &other)
+    {
+        Release(m_storage);
+        m_storage = std::exchange(other.m_storage, nullptr);
+        m_offset = std::exchange(other.m_offset, 0);
+        m_size = std::exchange(other.m_size, 0);
+    }
+    return *this;
+}
+
+PacketBuffer::~PacketBuffer()
+{
+    Release(m_storage);
+}
+
+PacketBuffer::PacketBuffer(Storage* storage, std::size_t offset, std::size_t size) noexcept
+    : m_storage(storage), m_offset(offset), m_size(size)
+{
+}
+
+void PacketBuffer::Retain(Storage* storage) noexcept
+{
+    if (storage != nullptr)
+    {
+        storage->References.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void PacketBuffer::Release(Storage* storage) noexcept
+{
+    if (storage == nullptr || storage->References.fetch_sub(1, std::memory_order_acq_rel) != 1)
+    {
+        return;
+    }
+    if (storage->Capacity == MaximumPooledCapacity)
+    {
+        std::lock_guard lock(PoolMutex());
+        std::vector<Storage*>& pool = PooledStorages();
+        if (pool.size() < MaximumPooledBlocks)
+        {
+            pool.push_back(storage);
+            return;
+        }
+    }
+    delete[] storage->Block;
+    delete storage;
+}
+
+void PacketBuffer::Reset() noexcept
+{
+    Release(m_storage);
+    m_storage = nullptr;
+    m_offset = 0;
+    m_size = 0;
+}
+
 PacketBuffer PacketBuffer::Reserve(std::size_t capacity)
 {
-    const std::size_t blockSize = std::max(capacity, MaximumPooledCapacity);
-    return PacketBuffer(std::make_shared<Storage>(AcquireBlock(blockSize), blockSize), 0, 0);
+    if (capacity > MaximumPooledCapacity)
+    {
+        // Buffers larger than a pool block bypass the pool so it only ever holds one block size.
+        auto* oversized = new Storage();
+        oversized->Block = new std::uint8_t[capacity];
+        oversized->Capacity = capacity;
+        return PacketBuffer(oversized, 0, 0);
+    }
+    {
+        std::lock_guard lock(PoolMutex());
+        std::vector<Storage*>& pool = PooledStorages();
+        if (!pool.empty())
+        {
+            Storage* storage = pool.back();
+            pool.pop_back();
+            storage->References.store(1, std::memory_order_relaxed);
+            return PacketBuffer(storage, 0, 0);
+        }
+    }
+    auto* storage = new Storage();
+    storage->Block = new std::uint8_t[MaximumPooledCapacity];
+    storage->Capacity = MaximumPooledCapacity;
+    return PacketBuffer(storage, 0, 0);
 }
 
 PacketBuffer PacketBuffer::CopyFrom(std::span<const std::uint8_t> bytes)
@@ -174,7 +232,9 @@ PacketBuffer PacketBuffer::View(std::size_t offset, std::size_t size) const
         return {};
     }
     const std::size_t available = m_size > offset ? m_size - offset : 0;
-    return PacketBuffer(m_storage, m_offset + offset, std::min(size, available));
+    PacketBuffer view(m_storage, m_offset + offset, std::min(size, available));
+    Retain(view.m_storage);
+    return view;
 }
 
 PacketBuffer PacketBuffer::Head(std::size_t size) const
@@ -184,10 +244,8 @@ PacketBuffer PacketBuffer::Head(std::size_t size) const
 
 PacketBuffer PacketBuffer::TakeHead(std::size_t size)
 {
-    PacketBuffer result = Head(size);
-    m_storage.reset();
-    m_offset = 0;
-    m_size = 0;
+    PacketBuffer result = View(0, size);
+    Reset();
     return result;
 }
 

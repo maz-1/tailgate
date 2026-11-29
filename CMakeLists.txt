@@ -46,6 +46,11 @@ option(TAILGATE_RVV_ROLLBACK
 https://github.com/RISCVtestbed/rvv-rollback. Needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX, \
 -DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS."
        OFF)
+set(TAILGATE_DATAPATH_WORKERS
+    "0"
+    CACHE STRING
+    "Worker threads that run data-plane AEAD batches (0 keeps everything inline on the event loop)")
+
 option(TAILGATE_ENABLE_TAILDRIVE
        "Enable Taildrive WebDAV client and lwIP netstack"
        ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
@@ -114,6 +119,7 @@ add_compile_definitions(
     TAILGATE_MAX_PENDING_DNS=${TAILGATE_MAX_PENDING_DNS}
     TAILGATE_MAX_PENDING_PEER_BYTES=${TAILGATE_MAX_PENDING_PEER_BYTES}
     TAILGATE_PACKET_POOL_SLOTS=${TAILGATE_PACKET_POOL_SLOTS}
+    TAILGATE_DATAPATH_WORKERS=${TAILGATE_DATAPATH_WORKERS}
 )
 
 include(cmake/Architecture.cmake)

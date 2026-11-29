@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -20,7 +21,9 @@ public:
     struct TransportPacket
     {
         tailgate::crypto::Bytes32 Peer{};
-        std::vector<std::uint8_t> Payload;
+        // Pooled frame storage: steady-state sends reuse pool blocks instead of allocating a vector
+        // per packet. Handshake frames are copied in, transport frames are written in place.
+        tailgate::types::nettype::PacketBuffer Payload;
         bool Control = false;
         bool ExpectResponse = true;
         bool Handshake = false;
@@ -36,9 +39,11 @@ public:
         bool Accepted = false;
     };
 
+    // `datapathWorkers` runs AEAD batches on a worker pool; 0 (the default) stays inline.
     WireGuardRouter(const tailgate::crypto::Bytes32& nodePrivateKey,
                     const std::vector<tailgate::types::netmap::PeerConfig>& peers,
-                    std::string exitNode = {});
+                    std::string exitNode = {},
+                    std::size_t datapathWorkers = TAILGATE_DATAPATH_WORKERS);
     ~WireGuardRouter();
     WireGuardRouter(WireGuardRouter&&) noexcept;
     WireGuardRouter& operator=(WireGuardRouter&&) noexcept;

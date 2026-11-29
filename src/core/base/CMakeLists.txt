@@ -4,6 +4,7 @@ tailgate_add_library(
     EventLoop.cpp
     Logging.cpp
     Strings.cpp
+    TaskPool.cpp
     TimeProvider.cpp
     WallClock.cpp
 )

@@ -101,9 +101,12 @@ void HostedNode::Select()
 
 void HostedNode::Send(const wgengine::wireguard::WireGuardRouter::TransportPacket& packet)
 {
+    // The hosted relay frames the packet into a stream buffer, so the payload is copied there and
+    // the pooled frame can return to the pool immediately.
+    const std::vector<std::uint8_t> payload(packet.Payload.begin(), packet.Payload.end());
     Queue(hosted::Frame(hosted::MessageType::ClientPacket,
                         hosted::ProtocolCodec::EncodePeerPacket(
-                            hosted::PeerPacket(packet.Peer, packet.Payload, packet.Control)))
+                            hosted::PeerPacket(packet.Peer, payload, packet.Control)))
               .Encode());
 }
 

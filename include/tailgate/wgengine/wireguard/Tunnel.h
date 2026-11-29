@@ -10,6 +10,11 @@
 
 #include <tailgate/types/nettype/PacketBuffer.h>
 
+namespace tailgate::base
+{
+class TaskPool;
+}
+
 namespace tailgate::wgengine::wireguard
 {
 
@@ -66,8 +71,22 @@ public:
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(std::span<const std::uint8_t> packet,
                   std::span<const std::uint8_t> sourceEndpoint);
+    // Allocating wrapper, kept for callers that need an owned frame (handshakes aside, the data
+    // path uses the pooled overload below).
     [[nodiscard]] std::vector<std::uint8_t> Encrypt(PeerId peer,
                                                     std::span<const std::uint8_t> plaintext);
+    // Writes the whole transport frame into pooled storage: the plaintext is copied once, padded in
+    // place, and encrypted in place, so no scratch buffer or per-packet heap allocation is needed.
+    void Encrypt(PeerId peer,
+                 std::span<const std::uint8_t> plaintext,
+                 tailgate::types::nettype::PacketBuffer& frame);
+    // Encrypts several frames for the same peer. Sending counters are reserved up front, so the
+    // frames keep their order and a worker batch cannot reorder or reuse a counter. A null pool, or
+    // one with zero workers, simply runs the batch inline.
+    void EncryptBatch(PeerId peer,
+                      std::span<const tailgate::types::nettype::PacketBuffer> plaintexts,
+                      std::vector<tailgate::types::nettype::PacketBuffer>& frames,
+                      tailgate::base::TaskPool* pool);
     [[nodiscard]] TimerAction UpdateTimers(PeerId peer);
     [[nodiscard]] bool HasSession(PeerId peer) const;
 
