@@ -16,6 +16,36 @@ TEST(Given_NetworkConfig, When_PeerAddressIsRepeatedWithinOnePeer_Then_OwnerIsUn
     EXPECT_EQ(owner, 0U);
 }
 
+TEST(Given_NetworkConfig, When_PeerAddressIsCoveredByOtherPeerAllowedPrefix_Then_ExactPeerWins)
+{
+    tailgate::types::netmap::PeerConfig subnetPeer;
+    subnetPeer.Address("100.64.0.2");
+    subnetPeer.AllowedPrefixes({tailgate::net::packet::Ipv4Prefix(
+        tailgate::net::Ipv4Address::FromOctets(100, 64, 0, 0).HostOrder(), 24)});
+    tailgate::types::netmap::PeerConfig destinationPeer;
+    destinationPeer.Address("100.64.0.3");
+    tailgate::types::netmap::NetworkConfig network;
+    network.Peers({subnetPeer, destinationPeer});
+
+    const auto route =
+        network.FindRoute(tailgate::net::Ipv4Address::FromOctets(100, 64, 0, 3).HostOrder());
+
+    EXPECT_EQ(route, 1U);
+}
+
+TEST(Given_NetworkConfig, When_AllowedIpPrefixContainsDestination_Then_ItRoutesToPeer)
+{
+    tailgate::types::netmap::PeerConfig peer;
+    peer.AllowedIpPrefixes({*tailgate::net::packet::IpPrefix::TryParse("100.64.0.0/24")});
+    tailgate::types::netmap::NetworkConfig network;
+    network.Peers({peer});
+
+    const auto route =
+        network.FindRoute(tailgate::net::Ipv4Address::FromOctets(100, 64, 0, 9).HostOrder());
+
+    EXPECT_EQ(route, 0U);
+}
+
 TEST(Given_NetworkConfig, When_PeersAreReplaced_Then_AddressOwnershipIsRebuilt)
 {
     tailgate::types::netmap::PeerConfig previous;

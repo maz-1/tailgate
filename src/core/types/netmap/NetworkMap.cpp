@@ -38,20 +38,42 @@ bool AllowsPortToken(const std::string& token, int port)
 std::optional<std::size_t> NetworkConfig::FindRoute(std::uint32_t destination,
                                                     std::optional<std::size_t> exitNode) const
 {
+    // Match Go's lookupPeerByIP: a peer's own tailnet address is always routed to that peer,
+    // even if another peer advertises a broader AllowedIPs prefix containing the address.
+    const auto exact =
+        FindPeerAddress(tailgate::net::IpAddress(tailgate::net::Ipv4Address::FromHostOrder(
+            destination)));
+    if (exact)
+    {
+        return exact;
+    }
     std::optional<std::size_t> result;
     int bestPrefixLength = -1;
     for (std::size_t index = 0; index < m_peers.size(); ++index)
     {
-        for (const tailgate::net::packet::Ipv4Prefix& prefix : m_peers[index].AllowedPrefixes())
+        const auto consider = [&](std::uint8_t length, bool contains)
         {
-            if (prefix.PrefixLength() == 0 && exitNode != index)
+            if (length == 0 && exitNode != index)
             {
-                continue;
+                return;
             }
-            if (prefix.Contains(destination) && prefix.PrefixLength() > bestPrefixLength)
+            if (contains && static_cast<int>(length) > bestPrefixLength)
             {
                 result = index;
-                bestPrefixLength = prefix.PrefixLength();
+                bestPrefixLength = static_cast<int>(length);
+            }
+        };
+        for (const tailgate::net::packet::Ipv4Prefix& prefix : m_peers[index].AllowedPrefixes())
+        {
+            consider(prefix.PrefixLength(), prefix.Contains(destination));
+        }
+        for (const tailgate::net::packet::IpPrefix& prefix :
+             m_peers[index].AllowedIpPrefixes())
+        {
+            const auto ipv4 = prefix.ToIpv4();
+            if (ipv4)
+            {
+                consider(ipv4->PrefixLength(), ipv4->Contains(destination));
             }
         }
     }
@@ -98,6 +120,11 @@ std::optional<std::size_t> NetworkConfig::FindRoute(const tailgate::net::IpAddre
                kTailnetV6.Contains(prefix.Network());
     };
 
+    const auto exact = FindPeerAddress(destination);
+    if (exact)
+    {
+        return exact;
+    }
     std::optional<std::size_t> result;
     int bestPrefixLength = -1;
     for (std::size_t index = 0; index < m_peers.size(); ++index)
