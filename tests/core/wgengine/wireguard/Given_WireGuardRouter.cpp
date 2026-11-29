@@ -286,4 +286,45 @@ TEST(Given_WireGuardRouter,
     EXPECT_TRUE(immediateRetry.Outbound.empty());
 }
 
+TEST(Given_WireGuardRouter,
+     When_UndecryptableTransportDataArrivesWithSession_Then_InitiatesRateLimitedHandshake)
+{
+    tailgate::crypto::Bytes32 localPrivate{};
+    localPrivate[1] = 30;
+    tailgate::crypto::Bytes32 peerPrivate{};
+    peerPrivate[1] = 31;
+    const auto localPublic = tailgate::crypto::X25519PublicFromPrivate(localPrivate);
+    const auto peerPublic = tailgate::crypto::X25519PublicFromPrivate(peerPrivate);
+    tailgate::wgengine::wireguard::WireGuardRouter local(localPrivate,
+                                                         {Peer(peerPrivate, "100.64.0.2")});
+    tailgate::wgengine::wireguard::WireGuardRouter peer(peerPrivate,
+                                                       {Peer(localPrivate, "100.64.0.1")});
+    const std::vector<std::uint8_t> plaintext = tailgate::net::packet::Ipv4Packet::Build(
+        tailgate::net::Ipv4Address::Parse("100.64.0.2").HostOrder(),
+        tailgate::net::Ipv4Address::Parse("100.64.0.1").HostOrder(),
+        1,
+        {1, 2, 3, 4});
+    // The peer drives the handshake, so the responder keeps a session but no initiation timer.
+    const auto initiation = peer.Send(plaintext);
+    ASSERT_EQ(initiation.size(), 1U);
+    const auto response = local.Receive(peerPublic, initiation.front().Payload);
+    ASSERT_TRUE(response.SessionEstablished);
+    ASSERT_EQ(response.Outbound.size(), 1U);
+    std::vector<std::uint8_t> staleTransport(48, 0);
+    staleTransport[0] = 4;
+
+    // A peer that restarted rekeys with material this side never saw; the data is undecryptable
+    // even though a session still looks valid locally.
+    const auto rejected = local.Receive(peerPublic, staleTransport);
+    const auto immediateRetry = local.Receive(peerPublic, staleTransport);
+
+    EXPECT_FALSE(rejected.Accepted);
+    ASSERT_EQ(rejected.Outbound.size(), 1U);
+    EXPECT_EQ(rejected.Outbound.front().Peer, peerPublic);
+    EXPECT_TRUE(rejected.Outbound.front().Handshake);
+    const auto answered = peer.Receive(localPublic, rejected.Outbound.front().Payload);
+    EXPECT_FALSE(answered.Outbound.empty());
+    EXPECT_TRUE(immediateRetry.Outbound.empty());
+}
+
 } // namespace

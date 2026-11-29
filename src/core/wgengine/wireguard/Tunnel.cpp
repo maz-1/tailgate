@@ -367,6 +367,16 @@ void WireGuardTunnel::ActivatePeer(PeerId peerId)
     Implementation->GetPeer(peerId).Peer()->active = true;
 }
 
+void WireGuardTunnel::RequestHandshake(PeerId peerId) noexcept
+{
+    if (peerId >= Implementation->Peers.size() ||
+        Implementation->Peers[peerId].Peer() == nullptr)
+    {
+        return;
+    }
+    Implementation->Peers[peerId].Peer()->send_handshake = true;
+}
+
 void WireGuardTunnel::SetUnderLoad(bool underLoad) noexcept
 {
     Implementation->ManualUnderLoad = underLoad;

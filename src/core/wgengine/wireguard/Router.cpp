@@ -221,12 +221,16 @@ public:
         return Start(peer);
     }
 
-    std::vector<TransportPacket> Start(Peer& peer)
+    std::vector<TransportPacket> Start(Peer& peer, bool forceInitiation = false)
     {
         // Netmap membership is not traffic demand. Enable retries only once this peer is
         // explicitly started or has queued traffic, without resetting the retry deadline.
         Tunnel.ActivatePeer(peer.TunnelPeer);
-        if (Tunnel.HasSession(peer.TunnelPeer) ||
+        if (forceInitiation)
+        {
+            Tunnel.RequestHandshake(peer.TunnelPeer);
+        }
+        if ((!forceInitiation && Tunnel.HasSession(peer.TunnelPeer)) ||
             Tunnel.UpdateTimers(peer.TunnelPeer) != WireGuardTunnel::TimerAction::SendHandshake)
         {
             return {};
@@ -356,9 +360,13 @@ WireGuardRouter::Receive(const Bytes32& source,
         std::vector<TransportPacket> outbound;
         const bool isTransportData = packet.size() >= sizeof(std::uint32_t) && packet[0] == 4 &&
                                      packet[1] == 0 && packet[2] == 0 && packet[3] == 0;
-        if (isTransportData && !m_impl->Tunnel.HasSession(peer->TunnelPeer))
+        if (isTransportData)
         {
-            outbound = m_impl->Start(*peer);
+            // A session that cannot decrypt the peer's data is stale, which happens when the peer
+            // restarts or rekeys without this node observing the new handshake. Ask for a fresh
+            // handshake instead of blackholing that direction until the session expires; the
+            // REKEY_TIMEOUT pacing in UpdateTimers keeps a flood of rejects to one handshake.
+            outbound = m_impl->Start(*peer, m_impl->Tunnel.HasSession(peer->TunnelPeer));
         }
         return ReceiveResult{
             .Source = source,

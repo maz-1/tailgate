@@ -44,6 +44,9 @@ public:
                    std::uint16_t keepalive = 10,
                    bool initiateAutomatically = false);
     void ActivatePeer(PeerId peer);
+    // Marks the peer for a new handshake. UpdateTimers still applies the usual REKEY_TIMEOUT
+    // pacing, so forcing this on every rejected packet cannot cause a handshake storm.
+    void RequestHandshake(PeerId peer) noexcept;
     void SetUnderLoad(bool underLoad) noexcept;
     [[nodiscard]] bool UnderLoad() const noexcept;
     [[nodiscard]] std::vector<std::uint8_t> CreateHandshake(PeerId peer);
