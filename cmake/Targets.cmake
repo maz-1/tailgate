@@ -40,7 +40,7 @@ endfunction()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
     option(TAILGATE_RISCV_NO_FENCE_TSO
            "Rewrite RISC-V fence.tso to fence rw,rw for pre-TSO cores such as T-Head C906"
-           ON)
+           OFF)
 else()
     set(TAILGATE_RISCV_NO_FENCE_TSO OFF)
 endif()

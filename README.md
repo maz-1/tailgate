@@ -52,10 +52,10 @@ Key behaviour:
   baseline/ACL/MagicDNS/subnet/exit-node/dnsmasq/IPv6 against a real Headscale. Tagged `v*` releases
   publish stripped static musl tarballs for the same four targets.
 
-### Single-Core Tuning and RVV 0.7.1 (T-Head C906)
+### Fixes and Optimizations for T-Head C906
 
-Two opt-in switches for slow single-core C906 boards; both default off so the reference data path
-stays available.
+Three opt-in switches for C906 boards; all default off so the reference configuration stays
+available on other RISC-V cores.
 
 - **`TAILGATE_EMBEDDED_FASTPATH`** (on for `riscv64-linux-musl` in CI) uses four-block
   ChaCha20-Poly1305 with 64-bit-limb Poly1305, encrypts straight from the caller's buffer when the
@@ -67,6 +67,10 @@ stays available.
   assemble with `-march=rv64gcv0p7`); the script's `vsetivli`/`vmv1r.v` expansions, which park
   temporaries at `0(sp)`, are repaired by [cmake/LowerVsetivli.cmake](cmake/LowerVsetivli.cmake) and
   [cmake/rvv-rollback-postprocess.py](cmake/rvv-rollback-postprocess.py).
+- **`TAILGATE_RISCV_NO_FENCE_TSO`** rewrites `fence.tso` to `fence rw,rw` in linked ELF files after
+  the build. The C906 implements the pre-1.0 vector draft and does not offer the RVTSO extension, so
+  toolchains emitting `fence.tso` for `-march=rv64gc` would generate an illegal instruction; enable
+  this only for pre-TSO cores.
 
 ```sh
 cmake -S . -B build-c906 -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -75,7 +79,8 @@ cmake -S . -B build-c906 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DTAILGATE_EMBEDDED_FASTPATH=ON -DTAILGATE_RVV_ROLLBACK=ON \
   -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<gcc 13+/clang 14+ emitting rv64gcv> \
   -DTAILGATE_RVV_ROLLBACK_SCRIPT=<checkout>/rvv-rollback.py \
-  -DTAILGATE_RVV_ROLLBACK_AS=<assembler accepting -march=rv64gcv0p7>
+  -DTAILGATE_RVV_ROLLBACK_AS=<assembler accepting -march=rv64gcv0p7> \
+  -DTAILGATE_RISCV_NO_FENCE_TSO=ON
 cmake --build build-c906
 ```
 

@@ -52,9 +52,6 @@ elseif(TAILGATE_CROSS_TRIPLE MATCHES "^mips")
     set(CMAKE_SYSTEM_PROCESSOR mips)
 elseif(TAILGATE_CROSS_TRIPLE MATCHES "^riscv64")
     set(CMAKE_SYSTEM_PROCESSOR riscv64)
-    option(TAILGATE_RISCV_NO_FENCE_TSO
-           "Rewrite RISC-V fence.tso to fence rw,rw for pre-TSO cores such as T-Head C906"
-           ON)
 elseif(TAILGATE_CROSS_TRIPLE MATCHES "^x86_64")
     set(CMAKE_SYSTEM_PROCESSOR x86_64)
 elseif(TAILGATE_CROSS_TRIPLE MATCHES "^i[3-6]86")
