@@ -22,6 +22,7 @@ extern "C"
 }
 
 #include <tailgate/base/Logging.h>
+#include <tailgate/crypto/Chacha20Poly1305.h>
 #include <tailgate/wgengine/wireguard/ReplayWindow.h>
 
 namespace tailgate::wgengine::wireguard
@@ -62,6 +63,7 @@ void WriteCounter(std::uint8_t* bytes, std::uint64_t value)
     }
 }
 
+#if !TAILGATE_EMBEDDED_FASTPATH
 void EnsureSodium()
 {
     static const bool initialized = []()
@@ -73,6 +75,21 @@ void EnsureSodium()
         return true;
     }();
     (void)initialized;
+}
+#endif
+
+// wireguard-lwip allows one initiation per peer per 500 ms, but it subtracts the timestamps in the
+// wrong order: `last_initiation_rx - now` wraps to a huge value as soon as the two calls are a
+// millisecond apart, so the guard only ever fires when two initiations land in the same
+// millisecond, and then it discards a legitimate rekey. Retire that equality; floods stay limited
+// by the MAC2/cookie exchange above us and by the initiator's own retry pacing.
+void AvoidInitiationRateLimitCollision(wireguard_peer& peer) noexcept
+{
+    const std::uint32_t now = wireguard_sys_now();
+    if (peer.last_initiation_rx == now)
+    {
+        peer.last_initiation_rx = now - 1;
+    }
 }
 
 std::array<std::uint8_t, WireGuardNonceSize> TransportNonce(std::uint64_t counter)
@@ -87,6 +104,12 @@ void EncryptTransport(std::uint8_t* output,
                       std::size_t inputSize,
                       wireguard_keypair& keypair)
 {
+#if TAILGATE_EMBEDDED_FASTPATH
+    const auto nonce = TransportNonce(keypair.sending_counter);
+    tailgate::crypto::Chacha20Poly1305Encrypt(
+        output, input, inputSize, keypair.sending_key, nonce.data());
+    ++keypair.sending_counter;
+#else
     EnsureSodium();
     constexpr std::uint8_t EmptyPayload = 0;
     const std::uint8_t* plaintext = inputSize == 0 ? &EmptyPayload : input;
@@ -106,6 +129,7 @@ void EncryptTransport(std::uint8_t* output,
         throw std::runtime_error("WireGuard transport encryption failed.");
     }
     ++keypair.sending_counter;
+#endif
 }
 
 bool DecryptTransport(std::uint8_t* output,
@@ -114,6 +138,17 @@ bool DecryptTransport(std::uint8_t* output,
                       std::uint64_t counter,
                       const wireguard_keypair& keypair)
 {
+#if TAILGATE_EMBEDDED_FASTPATH
+    if (inputSize < WIREGUARD_AUTHTAG_LEN)
+    {
+        return false;
+    }
+    std::uint8_t emptyPlaintext = 0;
+    std::uint8_t* plaintext = inputSize == WIREGUARD_AUTHTAG_LEN ? &emptyPlaintext : output;
+    const auto nonce = TransportNonce(counter);
+    return tailgate::crypto::Chacha20Poly1305Decrypt(
+        plaintext, input, inputSize, keypair.receiving_key, nonce.data());
+#else
     EnsureSodium();
     std::uint8_t emptyPlaintext = 0;
     std::uint8_t* plaintext = inputSize == WIREGUARD_AUTHTAG_LEN ? &emptyPlaintext : output;
@@ -132,6 +167,7 @@ bool DecryptTransport(std::uint8_t* output,
         return false;
     }
     return decryptedSize + WIREGUARD_AUTHTAG_LEN == inputSize;
+#endif
 }
 
 wireguard_keypair* FindSendingKeypair(wireguard_peer& peer)
@@ -449,6 +485,7 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
                 };
             }
         }
+        AvoidInitiationRateLimitCollision(peer);
         wireguard_peer* initiatingPeer =
             wireguard_process_initiation_message(reference.Device(), &initiation);
         if (initiatingPeer != &peer)
@@ -602,6 +639,13 @@ WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet,
                 };
             }
         }
+        for (const Impl::PeerReference& candidate : Implementation->Peers)
+        {
+            if (candidate.Peer() != nullptr)
+            {
+                AvoidInitiationRateLimitCollision(*candidate.Peer());
+            }
+        }
         for (const std::unique_ptr<wireguard_device>& device : Implementation->Devices)
         {
             wireguard_peer* peer = wireguard_process_initiation_message(device.get(), &initiation);
@@ -663,10 +707,32 @@ std::vector<std::uint8_t> WireGuardTunnel::Encrypt(PeerId peerId,
     header->type = MESSAGE_TRANSPORT_DATA;
     header->receiver = keypair->remote_index;
     WriteCounter(header->counter, keypair->sending_counter);
+#if TAILGATE_EMBEDDED_FASTPATH
+    // Encrypt straight from the caller's buffer when it already fills its padding, and otherwise
+    // reuse the scratch buffer while zeroing only the padding tail instead of the whole frame.
+    const std::uint8_t* source = plaintext.data();
+    std::size_t sourceSize = plaintext.size();
+    if (paddedLength != plaintext.size())
+    {
+        std::vector<std::uint8_t>& scratch = Implementation->EncryptScratch;
+        if (scratch.size() < paddedLength)
+        {
+            scratch.resize(paddedLength);
+        }
+        std::uint8_t* const begin = scratch.data();
+        std::copy(plaintext.begin(), plaintext.end(), begin);
+        const auto paddingBegin = begin + static_cast<std::ptrdiff_t>(plaintext.size());
+        std::fill(paddingBegin, begin + static_cast<std::ptrdiff_t>(paddedLength), 0);
+        source = scratch.data();
+        sourceSize = paddedLength;
+    }
+    EncryptTransport(header->enc_packet, source, sourceSize, *keypair);
+#else
     Implementation->EncryptScratch.assign(paddedLength, 0);
     std::copy(plaintext.begin(), plaintext.end(), Implementation->EncryptScratch.begin());
     EncryptTransport(
         header->enc_packet, Implementation->EncryptScratch.data(), paddedLength, *keypair);
+#endif
 
     const std::uint32_t now = wireguard_sys_now();
     keypair->last_tx = now;

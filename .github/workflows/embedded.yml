@@ -68,6 +68,12 @@ jobs:
         if [ -n "${EMULATOR}" ]; then
           emulator_args+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${EMULATOR}")
         fi
+        # The throughput fast path targets the single-core RISC-V boards we ship for; other
+        # embedded triples keep the reference data path so their numbers stay comparable.
+        fastpath=OFF
+        if [ "${TRIPLE}" = "riscv64-linux-musl" ]; then
+          fastpath=ON
+        fi
         cmake                                   \
           -S .                                  \
           -B build                              \
@@ -77,6 +83,7 @@ jobs:
           -DTAILGATE_CROSS_TRIPLE="${TRIPLE}"   \
           -DTAILGATE_CROSS_COMPILER_PREFIX="${COMPILER_PREFIX}" \
           -DTAILGATE_EMBEDDED_MINIMAL=ON        \
+          -DTAILGATE_EMBEDDED_FASTPATH="${fastpath}" \
           -DTAILGATE_STATIC_LINKING=ON          \
           -DTAILGATE_ARMV7_NEON=OFF             \
           "${emulator_args[@]}"

@@ -37,6 +37,10 @@ else()
 endif()
 
 option(TAILGATE_ENABLE_QR "Enable QR code generation via Zint" ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
+option(TAILGATE_EMBEDDED_FASTPATH
+       "Take throughput fast paths on single-core embedded targets (four-block ChaCha20-Poly1305, \
+fewer per-packet copies and allocations). Enabled per target, not globally."
+       OFF)
 option(TAILGATE_ENABLE_TAILDRIVE
        "Enable Taildrive WebDAV client and lwIP netstack"
        ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
@@ -97,6 +101,7 @@ _tailgate_bool_macro(TAILGATE_ENABLE_FUNNEL)
 _tailgate_bool_macro(TAILGATE_ENABLE_HOSTED)
 _tailgate_bool_macro(TAILGATE_HAS_NETSTACK)
 _tailgate_bool_macro(TAILGATE_ENABLE_ZSTD)
+_tailgate_bool_macro(TAILGATE_EMBEDDED_FASTPATH)
 _tailgate_bool_macro(TAILGATE_EMBED_CA_BUNDLE)
 add_compile_definitions(
     TAILGATE_PROJECT_VERSION="${PROJECT_VERSION}"

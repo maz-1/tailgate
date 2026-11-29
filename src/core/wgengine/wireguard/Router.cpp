@@ -112,12 +112,38 @@ public:
             }
             Routes.push_back(&*found);
         }
+#if TAILGATE_EMBEDDED_FASTPATH
+        RebuildRouteCache();
+#endif
     }
+
+#if TAILGATE_EMBEDDED_FASTPATH
+    // The routing view only changes with the peer set, so rebuild it once per netmap update
+    // instead of once per packet.
+    void RebuildRouteCache()
+    {
+        std::vector<tailgate::types::netmap::PeerConfig> configs;
+        configs.reserve(Routes.size());
+        for (const Peer* peer : Routes)
+        {
+            configs.push_back(peer->Config);
+        }
+        CachedNetwork.Peers(std::move(configs));
+        CachedExitRoute =
+            ExitNode.empty() ? std::nullopt : CachedNetwork.FindExitNode(ExitNode, true);
+    }
+#endif
 
     Peer* FindRoute(const std::vector<std::uint8_t>& packet)
     {
         const std::optional<std::uint32_t> destination =
             tailgate::net::packet::Ipv4Packet::Destination(packet);
+#if TAILGATE_EMBEDDED_FASTPATH
+        // Rebuilding the routing view per packet copies every peer configuration, including its
+        // strings; keep it in sync with the netmap instead.
+        const tailgate::types::netmap::NetworkConfig& network = CachedNetwork;
+        const std::optional<std::size_t> exit = CachedExitRoute;
+#else
         std::vector<tailgate::types::netmap::PeerConfig> configs;
         configs.reserve(Routes.size());
         for (const Peer* peer : Routes)
@@ -128,6 +154,7 @@ public:
         network.Peers(std::move(configs));
         const std::optional<std::size_t> exit =
             ExitNode.empty() ? std::nullopt : network.FindExitNode(ExitNode, true);
+#endif
         if (!destination)
         {
             const auto envelope = tailgate::net::packet::ParseIpEnvelope(packet);
@@ -269,6 +296,10 @@ public:
     WireGuardTunnel Tunnel;
     std::deque<Peer> Peers;
     std::vector<Peer*> Routes;
+#if TAILGATE_EMBEDDED_FASTPATH
+    tailgate::types::netmap::NetworkConfig CachedNetwork;
+    std::optional<std::size_t> CachedExitRoute;
+#endif
     std::set<std::pair<unsigned, std::uint32_t>> ReportedUnroutableDestinations;
     std::string ExitNode;
 };

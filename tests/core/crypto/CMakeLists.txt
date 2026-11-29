@@ -1,6 +1,7 @@
 tailgate_add_test_library(
     tailgate_tests_core_crypto
     Given_Certificate.cpp
+    Given_Chacha20Poly1305.cpp
     Given_Crypto.cpp
     Given_MbedTlsThreading.cpp
     Given_PrefixedKey.cpp
@@ -14,6 +15,7 @@ target_link_libraries(
     tailgate_tests_core_crypto
     PRIVATE
         MbedTLS::mbedtls
+        sodium
         tailgate_core
         tailgate_core_crypto_impl
         tailgate_tests_core_fakes

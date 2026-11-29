@@ -8,6 +8,10 @@
 # TAILGATE_CROSS_TRIPLE selects the target architecture and doubles as the default compiler
 # prefix. Tools named differently (for example Bootlin's "arm-linux-" prefix for armv7-eabihf)
 # can be selected with -DTAILGATE_CROSS_COMPILER_PREFIX=arm-linux-.
+#
+# Add -DTAILGATE_EMBEDDED_FASTPATH=ON for single-core boards that need the throughput fast path
+# (four-block ChaCha20-Poly1305 and fewer per-packet copies). It is opt-in per target so the
+# reference data path stays available for comparison.
 
 set(CMAKE_SYSTEM_NAME Linux)
 
