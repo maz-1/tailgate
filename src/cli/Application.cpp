@@ -86,6 +86,15 @@ void PrintStatusJson(const Status& status, bool activeOnly)
     {
         selfIps.push_back(StripPrefix(status.Address));
     }
+
+    // luci-app-tailscale reads `User[Self.UserID].DisplayName` to render its login link. The C++
+    // backend has no numeric tailnet user id, so expose a stable synthetic id and map it to the
+    // identity we do have. This keeps the unmodified LuCI view from dereferencing undefined.
+    const std::string selfUserId = std::to_string(status.NodeId);
+    nlohmann::json users = nlohmann::json::object();
+    users[selfUserId] = {{"DisplayName", status.Owner.empty() ? status.Hostname : status.Owner},
+                         {"LoginName", status.Owner}};
+
     std::cout << nlohmann::json(
                      {
                          {"Version", status.ClientVersion},
@@ -104,6 +113,7 @@ void PrintStatusJson(const Status& status, bool activeOnly)
                          {"CurrentTailnet", {{"Name", status.Domain}}},
                          {"Self",
                           {{"NodeId", status.NodeId},
+                           {"UserID", selfUserId},
                            {"HostName", status.Hostname},
                            {"DnsName", status.DnsName},
                            {"TailscaleIPs", selfIps},
@@ -113,6 +123,7 @@ void PrintStatusJson(const Status& status, bool activeOnly)
                            {"OS", status.OperatingSystem},
                            {"OSVersion", status.OperatingSystemVersion}}},
                          {"AuthURL", status.AuthorizationUrl},
+                         {"User", std::move(users)},
                          {"Peer", std::move(peers)},
                          {"Error", status.Error},
                      })
