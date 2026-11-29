@@ -20,7 +20,7 @@ namespace tailgate::linux_frontend::impl
 [[nodiscard]] std::optional<std::uint16_t> ExtractUdpGroSegmentSize(const msghdr& header) noexcept;
 std::size_t
 AppendUdpDatagramsFromBuffer(const tailgate::net::Endpoint& source,
-                             std::span<const std::uint8_t> payload,
+                             tailgate::types::nettype::PacketBuffer payload,
                              std::optional<std::uint16_t> groSegmentSize,
                              std::size_t maxDatagramSize,
                              std::vector<tailgate::types::nettype::UdpDatagram>& out);

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -44,8 +45,7 @@ public:
         return result;
     }
 
-    tailgate::wgengine::tstun::DeviceIoResult
-    TryWrite(const std::vector<std::uint8_t>& packet) override
+    tailgate::wgengine::tstun::DeviceIoResult TryWrite(std::span<const std::uint8_t> packet) override
     {
         if (Closed)
         {
@@ -53,7 +53,7 @@ public:
         }
         if (WriteResult == tailgate::wgengine::tstun::DeviceIoResult::Complete)
         {
-            Written.push_back(packet);
+            Written.emplace_back(packet.begin(), packet.end());
         }
         return WriteResult;
     }

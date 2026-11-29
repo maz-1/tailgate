@@ -32,7 +32,8 @@ struct SessionDerpPacket
 struct SessionWireGuardEvent
 {
     tailgate::crypto::Bytes32 Peer{};
-    std::vector<std::vector<std::uint8_t>> Plaintext;
+    // Decrypted frames share the receive buffer they were decrypted into.
+    std::vector<tailgate::types::nettype::PacketBuffer> Plaintext;
     std::optional<tailgate::net::Endpoint> DirectSource;
     std::size_t TransportBytes = 0;
     bool SessionEstablished = false;
@@ -85,7 +86,7 @@ struct SessionWaitResult
     // maps, failures or timers are returned as Events.
     tailgate::base::EventWaitStatus Status = tailgate::base::EventWaitStatus::Events;
     std::vector<tailgate::types::nettype::UdpDatagram> Datagrams;
-    std::vector<std::vector<std::uint8_t>> Packets;
+    std::vector<tailgate::types::nettype::PacketBuffer> Packets;
     std::vector<tailgate::wgengine::EngineEventFailure> Failures;
     std::vector<tailgate::types::netmap::NetworkConfig> NetworkMaps;
     std::vector<SessionDerpPacket> DerpPackets;
@@ -126,9 +127,9 @@ public:
     virtual void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) = 0;
     virtual void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                              std::string exitNode = {}) = 0;
-    virtual void SendPacket(const std::vector<std::uint8_t>& plaintext) = 0;
+    virtual void SendPacket(std::span<const std::uint8_t> plaintext) = 0;
     virtual void SendPacketTo(const tailgate::crypto::Bytes32& peer,
-                              const std::vector<std::uint8_t>& plaintext) = 0;
+                              std::span<const std::uint8_t> plaintext) = 0;
     virtual void StartPeer(const tailgate::crypto::Bytes32& peer) = 0;
     [[nodiscard]] virtual std::optional<tailgate::disco::Disco::TransactionId>
     SendDiscoPing(const tailgate::crypto::Bytes32& peer) = 0;

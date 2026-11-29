@@ -48,19 +48,20 @@ struct Output
             .Network =
                 [this](const auto& packet)
             {
-                Network.push_back(packet);
+                Network.push_back(std::vector<std::uint8_t>(packet.begin(), packet.end()));
             },
             .Peer =
                 [this](const auto& peer, const auto& packet)
             {
                 Peer = peer;
-                PeerPackets.push_back(packet);
+                PeerPackets.push_back(
+                    std::vector<std::uint8_t>(packet.begin(), packet.end()));
             },
         };
     }
 
     bool Available = true;
-    std::vector<std::vector<std::uint8_t>> Host;
+    std::vector<tailgate::types::nettype::PacketBuffer> Host;
     std::vector<std::vector<std::uint8_t>> Network;
     std::vector<std::vector<std::uint8_t>> PeerPackets;
     crypto::Bytes32 Peer{};
@@ -154,7 +155,7 @@ TEST_F(Given_NodeRuntime, When_ResponderIsDisabled_Then_TsmpPingReachesHost)
 
     const auto result = Runtime.HandlePeerPacket(Peer, ping, {}, OldPath.Delivery());
 
-    EXPECT_EQ(OldPath.Host, (std::vector<std::vector<std::uint8_t>>{ping}));
+    EXPECT_EQ(OldPath.Host, (std::vector<tailgate::types::nettype::PacketBuffer>{tailgate::types::nettype::PacketBuffer::CopyFrom(ping)}));
     EXPECT_TRUE(OldPath.PeerPackets.empty());
     EXPECT_TRUE(result.HostAvailable);
 }
@@ -213,7 +214,7 @@ TEST_F(Given_NodeRuntime, When_HostDeliveryFails_Then_RuntimeReportsUnavailable)
     const auto result = Runtime.HandlePeerPacket(Peer, packet, {}, NewPath.Delivery());
 
     EXPECT_FALSE(result.HostAvailable);
-    EXPECT_EQ(NewPath.Host, (std::vector<std::vector<std::uint8_t>>{packet}));
+    EXPECT_EQ(NewPath.Host, (std::vector<tailgate::types::nettype::PacketBuffer>{tailgate::types::nettype::PacketBuffer::CopyFrom(packet)}));
 }
 
 TEST_F(Given_NodeRuntime, When_LocalStreamProducesOutputAfterPathChange_Then_ItUsesNewPath)
@@ -363,7 +364,7 @@ TEST_F(Given_NodeRuntime, When_AclFilterOrShieldsUpBlocksInbound_Then_ReturnFlow
         Ipv4UdpDatagram::Build(PeerAddress.HostOrder(), SelfAddress.HostOrder(), 5353, 42000, {3});
     (void)Runtime.HandlePeerPacket(
         Peer, reply, base::TimeProvider::TimePoint(11s), OldPath.Delivery());
-    EXPECT_EQ(OldPath.Host, (std::vector<std::vector<std::uint8_t>>{reply}));
+    EXPECT_EQ(OldPath.Host, (std::vector<tailgate::types::nettype::PacketBuffer>{tailgate::types::nettype::PacketBuffer::CopyFrom(reply)}));
 }
 
 TEST_F(Given_NodeRuntime, When_HostQueriesIpv6MagicDns_Then_TailnetAnswersAndNonTailnetForwards)

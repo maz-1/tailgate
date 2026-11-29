@@ -23,7 +23,7 @@ public:
     ~ConnectionImpl() override;
 
     void Send(const tailgate::derp::DerpClient::Key& destination,
-              std::vector<std::uint8_t> packet,
+              std::span<const std::uint8_t> packet,
               tailgate::derp::DerpSendQueue::Priority priority) override;
     [[nodiscard]] tailgate::derp::ConnectionEventResult
     ProcessEvent(const tailgate::base::Event& event) override;

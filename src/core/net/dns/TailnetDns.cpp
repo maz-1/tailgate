@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <optional>
 #include <string>
 #include <vector>
@@ -390,7 +391,7 @@ const tailgate::net::IpAddress& MagicDnsIpv6Address() noexcept
 
 std::optional<std::vector<std::uint8_t>>
 TailnetDnsResponse::Build(const tailgate::types::netmap::NetworkConfig& config,
-                          const std::vector<std::uint8_t>& request)
+                          std::span<const std::uint8_t> request)
 {
     if (const std::optional<Ipv4UdpDatagram> datagram = Ipv4UdpDatagram::Parse(request))
     {

@@ -1,8 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <span>
 
-#include <tailgate/base/PacketPool.h>
+#include <tailgate/types/nettype/PacketBuffer.h>
 #include <tailgate/wgengine/tstun/Device.h>
 
 #include "event/EventRegistry.h"
@@ -24,7 +25,7 @@ public:
     [[nodiscard]] tailgate::wgengine::tstun::DeviceReadResult
     TryRead(std::size_t maximumPacketSize) override;
     [[nodiscard]] tailgate::wgengine::tstun::DeviceIoResult
-    TryWrite(const std::vector<std::uint8_t>& packet) override;
+    TryWrite(std::span<const std::uint8_t> packet) override;
     void SetWriteInterest(bool enabled) override;
     void Close() noexcept override;
 
@@ -33,8 +34,7 @@ private:
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> m_eventRegistry;
     UniqueFd m_descriptor;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
-    std::vector<std::uint8_t> m_readBuffer;
-    tailgate::base::PacketPool m_readPool;
+    tailgate::types::nettype::PacketBuffer m_readBuffer;
     bool m_writeInterest = false;
     bool m_isSocket = false;
     bool m_userspaceMode = false;

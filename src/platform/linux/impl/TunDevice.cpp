@@ -20,8 +20,7 @@ namespace tailgate::linux_frontend::impl
 TunDevice::TunDevice(std::shared_ptr<PacketDescriptorProvider> descriptorProvider,
                      std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> eventRegistry)
     : m_descriptorProvider(std::move(descriptorProvider)),
-      m_eventRegistry(std::move(eventRegistry)),
-      m_readPool(TAILGATE_PACKET_POOL_SLOTS)
+      m_eventRegistry(std::move(eventRegistry))
 {
 }
 
@@ -71,18 +70,17 @@ tailgate::wgengine::tstun::DeviceReadResult TunDevice::TryRead(std::size_t maxim
     {
         return {};
     }
-    // The relay allows large frames, but most packets are small. Reuse the
-    // receive storage rather than constructing the full budget for every read,
-    // including reads that would block. Returned packets own only their bytes.
-    if (m_readBuffer.size() < maximumPacketSize)
+    // Read straight into pooled storage: the data plane receives a view, so a frame costs no copy
+    // and the block goes back to the pool once the packet has been sent.
+    if (!m_readBuffer.Valid() || m_readBuffer.Capacity() < maximumPacketSize)
     {
-        m_readBuffer.resize(maximumPacketSize);
+        m_readBuffer = tailgate::types::nettype::PacketBuffer::Reserve(maximumPacketSize);
     }
+    m_readBuffer.Resize(maximumPacketSize);
     const ssize_t size =
         m_isSocket
-            ? recv(
-                  m_descriptor.Fd, m_readBuffer.data(), maximumPacketSize, MSG_DONTWAIT | MSG_TRUNC)
-            : read(m_descriptor.Fd, m_readBuffer.data(), maximumPacketSize);
+            ? recv(m_descriptor.Fd, m_readBuffer.Data(), maximumPacketSize, MSG_DONTWAIT | MSG_TRUNC)
+            : read(m_descriptor.Fd, m_readBuffer.Data(), maximumPacketSize);
     if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     {
         return {};
@@ -102,16 +100,14 @@ tailgate::wgengine::tstun::DeviceReadResult TunDevice::TryRead(std::size_t maxim
     {
         throw std::system_error(std::make_error_code(std::errc::message_size));
     }
-    std::vector<std::uint8_t> packet = m_readPool.Acquire(static_cast<std::size_t>(size));
-    std::copy_n(m_readBuffer.begin(), size, packet.begin());
     return tailgate::wgengine::tstun::DeviceReadResult{
         .Result = tailgate::wgengine::tstun::DeviceIoResult::Complete,
-        .Packet = std::move(packet),
+        .Packet = m_readBuffer.TakeHead(static_cast<std::size_t>(size)),
     };
 }
 
 tailgate::wgengine::tstun::DeviceIoResult
-TunDevice::TryWrite(const std::vector<std::uint8_t>& packet)
+TunDevice::TryWrite(std::span<const std::uint8_t> packet)
 {
     if (m_userspaceMode)
     {

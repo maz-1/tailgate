@@ -154,7 +154,7 @@ Disco::BuildCallMeMaybe(const Bytes32& recipient,
     return Seal(recipient, message);
 }
 
-std::optional<Disco::Message> Disco::Parse(const std::vector<std::uint8_t>& packet) const
+std::optional<Disco::Message> Disco::Parse(std::span<const std::uint8_t> packet) const
 {
     constexpr std::size_t minimumPlaintextSize = MessageHeaderSize;
     if (!IsDiscoPacket(packet) || packet.size() < HeaderSize + crypto_box_NONCEBYTES +
@@ -221,7 +221,7 @@ std::optional<Disco::Message> Disco::Parse(const std::vector<std::uint8_t>& pack
     return result;
 }
 
-bool Disco::IsDiscoPacket(const std::vector<std::uint8_t>& packet)
+bool Disco::IsDiscoPacket(std::span<const std::uint8_t> packet)
 {
     return packet.size() >= HeaderSize && std::equal(Magic.begin(), Magic.end(), packet.begin());
 }

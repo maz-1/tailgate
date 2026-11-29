@@ -100,7 +100,7 @@ bool Ipv4Prefix::Contains(std::uint32_t address) const
     return (address & PrefixMask(m_prefixLength)) == m_network;
 }
 
-std::optional<std::uint32_t> Ipv4Packet::Destination(const std::vector<std::uint8_t>& packet)
+std::optional<std::uint32_t> Ipv4Packet::Destination(std::span<const std::uint8_t> packet)
 {
     if (packet.size() < Ipv4HeaderSize || (packet[0] >> 4U) != Ipv4Version)
     {
@@ -112,7 +112,7 @@ std::optional<std::uint32_t> Ipv4Packet::Destination(const std::vector<std::uint
            packet[Ipv4DestinationOffset + 3];
 }
 
-std::optional<std::uint32_t> Ipv4Packet::Source(const std::vector<std::uint8_t>& packet)
+std::optional<std::uint32_t> Ipv4Packet::Source(std::span<const std::uint8_t> packet)
 {
     if (packet.size() < Ipv4HeaderSize || (packet[0] >> 4U) != Ipv4Version)
     {
@@ -124,7 +124,7 @@ std::optional<std::uint32_t> Ipv4Packet::Source(const std::vector<std::uint8_t>&
            packet[Ipv4SourceOffset + 3];
 }
 
-std::uint8_t Ipv4Packet::Protocol(const std::vector<std::uint8_t>& packet)
+std::uint8_t Ipv4Packet::Protocol(std::span<const std::uint8_t> packet)
 {
     if (packet.size() < Ipv4HeaderSize || (packet[0] >> 4U) != Ipv4Version)
     {
@@ -157,7 +157,7 @@ void WriteIpv4Header(std::vector<std::uint8_t>& packet,
 std::vector<std::uint8_t> Ipv4Packet::Build(std::uint32_t source,
                                             std::uint32_t destination,
                                             std::uint8_t protocol,
-                                            const std::vector<std::uint8_t>& payload)
+                                            std::span<const std::uint8_t> payload)
 {
     std::vector<std::uint8_t> packet(Ipv4HeaderSize + payload.size());
     WriteIpv4Header(packet, source, destination, protocol);
@@ -169,7 +169,7 @@ std::vector<std::uint8_t> Ipv4UdpDatagram::Build(std::uint32_t source,
                                                  std::uint32_t destination,
                                                  std::uint16_t sourcePort,
                                                  std::uint16_t destinationPort,
-                                                 const std::vector<std::uint8_t>& payload)
+                                                 std::span<const std::uint8_t> payload)
 {
     const std::size_t udpLength = UdpHeaderSize + payload.size();
     std::vector<std::uint8_t> packet(Ipv4HeaderSize + udpLength);
@@ -184,7 +184,7 @@ std::vector<std::uint8_t> Ipv4UdpDatagram::Build(std::uint32_t source,
     return packet;
 }
 
-std::optional<Ipv4UdpDatagram> Ipv4UdpDatagram::Parse(const std::vector<std::uint8_t>& packet)
+std::optional<Ipv4UdpDatagram> Ipv4UdpDatagram::Parse(std::span<const std::uint8_t> packet)
 {
     if (packet.size() < Ipv4HeaderSize || (packet[0] >> 4U) != Ipv4Version ||
         packet[9] != UdpProtocol)
@@ -242,7 +242,7 @@ const std::vector<std::uint8_t>& Ipv4UdpDatagram::Payload() const noexcept
 }
 
 std::optional<std::vector<std::uint8_t>>
-Ipv4UdpDatagram::ExtractPayload(const std::vector<std::uint8_t>& packet,
+Ipv4UdpDatagram::ExtractPayload(std::span<const std::uint8_t> packet,
                                 std::uint32_t source,
                                 std::uint32_t destination,
                                 std::uint16_t sourcePort,

@@ -190,8 +190,8 @@ TEST(Given_WireGuardRouter, When_RoutingHostedPacket_Then_RelayOnlySeesCiphertex
                             encrypted.Outbound[1].Payload.end(),
                             plaintext.begin(),
                             plaintext.end()) == encrypted.Outbound[1].Payload.end());
-    EXPECT_EQ(1U, received.Plaintext.size());
-    EXPECT_EQ(plaintext, received.Plaintext[0]);
+    EXPECT_TRUE(received.Plaintext.Valid());
+    EXPECT_EQ(plaintext, received.Plaintext);
 }
 
 TEST(Given_WireGuardRouter, When_TransportSourceIsUnknown_Then_PacketIsRejected)
@@ -205,7 +205,7 @@ TEST(Given_WireGuardRouter, When_TransportSourceIsUnknown_Then_PacketIsRejected)
     tailgate::wgengine::wireguard::WireGuardRouter router(privateKey,
                                                           {Peer(peerPrivateKey, "100.64.0.2")});
 
-    const auto received = router.Receive(unknownKey, {1, 0, 0, 0});
+    const auto received = router.Receive(unknownKey, std::vector<std::uint8_t>{1, 0, 0, 0});
 
     EXPECT_TRUE(received.Outbound.empty());
     EXPECT_TRUE(received.Plaintext.empty());

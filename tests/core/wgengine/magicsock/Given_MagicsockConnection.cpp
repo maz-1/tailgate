@@ -157,7 +157,7 @@ TEST_F(Given_MagicsockConnection, When_PeerHasNoSelectedPath_Then_PathSelectedSe
     ASSERT_TRUE(m_subject->Open(Options()));
     ASSERT_TRUE(m_subject->AddPeer(peer));
 
-    const magicsock::Connection::DirectSendResult result = m_subject->Send(peer, {1});
+    const magicsock::Connection::DirectSendResult result = m_subject->Send(peer, std::vector<std::uint8_t>{1});
 
     EXPECT_EQ(result, magicsock::Connection::DirectSendResult::Unavailable);
     EXPECT_TRUE(m_socketFactory->States.front()->Sent.empty());
@@ -190,7 +190,7 @@ TEST_F(Given_MagicsockConnection, When_VerifiedDirectSourceReplies_Then_Selected
     ASSERT_TRUE(m_subject->Open(Options()));
     ASSERT_TRUE(m_subject->AddPeer(peer));
     ASSERT_TRUE(m_subject->MarkDirect(peer, destination));
-    ASSERT_EQ(m_subject->Send(peer, {1}), magicsock::Connection::DirectSendResult::Sent);
+    ASSERT_EQ(m_subject->Send(peer, std::vector<std::uint8_t>{1}), magicsock::Connection::DirectSendResult::Sent);
 
     const std::optional<tailgate::crypto::Bytes32> accepted =
         m_subject->AcceptDirectSource(destination);
@@ -207,7 +207,7 @@ TEST_F(Given_MagicsockConnection, When_UnknownPeerIsUsed_Then_DirectSendIsUnavai
     ASSERT_TRUE(m_subject->Open(Options()));
 
     const std::optional<nettype::SocketIoResult> result =
-        m_subject->TrySendDirect(Peer(2), Destination(), {7});
+        m_subject->TrySendDirect(Peer(2), Destination(), std::vector<std::uint8_t>{7});
 
     EXPECT_FALSE(result.has_value());
     EXPECT_TRUE(m_socketFactory->States.front()->Sent.empty());
@@ -221,7 +221,7 @@ TEST_F(Given_MagicsockConnection, When_PeerIsRemoved_Then_DirectSendIsRejected)
 
     const bool removed = m_subject->RemovePeer(peer);
     const std::optional<nettype::SocketIoResult> result =
-        m_subject->TrySendDirect(peer, Destination(), {8});
+        m_subject->TrySendDirect(peer, Destination(), std::vector<std::uint8_t>{8});
 
     EXPECT_TRUE(removed);
     EXPECT_FALSE(m_subject->HasPeer(peer));
@@ -268,7 +268,7 @@ TEST_F(Given_MagicsockConnection, When_DirectPathIsUnavailable_Then_DatagramIsNo
     m_socketFactory->States.front()->SendResult = nettype::SocketIoResult::Unavailable;
 
     const magicsock::Connection::DirectSendResult result =
-        m_subject->SendDirect(peer, Destination(), {1, 2});
+        m_subject->SendDirect(peer, Destination(), std::vector<std::uint8_t>{1, 2});
 
     EXPECT_EQ(result, magicsock::Connection::DirectSendResult::Unavailable);
     EXPECT_EQ(m_subject->QueuedPackets(peer), 0U);
@@ -377,7 +377,7 @@ TEST_F(Given_MagicsockConnection,
     ASSERT_TRUE(m_subject->AddPeer(peer));
     ASSERT_TRUE(m_subject->MarkDirect(peer, Destination()));
     m_socketFactory->States.front()->SendResult = nettype::SocketIoResult::WouldBlock;
-    ASSERT_EQ(m_subject->Send(peer, {1, 2}, true), magicsock::Connection::DirectSendResult::Queued);
+    ASSERT_EQ(m_subject->Send(peer, std::vector<std::uint8_t>{1, 2}, true), magicsock::Connection::DirectSendResult::Queued);
     ASSERT_EQ(m_subject->QueuedPackets(peer), 1U);
     auto replacement = Options();
     replacement.ReadinessToken.Value = SocketToken.Value + 1;
@@ -387,7 +387,7 @@ TEST_F(Given_MagicsockConnection,
         {.Token = SocketToken, .Readiness = tailgate::base::EventReadiness::Closed},
         8,
         TestReceiveSize);
-    const auto sent = m_subject->TrySendDirect(peer, Destination(), {3, 4});
+    const auto sent = m_subject->TrySendDirect(peer, Destination(), std::vector<std::uint8_t>{3, 4});
     ASSERT_EQ(m_socketFactory->States.size(), 2U);
     ASSERT_EQ(m_socketFactory->States.back()->Sent.size(), 1U);
 

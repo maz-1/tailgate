@@ -255,7 +255,7 @@ TEST(Given_DerpConnection, When_DialIsPending_Then_SendAndMaintainDoNotWaitOrSta
                  });
     lock.unlock();
 
-    connection->Send({}, {1, 2, 3});
+    connection->Send({}, std::vector<std::uint8_t>{1, 2, 3});
     connection->Maintain();
     const bool connected = connection->Connected();
     connection.reset();
@@ -471,7 +471,7 @@ TEST(Given_DerpConnection, When_DelegationIsReleased_Then_ClosesSocketAndSuppres
     dynamic_cast<tailgate::tests::fakes::FakeTimeProvider&>(
         injector.create<tailgate::base::TimeProvider&>())
         .Advance(std::chrono::minutes(1));
-    connection->Send({}, {1, 2, 3});
+    connection->Send({}, std::vector<std::uint8_t>{1, 2, 3});
     connection->Maintain();
 
     EXPECT_TRUE(state->Closed);

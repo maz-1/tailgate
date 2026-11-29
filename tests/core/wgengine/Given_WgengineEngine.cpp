@@ -202,7 +202,7 @@ TEST(Given_WgengineEngine, When_QueuedSocketBecomesWritable_Then_CoreFlushesIt)
     ASSERT_TRUE(connection.AddPeer(Peer()));
     ASSERT_EQ(socketFactory->States.size(), 1U);
     socketFactory->States.front()->SendResult = nettype::SocketIoResult::WouldBlock;
-    ASSERT_EQ(connection.SendDirect(Peer(), Endpoint(), {4, 5, 6}),
+    ASSERT_EQ(connection.SendDirect(Peer(), Endpoint(), std::vector<std::uint8_t>{4, 5, 6}),
               magicsock::Connection::DirectSendResult::Queued);
     socketFactory->States.front()->SendResult = nettype::SocketIoResult::Complete;
     eventLoop->Next.Events.push_back(tailgate::base::Event{
@@ -251,7 +251,7 @@ TEST(Given_WgengineEngine, When_Reset_Then_ReopensWithoutQueuedPacketsOrPeerPath
     ASSERT_TRUE(connection.AddPeer(Peer()));
     ASSERT_TRUE(engine.OpenPacketDevice({.Name = {}, .ReadinessToken = DeviceToken}));
     device.WriteResult = tailgate::wgengine::tstun::DeviceIoResult::WouldBlock;
-    ASSERT_EQ(engine.WritePacket({1, 2, 3}), tailgate::wgengine::PacketWriteResult::Queued);
+    ASSERT_EQ(engine.WritePacket(std::vector<std::uint8_t>{1, 2, 3}), tailgate::wgengine::PacketWriteResult::Queued);
     events.Post({.Token = DeviceToken, .Readiness = tailgate::base::EventReadiness::Writable});
 
     engine.Reset();
@@ -259,7 +259,7 @@ TEST(Given_WgengineEngine, When_Reset_Then_ReopensWithoutQueuedPacketsOrPeerPath
     const auto pending = events.TakePostedEvents(MaximumEvents);
     const auto reopened = engine.OpenPacketDevice({.Name = {}, .ReadinessToken = DeviceToken});
     device.WriteResult = tailgate::wgengine::tstun::DeviceIoResult::Complete;
-    const auto written = engine.WritePacket({4, 5, 6});
+    const auto written = engine.WritePacket(std::vector<std::uint8_t>{4, 5, 6});
 
     EXPECT_TRUE(closed);
     EXPECT_FALSE(connection.HasPeer(Peer()));

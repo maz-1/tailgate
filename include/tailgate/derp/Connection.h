@@ -43,7 +43,7 @@ public:
     virtual ~Connection();
 
     virtual void Send(const tailgate::derp::DerpClient::Key& destination,
-                      std::vector<std::uint8_t> packet,
+                      std::span<const std::uint8_t> packet,
                       tailgate::derp::DerpSendQueue::Priority priority =
                           tailgate::derp::DerpSendQueue::Priority::Data) = 0;
     [[nodiscard]] virtual ConnectionEventResult

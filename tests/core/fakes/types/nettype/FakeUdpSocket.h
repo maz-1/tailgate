@@ -5,6 +5,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -27,7 +28,7 @@ struct FakeUdpSocketState
     std::vector<SentUdpDatagram> Sent;
     tailgate::types::nettype::SocketIoResult SendResult =
         tailgate::types::nettype::SocketIoResult::Complete;
-    std::function<void(const tailgate::net::Endpoint&, const std::vector<std::uint8_t>&)> OnSend;
+    std::function<void(const tailgate::net::Endpoint&, std::span<const std::uint8_t>)> OnSend;
     bool Closed = false;
     bool WriteInterest = false;
     bool ClearErrorResult = false;
@@ -43,7 +44,7 @@ public:
 
     tailgate::types::nettype::SocketIoResult
     TrySendTo(const tailgate::net::Endpoint& destination,
-              const std::vector<std::uint8_t>& payload) override
+              std::span<const std::uint8_t> payload) override
     {
         if (m_state->Closed)
         {
@@ -53,7 +54,7 @@ public:
         {
             m_state->Sent.push_back(SentUdpDatagram{
                 .Destination = destination,
-                .Payload = payload,
+                .Payload = std::vector<std::uint8_t>(payload.begin(), payload.end()),
             });
             if (m_state->OnSend)
             {

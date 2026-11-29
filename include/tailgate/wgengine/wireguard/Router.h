@@ -9,6 +9,7 @@
 
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/types/netmap/NetworkMap.h>
+#include <tailgate/types/nettype/PacketBuffer.h>
 
 namespace tailgate::wgengine::wireguard
 {
@@ -29,7 +30,8 @@ public:
     {
         tailgate::crypto::Bytes32 Source{};
         std::vector<TransportPacket> Outbound;
-        std::vector<std::vector<std::uint8_t>> Plaintext;
+        // Decrypted in place inside the received frame: no copy, no allocation.
+        tailgate::types::nettype::PacketBuffer Plaintext;
         bool SessionEstablished = false;
         bool Accepted = false;
     };
@@ -45,17 +47,19 @@ public:
 
     void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                      std::string exitNode = {});
-    [[nodiscard]] std::vector<TransportPacket> Send(const std::vector<std::uint8_t>& plaintext);
+    [[nodiscard]] std::vector<TransportPacket> Send(std::span<const std::uint8_t> plaintext);
+    // Reuses `outbound` so steady-state sends do not allocate a vector per packet.
+    void Send(std::span<const std::uint8_t> plaintext, std::vector<TransportPacket>& outbound);
     [[nodiscard]] std::vector<TransportPacket> SendTo(const tailgate::crypto::Bytes32& peer,
-                                                      const std::vector<std::uint8_t>& plaintext);
+                                                      std::span<const std::uint8_t> plaintext);
     [[nodiscard]] std::vector<TransportPacket> Start(const tailgate::crypto::Bytes32& peer);
     [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,
-                                        const std::vector<std::uint8_t>& packet);
+                                        std::span<const std::uint8_t> packet);
     [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,
-                                        const std::vector<std::uint8_t>& packet,
+                                        std::span<const std::uint8_t> packet,
                                         std::span<const std::uint8_t> sourceEndpoint);
-    [[nodiscard]] ReceiveResult Receive(const std::vector<std::uint8_t>& packet);
-    [[nodiscard]] ReceiveResult Receive(const std::vector<std::uint8_t>& packet,
+    [[nodiscard]] ReceiveResult Receive(std::span<const std::uint8_t> packet);
+    [[nodiscard]] ReceiveResult Receive(std::span<const std::uint8_t> packet,
                                         std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::vector<TransportPacket> UpdateTimers();
     [[nodiscard]] bool HasSession(const tailgate::crypto::Bytes32& peer) const;

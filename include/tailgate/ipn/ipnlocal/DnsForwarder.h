@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <span>
 #include <vector>
 
 #include <tailgate/base/TimeProvider.h>
@@ -52,7 +53,7 @@ public:
                                    const NetworkPolicy& policy,
                                    const std::vector<std::string>& originalResolvers,
                                    TimePoint now);
-    [[nodiscard]] std::optional<DnsReply> CompletePacket(const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] std::optional<DnsReply> CompletePacket(std::span<const std::uint8_t> packet);
     [[nodiscard]] std::optional<DnsReply> CompleteDatagram(net::Endpoint source,
                                                            std::vector<std::uint8_t> payload);
     [[nodiscard]] std::optional<DnsReply> CompleteDoh(std::uint16_t wireId,

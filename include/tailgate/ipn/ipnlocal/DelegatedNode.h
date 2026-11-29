@@ -30,7 +30,7 @@ private:
     void UpdateNetwork(const types::netmap::NetworkConfig& network);
     void HandleOutbound(const hosted::PeerPacket& packet);
     void Deliver(const crypto::Bytes32& peer,
-                 const std::vector<std::uint8_t>& payload,
+                 std::span<const std::uint8_t> payload,
                  bool disco,
                  const std::optional<net::Endpoint>& source,
                  std::optional<hosted::DerpRoute> route);

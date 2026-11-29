@@ -108,8 +108,9 @@ void ServerWriterImpl::Process(ServerSession& session,
                     closed = true;
                     break;
                 }
-                batchBytes += packet.Packet.size();
-                frames.push_back(session.BuildServerPacket(std::move(packet.Packet)));
+                batchBytes += packet.Packet.Size();
+                frames.push_back(session.BuildServerPacket(std::vector<std::uint8_t>(
+                    packet.Packet.Bytes().begin(), packet.Packet.Bytes().end())));
                 heartbeat = m_timeProvider.Now() + HeartbeatInterval;
                 if (batchBytes >= Frame::MaximumPayloadSize)
                 {

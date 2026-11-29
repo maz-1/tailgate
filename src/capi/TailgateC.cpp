@@ -72,7 +72,7 @@ private:
     tg_stream Stream;
 };
 
-tg_buffer CopyBuffer(const std::vector<std::uint8_t>& source)
+tg_buffer CopyBuffer(std::span<const std::uint8_t> source)
 {
     tg_buffer result{};
     if (source.empty())
@@ -990,7 +990,7 @@ extern "C"
                     peer_id, std::vector<std::uint8_t>(packet, packet + packet_size));
                 if (received)
                 {
-                    result->plaintext = CopyBuffer(received->Plaintext);
+                    result->plaintext = CopyBuffer(received->Plaintext.Bytes());
                     result->reply = CopyBuffer(received->Reply);
                     result->session_established = received->SessionEstablished ? 1 : 0;
                 }
@@ -1011,10 +1011,9 @@ extern "C"
                 {
                     throw std::invalid_argument("encrypt arguments are required");
                 }
-                const std::vector<std::uint8_t> input =
-                    plaintext_size == 0
-                        ? std::vector<std::uint8_t>{}
-                        : std::vector<std::uint8_t>(plaintext, plaintext + plaintext_size);
+                const std::span<const std::uint8_t> input =
+                    plaintext_size == 0 ? std::span<const std::uint8_t>{}
+                                        : std::span<const std::uint8_t>(plaintext, plaintext_size);
                 *packet = CopyBuffer(tunnel->Tunnel.Encrypt(peer_id, input));
             });
     }

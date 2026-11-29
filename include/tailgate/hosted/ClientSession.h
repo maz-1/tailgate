@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <tailgate/base/TimeProvider.h>
@@ -45,7 +46,7 @@ public:
     [[nodiscard]] virtual ClientSessionProcessResult PollLocalServices() = 0;
     [[nodiscard]] virtual std::optional<base::TimeProvider::TimePoint> NextDeadline() const = 0;
     [[nodiscard]] virtual PacketDeviceStatus
-    WritePacketDevice(std::vector<std::uint8_t> packet) = 0;
+    WritePacketDevice(std::span<const std::uint8_t> packet) = 0;
     [[nodiscard]] virtual PacketDeviceStatus FlushPacketDevice() = 0;
     // Detaches this host device. The node owner stops shared local services on
     // explicit shutdown; changing transport must not terminate their streams.

@@ -175,19 +175,19 @@ void HostedNode::Queue(std::vector<std::uint8_t> bytes)
 PacketDelivery HostedNode::Delivery()
 {
     return {.Host =
-                [this](std::vector<std::uint8_t> bytes)
+                [this](tailgate::types::nettype::PacketBuffer bytes)
             {
-                const auto result = m_engine.WritePacket(std::move(bytes));
+                const auto result = m_engine.WritePacket(bytes.Bytes());
                 return result == wgengine::PacketWriteResult::Written ||
                        result == wgengine::PacketWriteResult::Queued;
             },
             .Network =
-                [this](const std::vector<std::uint8_t>& bytes)
+                [this](std::span<const std::uint8_t> bytes)
             {
                 Queue(m_client.Encapsulate(bytes));
             },
             .Peer =
-                [this](const crypto::Bytes32& peer, const std::vector<std::uint8_t>& bytes)
+                [this](const crypto::Bytes32& peer, std::span<const std::uint8_t> bytes)
             {
                 Queue(m_client.EncapsulateTo(peer, bytes));
             }};
@@ -275,7 +275,7 @@ void HostedNode::Receive(const hosted::Frame& frame, NodeEvents& result)
             result.Received.push_back(
                 {.HostAvailable = true, .Dns = std::move(reply), .Ping = {}, .DirectSource = {}});
         }
-        else if (!Delivery().Host(std::move(*dns.LocalPacket)))
+        else if (!Delivery().Host(tailgate::types::nettype::PacketBuffer::CopyFrom(*dns.LocalPacket)))
         {
             throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
         }
@@ -462,7 +462,7 @@ const types::netmap::NetworkConfig& HostedNode::Network() const noexcept
 
 bool HostedNode::WriteHostPacket(std::vector<std::uint8_t> packet)
 {
-    return Delivery().Host(std::move(packet));
+    return Delivery().Host(tailgate::types::nettype::PacketBuffer::CopyFrom(packet));
 }
 
 const NetworkPolicy& HostedNode::Policy() const noexcept

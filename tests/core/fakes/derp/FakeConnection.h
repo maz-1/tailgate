@@ -28,12 +28,12 @@ public:
     }
 
     void Send(const tailgate::derp::DerpClient::Key& destination,
-              std::vector<std::uint8_t> payload,
+              std::span<const std::uint8_t> payload,
               tailgate::derp::DerpSendQueue::Priority priority) override
     {
         Sent.push_back(SentPacket{
             .Destination = destination,
-            .Payload = std::move(payload),
+            .Payload = std::vector<std::uint8_t>(payload.begin(), payload.end()),
             .Priority = priority,
         });
     }

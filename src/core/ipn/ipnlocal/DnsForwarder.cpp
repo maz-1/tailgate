@@ -133,7 +133,7 @@ DnsForward DnsForwarder::Begin(net::Endpoint client,
     return result;
 }
 
-std::optional<DnsReply> DnsForwarder::CompletePacket(const std::vector<std::uint8_t>& packet)
+std::optional<DnsReply> DnsForwarder::CompletePacket(std::span<const std::uint8_t> packet)
 {
     const auto datagram = net::packet::Ipv4UdpDatagram::Parse(packet);
     if (!datagram || datagram->SourcePort() != net::dns::DnsPort ||

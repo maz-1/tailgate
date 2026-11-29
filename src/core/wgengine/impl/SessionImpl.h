@@ -4,6 +4,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -48,9 +49,9 @@ public:
     void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) override;
     void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                      std::string exitNode) override;
-    void SendPacket(const std::vector<std::uint8_t>& plaintext) override;
+    void SendPacket(std::span<const std::uint8_t> plaintext) override;
     void SendPacketTo(const tailgate::crypto::Bytes32& peer,
-                      const std::vector<std::uint8_t>& plaintext) override;
+                      std::span<const std::uint8_t> plaintext) override;
     void StartPeer(const tailgate::crypto::Bytes32& peer) override;
     [[nodiscard]] std::optional<tailgate::disco::Disco::TransactionId>
     SendDiscoPing(const tailgate::crypto::Bytes32& peer) override;
@@ -101,20 +102,21 @@ private:
     [[nodiscard]] PeerState* FindDiscoPeer(const tailgate::crypto::Bytes32& discoKey) noexcept;
     [[nodiscard]] DerpState* FindDerp(int region) noexcept;
     void
-    Dispatch(std::vector<tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket> packets);
+    Dispatch(const std::vector<tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket>&
+                 packets);
     void SendTransport(PeerState& peer,
-                       const std::vector<std::uint8_t>& payload,
+                       std::span<const std::uint8_t> payload,
                        bool expectResponse,
                        tailgate::derp::DerpSendQueue::Priority priority);
     void SendRelay(PeerState& peer,
-                   const std::vector<std::uint8_t>& payload,
+                   std::span<const std::uint8_t> payload,
                    tailgate::derp::DerpSendQueue::Priority priority);
     void StartDirectProbe(PeerState& peer);
     [[nodiscard]] bool
     ProcessDiscoPacket(const tailgate::crypto::Bytes32* derpSource,
                        const std::optional<tailgate::net::Endpoint>& directSource,
                        std::optional<tailgate::wgengine::DerpConnectionId> derpConnection,
-                       const std::vector<std::uint8_t>& packet,
+                       std::span<const std::uint8_t> packet,
                        tailgate::wgengine::SessionWaitResult& result);
     void MarkDirect(PeerState& peer,
                     const tailgate::net::Endpoint& endpoint,
@@ -125,7 +127,7 @@ private:
     ProcessWireGuardPacket(const tailgate::crypto::Bytes32* source,
                            const std::optional<tailgate::net::Endpoint>& directSource,
                            std::optional<tailgate::wgengine::DerpConnectionId> derpConnection,
-                           const std::vector<std::uint8_t>& packet,
+                           std::span<const std::uint8_t> packet,
                            tailgate::wgengine::SessionWaitResult& result);
     void MaintainConnections(tailgate::wgengine::SessionWaitResult& result);
     void Maintain(tailgate::wgengine::SessionWaitResult& result);
@@ -145,6 +147,8 @@ private:
     std::deque<PeerState> m_peers;
     PeerProtocol& m_protocol;
     std::optional<std::reference_wrapper<PacketPath>> m_packetPath;
+    // Scratch for Router::Send: keeps the container alive across frames.
+    std::vector<tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket> m_outbound;
     std::optional<Discovery> m_discovery;
     bool m_configured = false;
     tailgate::net::Endpoint m_advertisedEndpoint;

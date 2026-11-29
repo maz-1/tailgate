@@ -81,7 +81,7 @@ std::optional<tailgate::net::Endpoint> ConnectionImpl::LocalEndpoint() const
 
 std::optional<tailgate::types::nettype::SocketIoResult>
 ConnectionImpl::TrySendProbe(const tailgate::net::Endpoint& destination,
-                             const std::vector<std::uint8_t>& payload)
+                             std::span<const std::uint8_t> payload)
 {
     if (!m_socket)
     {
@@ -91,7 +91,7 @@ ConnectionImpl::TrySendProbe(const tailgate::net::Endpoint& destination,
 }
 
 void ConnectionImpl::ProbePeer(const tailgate::crypto::Bytes32& peer,
-                               const std::vector<std::uint8_t>& payload)
+                               std::span<const std::uint8_t> payload)
 {
     const auto found = m_peers.find(peer);
     if (!m_socket || found == m_peers.end())
@@ -107,7 +107,7 @@ void ConnectionImpl::ProbePeer(const tailgate::crypto::Bytes32& peer,
 std::optional<tailgate::types::nettype::SocketIoResult>
 ConnectionImpl::TrySendDirect(const tailgate::crypto::Bytes32& peer,
                               const tailgate::net::Endpoint& destination,
-                              const std::vector<std::uint8_t>& payload)
+                              std::span<const std::uint8_t> payload)
 {
     if (!m_socket || !m_peers.contains(peer))
     {
@@ -119,7 +119,7 @@ ConnectionImpl::TrySendDirect(const tailgate::crypto::Bytes32& peer,
 ConnectionImpl::DirectSendResult
 ConnectionImpl::SendDirect(const tailgate::crypto::Bytes32& peer,
                            const tailgate::net::Endpoint& destination,
-                           const std::vector<std::uint8_t>& payload)
+                           std::span<const std::uint8_t> payload)
 {
     const auto found = m_peers.find(peer);
     if (!m_socket || found == m_peers.end())
@@ -150,7 +150,7 @@ ConnectionImpl::SendDirect(const tailgate::crypto::Bytes32& peer,
 }
 
 ConnectionImpl::DirectSendResult ConnectionImpl::Send(const tailgate::crypto::Bytes32& peer,
-                                                      const std::vector<std::uint8_t>& payload,
+                                                      std::span<const std::uint8_t> payload,
                                                       bool expectResponse)
 {
     const auto found = m_peers.find(peer);
@@ -303,7 +303,7 @@ void ConnectionImpl::CloseSocket() noexcept
 
 bool ConnectionImpl::Queue(PeerState& peer,
                            const tailgate::net::Endpoint& destination,
-                           const std::vector<std::uint8_t>& payload)
+                           std::span<const std::uint8_t> payload)
 {
     while (!peer.Pending.empty() &&
            (peer.Pending.size() >= MaximumPendingPacketsPerPeer ||
@@ -321,7 +321,7 @@ bool ConnectionImpl::Queue(PeerState& peer,
     peer.PendingBytes += payload.size();
     peer.Pending.push_back(PeerState::PendingDatagram{
         .Destination = destination,
-        .Payload = payload,
+        .Payload = std::vector<std::uint8_t>(payload.begin(), payload.end()),
     });
     UpdateWriteInterest();
     return true;

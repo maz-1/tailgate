@@ -597,7 +597,7 @@ TEST_F(Given_HostedClient, When_Stopped_Then_SessionStateIsReleased)
     subject.Stop();
 
     EXPECT_FALSE(subject.Active());
-    EXPECT_TRUE(subject.Encapsulate({1, 2, 3}).empty());
+    EXPECT_TRUE(subject.Encapsulate(std::vector<std::uint8_t>{1, 2, 3}).empty());
 }
 
 TEST_F(Given_HostedClient, When_DiscoIsRequestedWhileStopped_Then_TypedErrorIsReturned)

@@ -265,16 +265,19 @@ void SessionImpl::SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint)
     m_advertisedEndpoint = endpoint;
 }
 
-void SessionImpl::SendPacket(const std::vector<std::uint8_t>& plaintext)
+void SessionImpl::SendPacket(std::span<const std::uint8_t> plaintext)
 {
     if (m_configured)
     {
-        Dispatch(m_protocol.Router().Send(plaintext));
+        // Reuse one container: the steady state is exactly one transport packet per frame.
+        m_outbound.clear();
+        m_protocol.Router().Send(plaintext, m_outbound);
+        Dispatch(m_outbound);
     }
 }
 
 void SessionImpl::SendPacketTo(const tailgate::crypto::Bytes32& peer,
-                               const std::vector<std::uint8_t>& plaintext)
+                               std::span<const std::uint8_t> plaintext)
 {
     if (m_configured)
     {
@@ -383,7 +386,7 @@ SessionImpl::DerpState* SessionImpl::FindDerp(int region) noexcept
 }
 
 void SessionImpl::SendRelay(PeerState& peer,
-                            const std::vector<std::uint8_t>& payload,
+                            std::span<const std::uint8_t> payload,
                             tailgate::derp::DerpSendQueue::Priority priority)
 {
     DerpState* derp = FindDerp(peer.Config.DerpRegion());
@@ -394,7 +397,7 @@ void SessionImpl::SendRelay(PeerState& peer,
 }
 
 void SessionImpl::SendTransport(PeerState& peer,
-                                const std::vector<std::uint8_t>& payload,
+                                std::span<const std::uint8_t> payload,
                                 bool expectResponse,
                                 tailgate::derp::DerpSendQueue::Priority priority)
 {
@@ -449,7 +452,7 @@ void SessionImpl::SetPacketPath(std::optional<std::reference_wrapper<PacketPath>
 }
 
 void SessionImpl::Dispatch(
-    std::vector<tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket> packets)
+    const std::vector<tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket>& packets)
 {
     for (const tailgate::wgengine::wireguard::WireGuardRouter::TransportPacket& packet : packets)
     {
@@ -557,7 +560,7 @@ bool SessionImpl::ProcessDiscoPacket(
     const tailgate::crypto::Bytes32* derpSource,
     const std::optional<tailgate::net::Endpoint>& directSource,
     std::optional<tailgate::wgengine::DerpConnectionId> derpConnection,
-    const std::vector<std::uint8_t>& packet,
+    std::span<const std::uint8_t> packet,
     tailgate::wgengine::SessionWaitResult& result)
 {
     if (!m_configured || !tailgate::disco::Disco::IsDiscoPacket(packet))
@@ -645,7 +648,7 @@ bool SessionImpl::ProcessWireGuardPacket(
     const tailgate::crypto::Bytes32* source,
     const std::optional<tailgate::net::Endpoint>& directSource,
     std::optional<tailgate::wgengine::DerpConnectionId> derpConnection,
-    const std::vector<std::uint8_t>& packet,
+    std::span<const std::uint8_t> packet,
     tailgate::wgengine::SessionWaitResult& result)
 {
     if (!m_configured || tailgate::disco::Disco::IsDiscoPacket(packet))
@@ -716,7 +719,7 @@ bool SessionImpl::ProcessWireGuardPacket(
     }
     result.WireGuardEvents.push_back(tailgate::wgengine::SessionWireGuardEvent{
         .Peer = received.Source,
-        .Plaintext = std::move(received.Plaintext),
+        .Plaintext = {std::move(received.Plaintext)},
         .DirectSource = directSource,
         .TransportBytes = packet.size(),
         .SessionEstablished = received.SessionEstablished,

@@ -314,7 +314,7 @@ public:
 
     [[nodiscard]] std::optional<std::vector<std::uint8_t>>
     CheckUnderLoadAndBuildCookieReply(wireguard_device* device,
-                                      const std::vector<std::uint8_t>& packet,
+                                      std::span<const std::uint8_t> packet,
                                       const message_handshake_initiation& initiation,
                                       std::span<const std::uint8_t> sourceEndpoint,
                                       bool& mac1Valid) const
@@ -447,14 +447,14 @@ bool WireGuardTunnel::IsPacket(std::span<const std::uint8_t> packet) noexcept
 }
 
 std::optional<WireGuardTunnel::ReceivedPacket>
-WireGuardTunnel::ProcessPacket(PeerId peerId, const std::vector<std::uint8_t>& packet)
+WireGuardTunnel::ProcessPacket(PeerId peerId, std::span<const std::uint8_t> packet)
 {
     return ProcessPacket(peerId, packet, {});
 }
 
 std::optional<WireGuardTunnel::ReceivedPacket>
 WireGuardTunnel::ProcessPacket(PeerId peerId,
-                               const std::vector<std::uint8_t>& packet,
+                               std::span<const std::uint8_t> packet,
                                std::span<const std::uint8_t> sourceEndpoint)
 {
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
@@ -552,9 +552,12 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
     }
     const std::uint64_t counter = ReadCounter(header->counter);
     const std::size_t encryptedLength = packet.size() - sizeof(message_transport_data);
-    std::vector<std::uint8_t> plaintext(encryptedLength - WIREGUARD_AUTHTAG_LEN);
+    // Decrypt into pooled storage: the frame is written to the TUN device or delivered locally
+    // and then released, so the block returns to the pool instead of being freed.
+    tailgate::types::nettype::PacketBuffer plaintext =
+        tailgate::types::nettype::PacketBuffer::Reserve(encryptedLength - WIREGUARD_AUTHTAG_LEN);
     if (!DecryptTransport(
-            plaintext.data(), header->enc_packet, encryptedLength, counter, *keypair) ||
+            plaintext.Data(), header->enc_packet, encryptedLength, counter, *keypair) ||
         !reference.ReplayFor(*keypair).Accept(counter))
     {
         return std::nullopt;
@@ -579,21 +582,23 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
         peer.send_handshake = true;
     }
 
-    std::size_t innerLength = plaintext.size();
-    if (plaintext.size() >= Ipv4MinimumHeaderSize && (plaintext[0] >> 4) == Ipv4Version)
+    plaintext.Resize(encryptedLength - WIREGUARD_AUTHTAG_LEN);
+    const std::span<const std::uint8_t> decrypted = plaintext.Bytes();
+    std::size_t innerLength = decrypted.size();
+    if (decrypted.size() >= Ipv4MinimumHeaderSize && (decrypted[0] >> 4) == Ipv4Version)
     {
-        innerLength = (static_cast<std::size_t>(plaintext[2]) << 8) | plaintext[3];
+        innerLength = (static_cast<std::size_t>(decrypted[2]) << 8) | decrypted[3];
     }
-    else if (plaintext.size() >= Ipv6MinimumHeaderSize && (plaintext[0] >> 4) == Ipv6Version)
+    else if (decrypted.size() >= Ipv6MinimumHeaderSize && (decrypted[0] >> 4) == Ipv6Version)
     {
         innerLength =
-            Ipv6HeaderSize + ((static_cast<std::size_t>(plaintext[4]) << 8) | plaintext[5]);
+            Ipv6HeaderSize + ((static_cast<std::size_t>(decrypted[4]) << 8) | decrypted[5]);
     }
-    if (innerLength > plaintext.size())
+    if (innerLength > decrypted.size())
     {
         return std::nullopt;
     }
-    plaintext.resize(innerLength);
+    plaintext.Resize(innerLength);
     return ReceivedPacket{.Peer = peerId,
                           .Plaintext = std::move(plaintext),
                           .Reply = {},
@@ -601,13 +606,13 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
 }
 
 std::optional<WireGuardTunnel::ReceivedPacket>
-WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet)
+WireGuardTunnel::ProcessPacket(std::span<const std::uint8_t> packet)
 {
     return ProcessPacket(packet, {});
 }
 
 std::optional<WireGuardTunnel::ReceivedPacket>
-WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet,
+WireGuardTunnel::ProcessPacket(std::span<const std::uint8_t> packet,
                                std::span<const std::uint8_t> sourceEndpoint)
 {
     const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
@@ -690,7 +695,7 @@ WireGuardTunnel::ProcessPacket(const std::vector<std::uint8_t>& packet,
 }
 
 std::vector<std::uint8_t> WireGuardTunnel::Encrypt(PeerId peerId,
-                                                   const std::vector<std::uint8_t>& plaintext)
+                                                   std::span<const std::uint8_t> plaintext)
 {
     wireguard_peer& peer = *Implementation->GetPeer(peerId).Peer();
     wireguard_keypair* keypair = FindSendingKeypair(peer);

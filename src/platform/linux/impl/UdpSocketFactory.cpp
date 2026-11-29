@@ -172,7 +172,7 @@ public:
 
     tailgate::types::nettype::SocketIoResult
     TrySendTo(const tailgate::net::Endpoint& destination,
-              const std::vector<std::uint8_t>& payload) override
+              std::span<const std::uint8_t> payload) override
     {
         if (m_descriptor.Fd < 0)
         {
@@ -219,12 +219,12 @@ public:
             };
         }
         const std::size_t readSize = std::min(maximumSize, MaximumUdpDatagramSize);
-        // Datagram sizes are bounded at 64 KiB. Keep scratch storage rather than initializing
-        // and destroying the full receive budget for every short datagram or idle read.
-        if (m_readBuffer.size() < readSize)
+        // Read straight into pooled storage and hand the block to the caller as a view.
+        if (!m_readBuffer.Valid() || m_readBuffer.Capacity() < readSize)
         {
-            m_readBuffer.resize(readSize);
+            m_readBuffer = tailgate::types::nettype::PacketBuffer::Reserve(readSize);
         }
+        m_readBuffer.Resize(readSize);
         sockaddr_storage source{};
         socklen_t sourceSize = sizeof(source);
         ssize_t received = -1;
@@ -232,7 +232,7 @@ public:
         {
             sourceSize = sizeof(source);
             received = recvfrom(m_descriptor.Fd,
-                                m_readBuffer.data(),
+                                m_readBuffer.Data(),
                                 readSize,
                                 MSG_DONTWAIT,
                                 reinterpret_cast<sockaddr*>(&source),
@@ -267,8 +267,7 @@ public:
             .Datagram =
                 tailgate::types::nettype::UdpDatagram{
                     .Source = PortableEndpoint(source),
-                    .Payload = std::vector<std::uint8_t>(m_readBuffer.begin(),
-                                                         m_readBuffer.begin() + received),
+                    .Payload = m_readBuffer.TakeHead(static_cast<std::size_t>(received)),
                 },
         };
     }
@@ -299,7 +298,13 @@ public:
                 std::min(BatchCapacity, maximumDatagrams - totalReceived);
             for (std::size_t index = 0; index < batchCount; ++index)
             {
-                m_recvIovecs[index].iov_base = m_batchReadBuffers[index].data();
+                tailgate::types::nettype::PacketBuffer& slot = m_batchReadBuffers[index];
+                if (!slot.Valid() || slot.Capacity() < readSize)
+                {
+                    slot = tailgate::types::nettype::PacketBuffer::Reserve(readSize);
+                }
+                slot.Resize(readSize);
+                m_recvIovecs[index].iov_base = slot.Data();
                 m_recvIovecs[index].iov_len = readSize;
                 std::memset(&m_recvHeaders[index], 0, sizeof(m_recvHeaders[index]));
                 m_recvHeaders[index].msg_hdr.msg_name = &m_recvSources[index];
@@ -348,11 +353,9 @@ public:
             {
                 const std::size_t length =
                     std::min<std::size_t>(m_recvHeaders[index].msg_len, readSize);
-                const std::span<const std::uint8_t> payload(
-                    m_batchReadBuffers[index].data(), length);
                 totalReceived += AppendUdpDatagramsFromBuffer(
                     PortableEndpoint(m_recvSources[index]),
-                    payload,
+                    m_batchReadBuffers[index].TakeHead(length),
                     ExtractUdpGroSegmentSize(m_recvHeaders[index].msg_hdr),
                     readSize,
                     datagrams);
@@ -515,12 +518,13 @@ private:
 
     void EnsureBatchReadStorage(std::size_t readSize)
     {
-        for (std::vector<std::uint8_t>& buffer : m_batchReadBuffers)
+        for (tailgate::types::nettype::PacketBuffer& buffer : m_batchReadBuffers)
         {
-            if (buffer.size() < readSize)
+            if (!buffer.Valid() || buffer.Capacity() < readSize)
             {
-                buffer.resize(readSize);
+                buffer = tailgate::types::nettype::PacketBuffer::Reserve(readSize);
             }
+            buffer.Resize(readSize);
         }
     }
 
@@ -609,9 +613,9 @@ private:
     std::shared_ptr<tailgate::linux_frontend::event::EventRegistry> m_eventRegistry;
     tailgate::linux_frontend::event::EventHandle m_eventHandle;
     tailgate::base::EventToken m_readinessToken;
-    std::vector<std::uint8_t> m_readBuffer;
+    tailgate::types::nettype::PacketBuffer m_readBuffer;
     std::vector<std::uint8_t> m_gsoScratch;
-    std::array<std::vector<std::uint8_t>, BatchCapacity> m_batchReadBuffers;
+    std::array<tailgate::types::nettype::PacketBuffer, BatchCapacity> m_batchReadBuffers;
     std::array<sockaddr_storage, BatchCapacity> m_recvSources{};
     std::array<iovec, BatchCapacity> m_recvIovecs{};
     std::array<std::array<char, UdpControlBufferSize>, BatchCapacity> m_recvControlBuffers{};
@@ -739,30 +743,28 @@ std::optional<std::uint16_t> ExtractUdpGroSegmentSize(const msghdr& header) noex
 }
 
 std::size_t AppendUdpDatagramsFromBuffer(const tailgate::net::Endpoint& source,
-                                         std::span<const std::uint8_t> payload,
+                                         tailgate::types::nettype::PacketBuffer payload,
                                          std::optional<std::uint16_t> groSegmentSize,
                                          std::size_t maxDatagramSize,
                                          std::vector<tailgate::types::nettype::UdpDatagram>& out)
 {
-    if (!groSegmentSize || *groSegmentSize == 0 || payload.size() <= *groSegmentSize)
+    const std::size_t size = payload.Size();
+    if (!groSegmentSize || *groSegmentSize == 0 || size <= *groSegmentSize)
     {
-        const std::size_t clipped = std::min(payload.size(), maxDatagramSize);
         out.push_back(tailgate::types::nettype::UdpDatagram{
             .Source = source,
-            .Payload = std::vector<std::uint8_t>(payload.begin(), payload.begin() + clipped),
+            .Payload = payload.Head(std::min(size, maxDatagramSize)),
         });
         return 1;
     }
     const std::size_t segmentSize = *groSegmentSize;
     std::size_t emitted = 0;
-    for (std::size_t offset = 0; offset < payload.size(); offset += segmentSize)
+    for (std::size_t offset = 0; offset < size; offset += segmentSize)
     {
-        const std::size_t chunkLength =
-            std::min({segmentSize, payload.size() - offset, maxDatagramSize});
+        const std::size_t chunkLength = std::min({segmentSize, size - offset, maxDatagramSize});
         out.push_back(tailgate::types::nettype::UdpDatagram{
             .Source = source,
-            .Payload = std::vector<std::uint8_t>(payload.begin() + offset,
-                                                 payload.begin() + offset + chunkLength),
+            .Payload = payload.View(offset, chunkLength),
         });
         ++emitted;
     }

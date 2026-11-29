@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <tailgate/crypto/Random.h>
@@ -35,9 +36,9 @@ public:
     [[nodiscard]] static TransactionId Generate(tailgate::crypto::Random& random);
     [[nodiscard]] std::vector<std::uint8_t> BuildBindingRequest() const;
     [[nodiscard]] std::optional<MappedEndpoint>
-    ParseMappedEndpoint(const std::vector<std::uint8_t>& response) const;
+    ParseMappedEndpoint(std::span<const std::uint8_t> response) const;
     [[nodiscard]] std::optional<tailgate::net::Endpoint>
-    ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response) const;
+    ParseMappedIpv4Endpoint(std::span<const std::uint8_t> response) const;
 
     [[nodiscard]] constexpr auto begin() const noexcept
     {

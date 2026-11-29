@@ -5,7 +5,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <span>
 #include <vector>
+
+#include <tailgate/types/nettype/PacketBuffer.h>
 
 #include <tailgate/crypto/Crypto.h>
 #include <tailgate/disco/Disco.h>
@@ -52,7 +55,7 @@ struct DiscoPong
 struct AuthenticatedPacket
 {
     tailgate::crypto::Bytes32 Peer{};
-    std::vector<std::uint8_t> Bytes;
+    tailgate::types::nettype::PacketBuffer Bytes;
 };
 
 struct ClientProcessResult
@@ -87,9 +90,9 @@ public:
     [[nodiscard]] tailgate::disco::Disco& Disco();
     [[nodiscard]] const std::string& ExitNode() const noexcept;
 
-    [[nodiscard]] std::vector<std::uint8_t> Encapsulate(const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] std::vector<std::uint8_t> Encapsulate(std::span<const std::uint8_t> packet);
     [[nodiscard]] std::vector<std::uint8_t> EncapsulateTo(const tailgate::crypto::Bytes32& peer,
-                                                          const std::vector<std::uint8_t>& packet);
+                                                          std::span<const std::uint8_t> packet);
     [[nodiscard]] ClientProcessResult Process(const Frame& frame);
     [[nodiscard]] std::vector<std::uint8_t> UpdateTimers();
     // Inactive clients produce no transport bytes, including during reconnect setup.

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <initializer_list>
+#include <span>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,12 +45,20 @@ public:
     [[nodiscard]] static std::vector<std::uint8_t> Build(std::uint32_t source,
                                                          std::uint32_t destination,
                                                          std::uint8_t protocol,
-                                                         const std::vector<std::uint8_t>& payload);
+                                                         std::span<const std::uint8_t> payload);
+    [[nodiscard]] static std::vector<std::uint8_t> Build(std::uint32_t source,
+                                                         std::uint32_t destination,
+                                                         std::uint8_t protocol,
+                                                         std::initializer_list<std::uint8_t> payload)
+    {
+        const std::vector<std::uint8_t> bytes(payload);
+        return Build(source, destination, protocol, bytes);
+    }
     [[nodiscard]] static std::optional<std::uint32_t>
-    Destination(const std::vector<std::uint8_t>& packet);
+    Destination(std::span<const std::uint8_t> packet);
     [[nodiscard]] static std::optional<std::uint32_t>
-    Source(const std::vector<std::uint8_t>& packet);
-    [[nodiscard]] static std::uint8_t Protocol(const std::vector<std::uint8_t>& packet);
+    Source(std::span<const std::uint8_t> packet);
+    [[nodiscard]] static std::uint8_t Protocol(std::span<const std::uint8_t> packet);
 };
 
 class Ipv4UdpDatagram
@@ -64,11 +74,20 @@ public:
                                                          std::uint32_t destination,
                                                          std::uint16_t sourcePort,
                                                          std::uint16_t destinationPort,
-                                                         const std::vector<std::uint8_t>& payload);
+                                                         std::span<const std::uint8_t> payload);
+    [[nodiscard]] static std::vector<std::uint8_t> Build(std::uint32_t source,
+                                                         std::uint32_t destination,
+                                                         std::uint16_t sourcePort,
+                                                         std::uint16_t destinationPort,
+                                                         std::initializer_list<std::uint8_t> payload)
+    {
+        const std::vector<std::uint8_t> bytes(payload);
+        return Build(source, destination, sourcePort, destinationPort, bytes);
+    }
     [[nodiscard]] static std::optional<Ipv4UdpDatagram>
-    Parse(const std::vector<std::uint8_t>& packet);
+    Parse(std::span<const std::uint8_t> packet);
     [[nodiscard]] static std::optional<std::vector<std::uint8_t>>
-    ExtractPayload(const std::vector<std::uint8_t>& packet,
+    ExtractPayload(std::span<const std::uint8_t> packet,
                    std::uint32_t source,
                    std::uint32_t destination,
                    std::uint16_t sourcePort,

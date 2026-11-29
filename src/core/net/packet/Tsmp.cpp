@@ -26,7 +26,7 @@ constexpr std::size_t PingPayloadSize = 1 + TsmpToken{}.size();
 constexpr std::size_t PongPayloadSize = PingPayloadSize + sizeof(std::uint16_t);
 constexpr std::uint8_t Ipv4MoreFragmentsOrOffsetMask = 0x3f;
 
-std::optional<std::size_t> PayloadOffset(const std::vector<std::uint8_t>& packet)
+std::optional<std::size_t> PayloadOffset(std::span<const std::uint8_t> packet)
 {
     if (packet.size() >= Ipv4MinimumHeaderSize && (packet[0] >> 4U) == 4 &&
         tailgate::net::packet::Ipv4Packet::Protocol(packet) == TsmpIpProtocol)
@@ -50,7 +50,7 @@ std::optional<std::size_t> PayloadOffset(const std::vector<std::uint8_t>& packet
 
 std::vector<std::uint8_t> BuildIpv6TsmpPacket(const std::uint8_t* source,
                                               const std::uint8_t* destination,
-                                              const std::vector<std::uint8_t>& payload)
+                                              std::span<const std::uint8_t> payload)
 {
     std::vector<std::uint8_t> packet(Ipv6HeaderSize + payload.size());
     packet[0] = Ipv6VersionTrafficClass;
@@ -94,7 +94,7 @@ TsmpPacket::BuildPing(std::span<const std::uint8_t> source,
 }
 
 std::optional<std::vector<std::uint8_t>>
-TsmpPacket::BuildPong(const std::vector<std::uint8_t>& packet, std::uint16_t peerApiPort)
+TsmpPacket::BuildPong(std::span<const std::uint8_t> packet, std::uint16_t peerApiPort)
 {
     const std::optional<std::size_t> payloadOffset = PayloadOffset(packet);
     if (!payloadOffset || packet.size() < *payloadOffset + PingPayloadSize ||
@@ -126,7 +126,7 @@ TsmpPacket::BuildPong(const std::vector<std::uint8_t>& packet, std::uint16_t pee
         packet.data() + Ipv6DestinationOffset, packet.data() + Ipv6SourceOffset, payload);
 }
 
-std::optional<TsmpPong> TsmpPacket::ParsePong(const std::vector<std::uint8_t>& packet)
+std::optional<TsmpPong> TsmpPacket::ParsePong(std::span<const std::uint8_t> packet)
 {
     const std::optional<std::size_t> payloadOffset = PayloadOffset(packet);
     if (!payloadOffset || packet.size() < *payloadOffset + PingPayloadSize ||

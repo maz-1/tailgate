@@ -149,7 +149,7 @@ void ConnectionImpl::Maintain()
 }
 
 void ConnectionImpl::Send(const tailgate::derp::DerpClient::Key& destination,
-                          std::vector<std::uint8_t> packet,
+                          std::span<const std::uint8_t> packet,
                           tailgate::derp::DerpSendQueue::Priority priority)
 {
     if (!m_enabled)
@@ -159,7 +159,7 @@ void ConnectionImpl::Send(const tailgate::derp::DerpClient::Key& destination,
     const tailgate::derp::DerpSendQueue::PushResult pushed = m_outgoing.Push(
         tailgate::derp::DerpSendQueue::Packet{
             .Destination = destination,
-            .Payload = std::move(packet),
+            .Payload = std::vector<std::uint8_t>(packet.begin(), packet.end()),
         },
         priority);
     if (!pushed.Accepted)

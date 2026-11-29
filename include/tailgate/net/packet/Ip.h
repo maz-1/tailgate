@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <initializer_list>
 #include <span>
 #include <vector>
 
@@ -42,9 +43,18 @@ public:
                                                          const IpAddress& destination,
                                                          std::uint16_t sourcePort,
                                                          std::uint16_t destinationPort,
-                                                         const std::vector<std::uint8_t>& payload);
+                                                         std::span<const std::uint8_t> payload);
+    [[nodiscard]] static std::vector<std::uint8_t> Build(const IpAddress& source,
+                                                         const IpAddress& destination,
+                                                         std::uint16_t sourcePort,
+                                                         std::uint16_t destinationPort,
+                                                         std::initializer_list<std::uint8_t> payload)
+    {
+        const std::vector<std::uint8_t> bytes(payload);
+        return Build(source, destination, sourcePort, destinationPort, bytes);
+    }
     [[nodiscard]] static std::optional<Ipv6UdpDatagram>
-    Parse(const std::vector<std::uint8_t>& packet);
+    Parse(std::span<const std::uint8_t> packet);
 
     [[nodiscard]] const IpAddress& Source() const noexcept;
     [[nodiscard]] const IpAddress& Destination() const noexcept;

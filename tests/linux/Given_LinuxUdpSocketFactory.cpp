@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <netinet/in.h>
@@ -74,7 +75,8 @@ TEST(Given_LinuxUdpSocketFactory, When_ShortDatagramArrives_Then_ReturnedStorage
 
     EXPECT_EQ(result.Result, tailgate::types::nettype::SocketIoResult::Complete);
     EXPECT_EQ(result.Datagram.Payload, payload);
-    EXPECT_EQ(result.Datagram.Payload.capacity(), payload.size());
+    EXPECT_EQ(result.Datagram.Payload.Size(), payload.size());
+    EXPECT_GE(result.Datagram.Payload.Capacity(), payload.size());
     EXPECT_EQ(result.Datagram.Source, sender->LocalEndpoint());
 }
 
@@ -199,7 +201,8 @@ TEST(Given_LinuxUdpSocketFactory, When_DestinationIsUnavailable_Then_TypedResult
     ASSERT_NE(socket, nullptr);
 
     const tailgate::types::nettype::SocketIoResult result =
-        socket->TrySendTo(tailgate::net::Endpoint(Broadcast, TestDestinationPort), {1, 2, 3});
+        socket->TrySendTo(tailgate::net::Endpoint(Broadcast, TestDestinationPort),
+                      std::vector<std::uint8_t>{1, 2, 3});
 
     EXPECT_EQ(result, tailgate::types::nettype::SocketIoResult::Unavailable);
 }
@@ -312,7 +315,7 @@ TEST(Given_LinuxUdpSocketFactory,
     const std::vector<std::uint8_t> coalesced{1, 2, 3, 4, 10, 20, 30, 40, 99};
     std::vector<tailgate::types::nettype::UdpDatagram> split;
     const std::size_t emitted = tailgate::linux_frontend::impl::AppendUdpDatagramsFromBuffer(
-        source, coalesced, std::uint16_t{4}, MaximumDatagramSize, split);
+        source, tailgate::types::nettype::PacketBuffer::CopyFrom(coalesced), std::uint16_t{4}, MaximumDatagramSize, split);
     ASSERT_EQ(emitted, 3U);
     ASSERT_EQ(split.size(), 3U);
     EXPECT_EQ(split[0].Payload, (std::vector<std::uint8_t>{1, 2, 3, 4}));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <optional>
 #include <vector>
 
@@ -22,7 +23,7 @@ class TailnetDnsResponse final
 public:
     [[nodiscard]] static std::optional<std::vector<std::uint8_t>>
     Build(const tailgate::types::netmap::NetworkConfig& config,
-          const std::vector<std::uint8_t>& request);
+          std::span<const std::uint8_t> request);
 };
 
 } // namespace tailgate::net::dns

@@ -66,7 +66,7 @@ TEST(Given_PacketDispatch, When_LocalServicesProducePackets_Then_EachReachesItsD
         {.Peer = std::nullopt, .Bytes = {3}, .ForwardFromHost = true},
     };
     tailgate::ipn::ipnlocal::PacketDispatch dispatch(services);
-    std::vector<std::uint8_t> host;
+    tailgate::types::nettype::PacketBuffer host;
     std::vector<std::uint8_t> network;
     std::vector<std::uint8_t> peerBytes;
     tailgate::crypto::Bytes32 selectedPeer{};
@@ -80,13 +80,13 @@ TEST(Given_PacketDispatch, When_LocalServicesProducePackets_Then_EachReachesItsD
         .Network =
             [&](const auto& bytes)
         {
-            network = bytes;
+            network.assign(bytes.begin(), bytes.end());
         },
         .Peer =
             [&](const auto& key, const auto& bytes)
         {
             selectedPeer = key;
-            peerBytes = bytes;
+            peerBytes.assign(bytes.begin(), bytes.end());
         },
     };
 

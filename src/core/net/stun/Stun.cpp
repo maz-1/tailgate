@@ -39,13 +39,13 @@ void Write32(std::vector<std::uint8_t>& output, std::uint32_t value)
     output.push_back(static_cast<std::uint8_t>(value));
 }
 
-std::uint16_t Read16(const std::vector<std::uint8_t>& input, std::size_t offset)
+std::uint16_t Read16(std::span<const std::uint8_t> input, std::size_t offset)
 {
     return static_cast<std::uint16_t>((static_cast<std::uint16_t>(input[offset]) << 8U) |
                                       input[offset + 1]);
 }
 
-std::uint32_t Read32(const std::vector<std::uint8_t>& input, std::size_t offset)
+std::uint32_t Read32(std::span<const std::uint8_t> input, std::size_t offset)
 {
     return (static_cast<std::uint32_t>(input[offset]) << 24U) |
            (static_cast<std::uint32_t>(input[offset + 1]) << 16U) |
@@ -105,7 +105,7 @@ std::string MappedEndpoint::ToString() const
 }
 
 std::optional<MappedEndpoint>
-TransactionId::ParseMappedEndpoint(const std::vector<std::uint8_t>& response) const
+TransactionId::ParseMappedEndpoint(std::span<const std::uint8_t> response) const
 {
     if (response.size() < HeaderSize || Read16(response, 0) != BindingSuccessResponse ||
         Read32(response, 4) != MagicCookie || !std::equal(begin(), end(), response.begin() + 8))
@@ -164,7 +164,7 @@ TransactionId::ParseMappedEndpoint(const std::vector<std::uint8_t>& response) co
 }
 
 std::optional<tailgate::net::Endpoint>
-TransactionId::ParseMappedIpv4Endpoint(const std::vector<std::uint8_t>& response) const
+TransactionId::ParseMappedIpv4Endpoint(std::span<const std::uint8_t> response) const
 {
     const auto mapped = ParseMappedEndpoint(response);
     if (!mapped || mapped->Address.Family() != AddressFamily::Ipv4)

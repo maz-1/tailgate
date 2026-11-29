@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <span>
 #include <vector>
 
 #include <tailgate/base/ByteStream.h>
@@ -426,7 +427,7 @@ public:
     [[nodiscard]] static std::vector<std::uint8_t> EncodeRejection(const Rejection& rejection);
     [[nodiscard]] static Rejection DecodeRejection(const std::vector<std::uint8_t>& payload);
     [[nodiscard]] static std::vector<std::uint8_t> EncodePeerPacket(const PeerPacket& packet);
-    [[nodiscard]] static PeerPacket DecodePeerPacket(const std::vector<std::uint8_t>& payload);
+    [[nodiscard]] static PeerPacket DecodePeerPacket(std::span<const std::uint8_t> payload);
     [[nodiscard]] static std::vector<std::uint8_t> EncodePeerEndpoint(const PeerEndpoint& endpoint);
     [[nodiscard]] static PeerEndpoint DecodePeerEndpoint(const std::vector<std::uint8_t>& payload);
     [[nodiscard]] static std::vector<std::uint8_t>

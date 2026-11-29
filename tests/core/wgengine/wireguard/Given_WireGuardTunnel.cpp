@@ -26,7 +26,7 @@ bool EstablishSession(WireGuardTunnel& initiator,
 struct RestartExchangeResult
 {
     bool SessionEstablished = false;
-    std::vector<std::uint8_t> Plaintext;
+    tailgate::types::nettype::PacketBuffer Plaintext;
 };
 
 RestartExchangeResult ExchangeAfterRestart(const WireGuardTunnel::Key& initiatorPrivateKey,

@@ -14,13 +14,13 @@ void PacketDispatch::SetNetworkConfig(const types::netmap::NetworkConfig& config
     m_services.SetNetworkConfig(config);
 }
 
-bool PacketDispatch::HandleHostPacket(const std::vector<std::uint8_t>& packet)
+bool PacketDispatch::HandleHostPacket(std::span<const std::uint8_t> packet)
 {
     return m_services.HandleHostPacket(packet);
 }
 
 bool PacketDispatch::HandlePeerPacket(const crypto::Bytes32& peer,
-                                      const std::vector<std::uint8_t>& packet)
+                                      std::span<const std::uint8_t> packet)
 {
     return m_services.HandlePeerPacket(peer, packet);
 }
@@ -40,7 +40,7 @@ void PacketDispatch::Poll(std::size_t maximumPackets, const PacketDelivery& deli
         }
         else
         {
-            if (!delivery.Host(std::move(packet.Bytes)))
+            if (!delivery.Host(tailgate::types::nettype::PacketBuffer::CopyFrom(packet.Bytes)))
             {
                 break;
             }

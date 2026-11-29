@@ -165,7 +165,7 @@ std::vector<std::uint8_t> Ipv6UdpDatagram::Build(const IpAddress& source,
                                                  const IpAddress& destination,
                                                  std::uint16_t sourcePort,
                                                  std::uint16_t destinationPort,
-                                                 const std::vector<std::uint8_t>& payload)
+                                                 std::span<const std::uint8_t> payload)
 {
     if (source.Family() != AddressFamily::Ipv6 || destination.Family() != AddressFamily::Ipv6)
     {
@@ -200,7 +200,7 @@ std::vector<std::uint8_t> Ipv6UdpDatagram::Build(const IpAddress& source,
     return packet;
 }
 
-std::optional<Ipv6UdpDatagram> Ipv6UdpDatagram::Parse(const std::vector<std::uint8_t>& packet)
+std::optional<Ipv6UdpDatagram> Ipv6UdpDatagram::Parse(std::span<const std::uint8_t> packet)
 {
     const auto envelope = ParseIpEnvelope(packet);
     if (!envelope || envelope->Source.Family() != AddressFamily::Ipv6 ||

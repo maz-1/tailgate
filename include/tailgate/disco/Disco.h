@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <optional>
 #include <vector>
 
@@ -55,8 +56,8 @@ public:
     [[nodiscard]] std::vector<std::uint8_t>
     BuildCallMeMaybe(const tailgate::crypto::Bytes32& recipient,
                      const std::vector<tailgate::net::Endpoint>& endpoints) const;
-    [[nodiscard]] std::optional<Message> Parse(const std::vector<std::uint8_t>& packet) const;
-    [[nodiscard]] static bool IsDiscoPacket(const std::vector<std::uint8_t>& packet);
+    [[nodiscard]] std::optional<Message> Parse(std::span<const std::uint8_t> packet) const;
+    [[nodiscard]] static bool IsDiscoPacket(std::span<const std::uint8_t> packet);
 
 private:
     [[nodiscard]] std::vector<std::uint8_t> Seal(const tailgate::crypto::Bytes32& recipient,

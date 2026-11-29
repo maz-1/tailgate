@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <tailgate/base/EventLoop.h>
@@ -34,18 +35,18 @@ public:
 
     [[nodiscard]] std::optional<tailgate::types::nettype::SocketIoResult>
     TrySendProbe(const tailgate::net::Endpoint& destination,
-                 const std::vector<std::uint8_t>& payload) override;
+                 std::span<const std::uint8_t> payload) override;
     void ProbePeer(const tailgate::crypto::Bytes32& peer,
-                   const std::vector<std::uint8_t>& payload) override;
+                   std::span<const std::uint8_t> payload) override;
     [[nodiscard]] std::optional<tailgate::types::nettype::SocketIoResult>
     TrySendDirect(const tailgate::crypto::Bytes32& peer,
                   const tailgate::net::Endpoint& destination,
-                  const std::vector<std::uint8_t>& payload) override;
+                  std::span<const std::uint8_t> payload) override;
     [[nodiscard]] DirectSendResult SendDirect(const tailgate::crypto::Bytes32& peer,
                                               const tailgate::net::Endpoint& destination,
-                                              const std::vector<std::uint8_t>& payload) override;
+                                              std::span<const std::uint8_t> payload) override;
     [[nodiscard]] DirectSendResult Send(const tailgate::crypto::Bytes32& peer,
-                                        const std::vector<std::uint8_t>& payload,
+                                        std::span<const std::uint8_t> payload,
                                         bool expectResponse) override;
     [[nodiscard]] bool HasDirectPath(const tailgate::crypto::Bytes32& peer) const noexcept override;
     [[nodiscard]] std::optional<tailgate::net::Endpoint>
@@ -84,7 +85,7 @@ private:
 
     [[nodiscard]] bool Queue(PeerState& peer,
                              const tailgate::net::Endpoint& destination,
-                             const std::vector<std::uint8_t>& payload);
+                             std::span<const std::uint8_t> payload);
     [[nodiscard]] tailgate::types::nettype::SocketIoResult FlushPeer(PeerState& peer);
     [[nodiscard]] EventStatus FlushPending();
     void UpdateWriteInterest();

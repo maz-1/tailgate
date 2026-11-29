@@ -2,6 +2,7 @@
 #include <chrono>
 #include <memory>
 #include <system_error>
+#include <span>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -61,7 +62,7 @@ protected:
         return Session().Wait(8, 16, 4096);
     }
 
-    void Respond(const std::vector<std::uint8_t>& request, const net::Endpoint& source)
+    void Respond(std::span<const std::uint8_t> request, const net::Endpoint& source)
     {
         // XOR-MAPPED-ADDRESS for 192.0.2.10:41641, with the request's transaction ID.
         std::vector<std::uint8_t> response{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42,
@@ -95,7 +96,7 @@ TEST_F(Given_WgengineEndpointDiscovery, When_StunAndDerpArriveTogether_Then_Deli
     const derp::DerpClient::Packet packet{.Source = {}, .Payload = {1, 2, 3}};
     (void)Session().AddDerpConnection(
         1, std::make_unique<tests::fakes::derp::FakeConnection>(DerpToken, packet));
-    Socket().OnSend = [&](const net::Endpoint&, const std::vector<std::uint8_t>& request)
+    Socket().OnSend = [&](const net::Endpoint&, std::span<const std::uint8_t> request)
     {
         Respond(request, Server);
     };
@@ -116,7 +117,7 @@ TEST_F(Given_WgengineEndpointDiscovery, When_StunAndDerpArriveTogether_Then_Deli
 
 TEST_F(Given_WgengineEndpointDiscovery, When_ResponseHasWrongSource_Then_DiscoveryRemainsPending)
 {
-    Socket().OnSend = [&](const net::Endpoint&, const std::vector<std::uint8_t>& request)
+    Socket().OnSend = [&](const net::Endpoint&, std::span<const std::uint8_t> request)
     {
         Respond(request, net::Endpoint::Parse("192.0.2.21:3478"));
     };
@@ -243,7 +244,7 @@ TEST_F(Given_WgengineEndpointDiscovery, When_SocketIsClosed_Then_CompletesWithou
 TEST_F(Given_WgengineEndpointDiscovery,
        When_ProbeSendThrows_Then_ReturnsFailureWithoutRetiringSession)
 {
-    Socket().OnSend = [](const net::Endpoint&, const std::vector<std::uint8_t>&)
+    Socket().OnSend = [](const net::Endpoint&, std::span<const std::uint8_t>)
     {
         throw std::system_error(std::make_error_code(std::errc::network_unreachable));
     };

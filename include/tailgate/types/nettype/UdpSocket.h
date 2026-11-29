@@ -10,6 +10,7 @@
 
 #include <tailgate/base/EventLoop.h>
 #include <tailgate/net/Endpoint.h>
+#include <tailgate/types/nettype/PacketBuffer.h>
 
 namespace tailgate::types::nettype
 {
@@ -25,7 +26,8 @@ enum class SocketIoResult
 struct UdpDatagram
 {
     tailgate::net::Endpoint Source;
-    std::vector<std::uint8_t> Payload;
+    // Pooled storage shared with the receive buffer, so a datagram costs no copy or allocation.
+    PacketBuffer Payload;
 };
 
 struct UdpReceiveResult
@@ -46,7 +48,7 @@ public:
     virtual ~UdpSocket();
 
     [[nodiscard]] virtual SocketIoResult TrySendTo(const tailgate::net::Endpoint& destination,
-                                                   const std::vector<std::uint8_t>& payload) = 0;
+                                                   std::span<const std::uint8_t> payload) = 0;
     [[nodiscard]] virtual UdpReceiveResult TryReceive(std::size_t maximumSize) = 0;
     [[nodiscard]] virtual std::size_t
     TryReceiveBatch(std::size_t maximumDatagrams,

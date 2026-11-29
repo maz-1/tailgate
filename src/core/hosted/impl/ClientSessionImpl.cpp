@@ -52,7 +52,7 @@ ClientSessionImpl::ProcessPacketDevice(std::size_t maximumPackets, std::size_t m
         {
             continue;
         }
-        std::vector<std::uint8_t> remote = m_client.Encapsulate(packet.Packet);
+        std::vector<std::uint8_t> remote = m_client.Encapsulate(packet.Packet.Bytes());
         result.RemoteOutput.insert(result.RemoteOutput.end(), remote.begin(), remote.end());
     }
     PollLocalServices(result);
@@ -82,7 +82,7 @@ ClientSessionImpl::ProcessFrame(const tailgate::hosted::Frame& frame)
             continue;
         }
         const tailgate::hosted::PacketDeviceStatus written =
-            WritePacketDevice(std::move(packet.Bytes));
+            WritePacketDevice(packet.Bytes);
         if (written != tailgate::hosted::PacketDeviceStatus::Ready)
         {
             result.DeviceStatus = written;
@@ -146,7 +146,7 @@ bool ClientSessionImpl::QueuePacket(std::vector<std::uint8_t> packet)
 }
 
 tailgate::hosted::PacketDeviceStatus
-ClientSessionImpl::WritePacketDevice(std::vector<std::uint8_t> packet)
+ClientSessionImpl::WritePacketDevice(std::span<const std::uint8_t> packet)
 {
     if (!m_open)
     {
@@ -154,8 +154,9 @@ ClientSessionImpl::WritePacketDevice(std::vector<std::uint8_t> packet)
     }
     if (!m_pendingPackets.empty())
     {
-        return QueuePacket(std::move(packet)) ? tailgate::hosted::PacketDeviceStatus::Ready
-                                              : tailgate::hosted::PacketDeviceStatus::Dropped;
+        return QueuePacket(std::vector<std::uint8_t>(packet.begin(), packet.end()))
+                   ? tailgate::hosted::PacketDeviceStatus::Ready
+                   : tailgate::hosted::PacketDeviceStatus::Dropped;
     }
     const tailgate::wgengine::tstun::DeviceIoResult written = m_device.TryWrite(packet);
     if (written == tailgate::wgengine::tstun::DeviceIoResult::Closed)
@@ -164,8 +165,9 @@ ClientSessionImpl::WritePacketDevice(std::vector<std::uint8_t> packet)
     }
     if (written == tailgate::wgengine::tstun::DeviceIoResult::WouldBlock)
     {
-        return QueuePacket(std::move(packet)) ? tailgate::hosted::PacketDeviceStatus::Ready
-                                              : tailgate::hosted::PacketDeviceStatus::Dropped;
+        return QueuePacket(std::vector<std::uint8_t>(packet.begin(), packet.end()))
+                   ? tailgate::hosted::PacketDeviceStatus::Ready
+                   : tailgate::hosted::PacketDeviceStatus::Dropped;
     }
     return tailgate::hosted::PacketDeviceStatus::Ready;
 }
@@ -208,20 +210,20 @@ void ClientSessionImpl::PollLocalServices(ClientSessionProcessResult& result)
     m_dispatch.Poll(MaximumPacketsPerCycle,
                     ipn::ipnlocal::PacketDelivery{
                         .Host =
-                            [&](std::vector<std::uint8_t> bytes)
+                            [&](tailgate::types::nettype::PacketBuffer bytes)
                         {
-                            result.DeviceStatus = WritePacketDevice(std::move(bytes));
+                            result.DeviceStatus = WritePacketDevice(bytes.Bytes());
                             return result.DeviceStatus == PacketDeviceStatus::Ready;
                         },
                         .Network =
-                            [&](const std::vector<std::uint8_t>& bytes)
+                            [&](std::span<const std::uint8_t> bytes)
                         {
                             const auto encoded = m_client.Encapsulate(bytes);
                             result.RemoteOutput.insert(
                                 result.RemoteOutput.end(), encoded.begin(), encoded.end());
                         },
                         .Peer =
-                            [&](const crypto::Bytes32& peer, const std::vector<std::uint8_t>& bytes)
+                            [&](const crypto::Bytes32& peer, std::span<const std::uint8_t> bytes)
                         {
                             const auto encoded = m_client.EncapsulateTo(peer, bytes);
                             result.RemoteOutput.insert(

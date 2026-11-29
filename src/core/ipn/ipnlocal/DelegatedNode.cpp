@@ -149,13 +149,13 @@ void DelegatedNode::HandleOutbound(const hosted::PeerPacket& packet)
 }
 
 void DelegatedNode::Deliver(const crypto::Bytes32& peer,
-                            const std::vector<std::uint8_t>& payload,
+                            std::span<const std::uint8_t> payload,
                             bool discoPacket,
                             const std::optional<net::Endpoint>& source,
                             std::optional<hosted::DerpRoute> route)
 {
     const hosted::PeerPacket packet(peer,
-                                    payload,
+                                    std::vector<std::uint8_t>(payload.begin(), payload.end()),
                                     false,
                                     discoPacket,
                                     source ? source->Address().HostOrder() : 0,

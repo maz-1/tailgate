@@ -47,7 +47,7 @@ bool EngineImpl::OpenPacketDevice(const tailgate::wgengine::tstun::DeviceOptions
     return true;
 }
 
-PacketWriteResult EngineImpl::WritePacket(std::vector<std::uint8_t> packet)
+PacketWriteResult EngineImpl::WritePacket(std::span<const std::uint8_t> packet)
 {
     if (!m_deviceOpen)
     {
@@ -55,8 +55,7 @@ PacketWriteResult EngineImpl::WritePacket(std::vector<std::uint8_t> packet)
     }
     if (!m_pendingPackets.empty())
     {
-        return QueuePacket(std::move(packet)) ? PacketWriteResult::Queued
-                                              : PacketWriteResult::Dropped;
+        return QueuePacket(packet) ? PacketWriteResult::Queued : PacketWriteResult::Dropped;
     }
     const tailgate::wgengine::tstun::DeviceIoResult written = m_device.TryWrite(packet);
     if (written == tailgate::wgengine::tstun::DeviceIoResult::Complete)
@@ -67,7 +66,7 @@ PacketWriteResult EngineImpl::WritePacket(std::vector<std::uint8_t> packet)
     {
         return PacketWriteResult::Unavailable;
     }
-    return QueuePacket(std::move(packet)) ? PacketWriteResult::Queued : PacketWriteResult::Dropped;
+    return QueuePacket(packet) ? PacketWriteResult::Queued : PacketWriteResult::Dropped;
 }
 
 EngineWaitResult EngineImpl::Wait(std::size_t maximumEvents,
@@ -125,7 +124,7 @@ EngineWaitResult EngineImpl::Process(tailgate::base::EventWaitResult ready,
     return result;
 }
 
-bool EngineImpl::QueuePacket(std::vector<std::uint8_t> packet)
+bool EngineImpl::QueuePacket(std::span<const std::uint8_t> packet)
 {
     while (!m_pendingPackets.empty() && (m_pendingPackets.size() >= MaximumPendingPackets ||
                                          m_pendingBytes + packet.size() > MaximumPendingBytes))
@@ -140,7 +139,8 @@ bool EngineImpl::QueuePacket(std::vector<std::uint8_t> packet)
         return false;
     }
     m_pendingBytes += packet.size();
-    m_pendingPackets.push_back(std::move(packet));
+    // Only the would-block path materialises a copy; the steady state writes straight to the device.
+    m_pendingPackets.emplace_back(packet.begin(), packet.end());
     m_device.SetWriteInterest(true);
     return true;
 }

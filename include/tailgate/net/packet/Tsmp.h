@@ -44,8 +44,8 @@ public:
               std::span<const std::uint8_t> destination,
               const TsmpToken& token);
     [[nodiscard]] static std::optional<std::vector<std::uint8_t>>
-    BuildPong(const std::vector<std::uint8_t>& packet, std::uint16_t peerApiPort);
-    [[nodiscard]] static std::optional<TsmpPong> ParsePong(const std::vector<std::uint8_t>& packet);
+    BuildPong(std::span<const std::uint8_t> packet, std::uint16_t peerApiPort);
+    [[nodiscard]] static std::optional<TsmpPong> ParsePong(std::span<const std::uint8_t> packet);
 };
 
 } // namespace tailgate::net::packet

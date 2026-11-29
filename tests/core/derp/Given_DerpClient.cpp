@@ -217,7 +217,7 @@ TEST(Given_DerpClient, When_WriteWouldBlock_Then_FlushResumesPendingFrame)
     const std::vector<std::uint8_t> expected =
         Frame(SendPacketFrame, PacketPayload(destination, {1}));
 
-    client.Send(destination, {1});
+    client.Send(destination, std::vector<std::uint8_t>{1});
     const bool pendingBeforeFlush = client.HasPendingOutput();
     client.Flush();
 

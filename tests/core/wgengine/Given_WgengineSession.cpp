@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -206,7 +207,7 @@ TEST(Given_WgengineSession, When_StunServerResponds_Then_PortableEndpointIsRetur
     ASSERT_EQ(socketFactory->States.size(), 1U);
     auto* socketState = socketFactory->States.front().get();
     socketState->OnSend =
-        [&](const tailgate::net::Endpoint&, const std::vector<std::uint8_t>& request)
+        [&](const tailgate::net::Endpoint&, std::span<const std::uint8_t> request)
     {
         std::vector<std::uint8_t> response{
             0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42, 0x00, 0x00, 0x00,

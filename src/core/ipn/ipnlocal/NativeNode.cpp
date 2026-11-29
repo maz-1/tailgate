@@ -104,19 +104,19 @@ PacketDelivery NativeNode::Delivery()
 {
     return PacketDelivery{
         .Host =
-            [this](std::vector<std::uint8_t> packet)
+            [this](tailgate::types::nettype::PacketBuffer packet)
         {
-            const auto result = m_engine.WritePacket(std::move(packet));
+            const auto result = m_engine.WritePacket(packet.Bytes());
             return result == wgengine::PacketWriteResult::Written ||
                    result == wgengine::PacketWriteResult::Queued;
         },
         .Network =
-            [this](const std::vector<std::uint8_t>& packet)
+            [this](std::span<const std::uint8_t> packet)
         {
             m_session.SendPacket(packet);
         },
         .Peer =
-            [this](const crypto::Bytes32& peer, const std::vector<std::uint8_t>& packet)
+            [this](const crypto::Bytes32& peer, std::span<const std::uint8_t> packet)
         {
             m_session.SendPacketTo(peer, packet);
         },
@@ -380,7 +380,7 @@ const types::netmap::NetworkConfig& NativeNode::Network() const noexcept
 
 bool NativeNode::WriteHostPacket(std::vector<std::uint8_t> packet)
 {
-    return Delivery().Host(std::move(packet));
+    return Delivery().Host(tailgate::types::nettype::PacketBuffer::CopyFrom(packet));
 }
 
 void NativeNode::SetPeerApiPort(std::optional<std::uint16_t> port) noexcept

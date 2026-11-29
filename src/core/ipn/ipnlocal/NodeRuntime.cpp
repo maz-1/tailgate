@@ -32,7 +32,7 @@ void NodeRuntime::SetShieldsUp(bool enabled) noexcept
     m_filter.SetShieldsUp(enabled);
 }
 
-void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
+void NodeRuntime::HandleHostPacket(std::span<const std::uint8_t> packet,
                                    const PacketDelivery& delivery,
                                    std::vector<HostDnsQuery>* forwardedDns,
                                    base::TimeProvider::TimePoint now)
@@ -68,7 +68,7 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
                     return;
                 }
             }
-            (void)delivery.Host(std::move(*response));
+            (void)delivery.Host(tailgate::types::nettype::PacketBuffer::CopyFrom(*response));
         }
     };
 
@@ -108,31 +108,32 @@ void NodeRuntime::HandleHostPacket(const std::vector<std::uint8_t>& packet,
 }
 
 NodeReceiveResult NodeRuntime::HandlePeerPacket(const crypto::Bytes32& peer,
-                                                std::vector<std::uint8_t> packet,
+                                                tailgate::types::nettype::PacketBuffer packet,
                                                 base::TimeProvider::TimePoint now,
                                                 const PacketDelivery& delivery)
 {
     NodeReceiveResult result;
-    if (const auto pong = net::packet::TsmpPacket::ParsePong(packet))
+    const std::span<const std::uint8_t> bytes = packet.Bytes();
+    if (const auto pong = net::packet::TsmpPacket::ParsePong(bytes))
     {
         result.Ping = m_pings.CompleteTsmp(pong->Token(), pong->PeerApiPort(), now);
         return result;
     }
-    if ((result.Dns = m_dns.CompletePacket(packet)))
+    if ((result.Dns = m_dns.CompletePacket(bytes)))
     {
         return result;
     }
-    if (m_filter.CheckInbound(packet, now) == FilterVerdict::Drop)
+    if (m_filter.CheckInbound(bytes, now) == FilterVerdict::Drop)
     {
         return result;
     }
-    if (m_dispatch.HandlePeerPacket(peer, packet))
+    if (m_dispatch.HandlePeerPacket(peer, bytes))
     {
         return result;
     }
     if (m_peerApiPort)
     {
-        if (const auto pong = net::packet::TsmpPacket::BuildPong(packet, *m_peerApiPort))
+        if (const auto pong = net::packet::TsmpPacket::BuildPong(bytes, *m_peerApiPort))
         {
             delivery.Peer(peer, *pong);
             return result;

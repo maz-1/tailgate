@@ -25,7 +25,7 @@ public:
 
     [[nodiscard]] bool
     OpenPacketDevice(const tailgate::wgengine::tstun::DeviceOptions& options) override;
-    [[nodiscard]] PacketWriteResult WritePacket(std::vector<std::uint8_t> packet) override;
+    [[nodiscard]] PacketWriteResult WritePacket(std::span<const std::uint8_t> packet) override;
 
     [[nodiscard]] EngineWaitResult Wait(std::size_t maximumEvents,
                                         std::size_t maximumDatagramsPerSocket,
@@ -38,7 +38,7 @@ public:
     [[nodiscard]] bool PacketDeviceOpen() const noexcept override;
 
 private:
-    [[nodiscard]] bool QueuePacket(std::vector<std::uint8_t> packet);
+    [[nodiscard]] bool QueuePacket(std::span<const std::uint8_t> packet);
     [[nodiscard]] tailgate::wgengine::tstun::DeviceIoResult FlushPackets();
     [[nodiscard]] bool ProcessDevice(const tailgate::base::Event& event,
                                      std::size_t maximumPackets,

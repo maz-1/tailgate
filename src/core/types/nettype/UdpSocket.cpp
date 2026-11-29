@@ -37,8 +37,7 @@ std::size_t UdpSocket::TrySendBatch(std::span<const UdpOutboundDatagram> datagra
     std::size_t sentCount = 0;
     for (const UdpOutboundDatagram& datagram : datagrams)
     {
-        std::vector<std::uint8_t> copy(datagram.Payload.begin(), datagram.Payload.end());
-        const SocketIoResult result = TrySendTo(datagram.Destination, copy);
+        const SocketIoResult result = TrySendTo(datagram.Destination, datagram.Payload);
         if (result != SocketIoResult::Complete)
         {
             lastResult = result;

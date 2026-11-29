@@ -384,7 +384,7 @@ std::vector<std::uint8_t> ProtocolCodec::EncodePeerPacket(const PeerPacket& pack
     return result;
 }
 
-PeerPacket ProtocolCodec::DecodePeerPacket(const std::vector<std::uint8_t>& payload)
+PeerPacket ProtocolCodec::DecodePeerPacket(std::span<const std::uint8_t> payload)
 {
     constexpr std::uint8_t ControlFlag = 1U << 0U;
     constexpr std::uint8_t DiscoFlag = 1U << 1U;

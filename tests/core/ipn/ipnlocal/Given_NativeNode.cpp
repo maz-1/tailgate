@@ -568,7 +568,7 @@ TEST_F(Given_NativeNode, When_ReboundStunResponds_Then_PublishesNewMappingWhileS
     const auto rebound = Wait();
     ASSERT_EQ(sockets.States.size(), 2U);
     auto& socket = *sockets.States.back();
-    socket.OnSend = [&](const net::Endpoint&, const std::vector<std::uint8_t>& request)
+    socket.OnSend = [&](const net::Endpoint&, std::span<const std::uint8_t> request)
     {
         std::vector<std::uint8_t> response{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42,
                                            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

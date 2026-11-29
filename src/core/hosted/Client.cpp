@@ -103,7 +103,7 @@ public:
     }
 
     [[nodiscard]] std::vector<std::uint8_t> EncapsulateTo(const tailgate::crypto::Bytes32& peer,
-                                                          const std::vector<std::uint8_t>& packet)
+                                                          std::span<const std::uint8_t> packet)
     {
         std::vector<std::uint8_t> output;
         if (Active)
@@ -113,7 +113,7 @@ public:
         return output;
     }
 
-    [[nodiscard]] std::vector<std::uint8_t> Encapsulate(const std::vector<std::uint8_t>& packet)
+    [[nodiscard]] std::vector<std::uint8_t> Encapsulate(std::span<const std::uint8_t> packet)
     {
         std::vector<std::uint8_t> output;
         if (Active)
@@ -244,17 +244,20 @@ public:
                 received.Source, packet, EndpointProof::WireGuardPacket, result.RemoteOutput);
         }
         AppendTransportPackets(result.RemoteOutput, std::move(received.Outbound));
-        for (auto& plaintext : received.Plaintext)
+        if (received.Plaintext.Valid())
         {
             if (const std::optional<std::vector<std::uint8_t>> pong =
-                    tailgate::net::packet::TsmpPacket::BuildPong(plaintext, 0))
+                    tailgate::net::packet::TsmpPacket::BuildPong(received.Plaintext.Bytes(), 0))
             {
                 Logger.LogDebug("answering TSMP ping from peer={}",
                                 tailgate::crypto::BytesToHex(packet.Peer().data(), 8));
                 AppendTransportPackets(result.RemoteOutput, Protocol.Router().Send(*pong));
-                continue;
             }
-            result.LocalPackets.push_back({.Peer = received.Source, .Bytes = std::move(plaintext)});
+            else
+            {
+                result.LocalPackets.push_back(
+                    {.Peer = received.Source, .Bytes = std::move(received.Plaintext)});
+            }
         }
     }
 
@@ -491,13 +494,13 @@ const std::string& Client::ExitNode() const noexcept
     return m_impl->Config.ExitNode;
 }
 
-std::vector<std::uint8_t> Client::Encapsulate(const std::vector<std::uint8_t>& packet)
+std::vector<std::uint8_t> Client::Encapsulate(std::span<const std::uint8_t> packet)
 {
     return m_impl->Encapsulate(packet);
 }
 
 std::vector<std::uint8_t> Client::EncapsulateTo(const tailgate::crypto::Bytes32& peer,
-                                                const std::vector<std::uint8_t>& packet)
+                                                std::span<const std::uint8_t> packet)
 {
     return m_impl->EncapsulateTo(peer, packet);
 }

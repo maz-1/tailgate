@@ -33,7 +33,7 @@ public:
     [[nodiscard]] ClientSessionProcessResult PollLocalServices() override;
     [[nodiscard]] std::optional<base::TimeProvider::TimePoint> NextDeadline() const override;
     [[nodiscard]] tailgate::hosted::PacketDeviceStatus
-    WritePacketDevice(std::vector<std::uint8_t> packet) override;
+    WritePacketDevice(std::span<const std::uint8_t> packet) override;
     [[nodiscard]] tailgate::hosted::PacketDeviceStatus FlushPacketDevice() override;
     void ClosePacketDevice() noexcept override;
 

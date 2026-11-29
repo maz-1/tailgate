@@ -8,6 +8,8 @@
 #include <span>
 #include <vector>
 
+#include <tailgate/types/nettype/PacketBuffer.h>
+
 namespace tailgate::wgengine::wireguard
 {
 
@@ -27,7 +29,8 @@ public:
     struct ReceivedPacket
     {
         PeerId Peer;
-        std::vector<std::uint8_t> Plaintext;
+        // Decrypted in place inside the received frame, so no copy and no allocation.
+        tailgate::types::nettype::PacketBuffer Plaintext;
         std::vector<std::uint8_t> Reply;
         bool SessionEstablished;
     };
@@ -53,18 +56,18 @@ public:
     // Checks framing only. ProcessPacket must still authenticate the message.
     [[nodiscard]] static bool IsPacket(std::span<const std::uint8_t> packet) noexcept;
     [[nodiscard]] std::optional<ReceivedPacket>
-    ProcessPacket(PeerId peer, const std::vector<std::uint8_t>& packet);
+    ProcessPacket(PeerId peer, std::span<const std::uint8_t> packet);
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(PeerId peer,
-                  const std::vector<std::uint8_t>& packet,
+                  std::span<const std::uint8_t> packet,
                   std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::optional<ReceivedPacket>
-    ProcessPacket(const std::vector<std::uint8_t>& packet);
+    ProcessPacket(std::span<const std::uint8_t> packet);
     [[nodiscard]] std::optional<ReceivedPacket>
-    ProcessPacket(const std::vector<std::uint8_t>& packet,
+    ProcessPacket(std::span<const std::uint8_t> packet,
                   std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::vector<std::uint8_t> Encrypt(PeerId peer,
-                                                    const std::vector<std::uint8_t>& plaintext);
+                                                    std::span<const std::uint8_t> plaintext);
     [[nodiscard]] TimerAction UpdateTimers(PeerId peer);
     [[nodiscard]] bool HasSession(PeerId peer) const;
 

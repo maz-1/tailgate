@@ -144,7 +144,7 @@ void DerpClient::Connect(const std::string& hostname, std::stop_token cancellati
     Log(LogLevel::Info, "derp", "authenticated with " + hostname);
 }
 
-void DerpClient::Send(const Key& destination, const std::vector<std::uint8_t>& packet)
+void DerpClient::Send(const Key& destination, std::span<const std::uint8_t> packet)
 {
     WriteFrame(SendPacketFrame, packet, destination);
 }

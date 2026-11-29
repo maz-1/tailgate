@@ -134,7 +134,7 @@ public:
     }
 #endif
 
-    Peer* FindRoute(const std::vector<std::uint8_t>& packet)
+    Peer* FindRoute(std::span<const std::uint8_t> packet)
     {
         const std::optional<std::uint32_t> destination =
             tailgate::net::packet::Ipv4Packet::Destination(packet);
@@ -238,14 +238,18 @@ public:
         return result;
     }
 
-    std::vector<TransportPacket> Send(Peer& peer, const std::vector<std::uint8_t>& plaintext)
+    void Send(Peer& peer, std::span<const std::uint8_t> plaintext, std::vector<TransportPacket>& out)
     {
         if (Tunnel.HasSession(peer.TunnelPeer))
         {
-            return {Wrap(peer, Tunnel.Encrypt(peer.TunnelPeer, plaintext), false)};
+            out.push_back(Wrap(peer, Tunnel.Encrypt(peer.TunnelPeer, plaintext), false));
+            return;
         }
-        Queue(peer, plaintext);
-        return Start(peer);
+        Queue(peer, std::vector<std::uint8_t>(plaintext.begin(), plaintext.end()));
+        std::vector<TransportPacket> started = Start(peer);
+        out.insert(out.end(),
+                   std::make_move_iterator(started.begin()),
+                   std::make_move_iterator(started.end()));
     }
 
     std::vector<TransportPacket> Start(Peer& peer, bool forceInitiation = false)
@@ -286,9 +290,9 @@ public:
                                    std::make_move_iterator(pending.begin()),
                                    std::make_move_iterator(pending.end()));
         }
-        if (!received.Plaintext.empty())
+        if (received.Plaintext.Valid())
         {
-            result.Plaintext.push_back(std::move(received.Plaintext));
+            result.Plaintext = std::move(received.Plaintext);
         }
         return result;
     }
@@ -322,7 +326,15 @@ void WireGuardRouter::UpdatePeers(const std::vector<tailgate::types::netmap::Pee
 }
 
 std::vector<WireGuardRouter::TransportPacket>
-WireGuardRouter::Send(const std::vector<std::uint8_t>& plaintext)
+WireGuardRouter::Send(std::span<const std::uint8_t> plaintext)
+{
+    std::vector<TransportPacket> outbound;
+    Send(plaintext, outbound);
+    return outbound;
+}
+
+void WireGuardRouter::Send(std::span<const std::uint8_t> plaintext,
+                           std::vector<TransportPacket>& outbound)
 {
     Impl::Peer* peer = m_impl->FindRoute(plaintext);
     if (peer == nullptr)
@@ -342,16 +354,21 @@ WireGuardRouter::Send(const std::vector<std::uint8_t>& plaintext)
                             version,
                             plaintext.size()));
         }
-        return {};
+        return;
     }
-    return m_impl->Send(*peer, plaintext);
+    m_impl->Send(*peer, plaintext, outbound);
 }
 
 std::vector<WireGuardRouter::TransportPacket>
-WireGuardRouter::SendTo(const Bytes32& peer, const std::vector<std::uint8_t>& plaintext)
+WireGuardRouter::SendTo(const Bytes32& peer, std::span<const std::uint8_t> plaintext)
 {
+    std::vector<TransportPacket> outbound;
     Impl::Peer* found = m_impl->FindPeer(peer);
-    return found == nullptr ? std::vector<TransportPacket>{} : m_impl->Send(*found, plaintext);
+    if (found != nullptr)
+    {
+        m_impl->Send(*found, plaintext, outbound);
+    }
+    return outbound;
 }
 
 std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::Start(const Bytes32& peer)
@@ -361,14 +378,14 @@ std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::Start(const Bytes
 }
 
 WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const Bytes32& source,
-                                                        const std::vector<std::uint8_t>& packet)
+                                                        std::span<const std::uint8_t> packet)
 {
     return Receive(source, packet, {});
 }
 
 WireGuardRouter::ReceiveResult
 WireGuardRouter::Receive(const Bytes32& source,
-                         const std::vector<std::uint8_t>& packet,
+                         std::span<const std::uint8_t> packet,
                          std::span<const std::uint8_t> sourceEndpoint)
 {
     Impl::Peer* peer = m_impl->FindPeer(source);
@@ -410,13 +427,13 @@ WireGuardRouter::Receive(const Bytes32& source,
     return m_impl->Receive(*peer, std::move(*received));
 }
 
-WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const std::vector<std::uint8_t>& packet)
+WireGuardRouter::ReceiveResult WireGuardRouter::Receive(std::span<const std::uint8_t> packet)
 {
     return Receive(packet, {});
 }
 
 WireGuardRouter::ReceiveResult
-WireGuardRouter::Receive(const std::vector<std::uint8_t>& packet,
+WireGuardRouter::Receive(std::span<const std::uint8_t> packet,
                          std::span<const std::uint8_t> sourceEndpoint)
 {
     std::optional<WireGuardTunnel::ReceivedPacket> received =
