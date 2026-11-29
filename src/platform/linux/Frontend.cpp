@@ -170,11 +170,31 @@ WaitForDaemonReload(pid_t pid, const std::string& ignoredError = {}, bool interr
         {
             throw std::runtime_error("settings update interrupted");
         }
-        latest = RequireRunningDaemon();
-        if (latest.ProcessId != pid)
+        // A settings change is applied by letting the daemon exit so its supervisor (procd,
+        // systemd, ...) starts a fresh instance with the new configuration. Follow the new process
+        // instead of failing the update; only a missing daemon for the whole window is an error.
+        const std::optional<tailgate::linux_frontend::DaemonStatus> current =
+            tailgate::linux_frontend::ReadDaemonStatus();
+        if (!current || !tailgate::linux_frontend::IsProcessRunning(current->ProcessId))
         {
-            throw std::runtime_error("Tailgate daemon restarted during reload");
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (!changes.WaitForChange(
+                    tailgate::linux_frontend::DaemonStatusFileName, remaining, interruptible))
+            {
+                break;
+            }
+            continue;
         }
+        if (current->ProcessId != pid)
+        {
+            tailgate::base::Log(tailgate::base::LogLevel::Info,
+                                "cli",
+                                std::format("daemon restarted while applying settings pid={}",
+                                            current->ProcessId));
+            pid = current->ProcessId;
+        }
+        latest = *current;
         if (latest.ConfigurationRevision < targetRevision)
         {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -853,10 +873,32 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
         !options.Foreground && IsInitManagedSystem())
     {
         // Wait for the init script's instance instead of forking a second daemon that would fight
-        // it for the LocalAPI socket and the WireGuard port.
-        existing = WaitForInitManagedDaemon(std::chrono::seconds(5));
+        // it for the LocalAPI socket and the WireGuard port. A cold start has to reach the network
+        // map before it publishes its status file, which takes a few seconds on a 880 MHz router,
+        // so the window has to cover procd start-up plus registration, not just a socket handshake.
+        existing = WaitForInitManagedDaemon(std::chrono::seconds(60));
         if (!existing)
         {
+            // A cold daemon only publishes its status file once the first network map arrives,
+            // which can take longer than the init script is willing to wait. If the LocalAPI socket
+            // answers, the instance is up: store the settings for its next reload instead of
+            // forking a second daemon behind procd's back.
+            if (tailgate::linux_frontend::TryReadLocalApiStatus().has_value())
+            {
+                tailgate::linux_frontend::WriteSettings(requestedSettings);
+                return tailgate::platform::UpResult{.Ready = true};
+            }
+            tailgate::base::Log(
+                tailgate::base::LogLevel::Warning,
+                "cli",
+                std::format(
+                    "daemon not reachable: run_dir={} status={} socket={} home={}",
+                    tailgate::linux_frontend::RuntimeDirectory(),
+                    tailgate::linux_frontend::ReadDaemonStatus().has_value() ? "yes" : "no",
+                    std::filesystem::exists(tailgate::linux_frontend::LocalApiSocketPath())
+                        ? "yes"
+                        : "no",
+                    std::getenv("HOME") == nullptr ? "<unset>" : std::getenv("HOME")));
             throw std::runtime_error(
                 "tailscaled is not running; start it with /etc/init.d/tailscale start");
         }
