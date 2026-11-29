@@ -1,0 +1,83 @@
+# Builds RVV 1.0 sources for RVV 0.7.1 hardware (T-Head C906) by translating the generated
+# assembly with https://github.com/RISCVtestbed/rvv-rollback.
+#
+# The pipeline needs three external tools because no single installed toolchain covers the whole
+# path:
+#   TAILGATE_RVV_ROLLBACK_EMIT_CXX  a C++ compiler that can emit RVV 1.0 assembly
+#                                   (any GCC >= 13 or clang >= 14 with `-march=rv64gcv`)
+#   TAILGATE_RVV_ROLLBACK_SCRIPT    path to rvv-rollback.py
+#   TAILGATE_RVV_ROLLBACK_AS        an assembler that still accepts `-march=rv64gcv0p7`
+#                                   (T-Head Xuantie GCC 10.2 or the rvv-0.7.1 binutils branch)
+#
+# Everything is emitted per translation unit, so only the kernels that actually benefit are built
+# this way; the rest of the binary keeps using the toolchain from the CMake toolchain file.
+
+set(TAILGATE_RVV_ROLLBACK_ARCH "rv64gcv0p7" CACHE STRING
+    "Assembler -march value for the RVV 0.7.1 draft")
+set(TAILGATE_RVV_ROLLBACK_EMIT_CXX "" CACHE FILEPATH
+    "Compiler used to emit RVV 1.0 assembly for the rvv-rollback pipeline")
+set(TAILGATE_RVV_ROLLBACK_SCRIPT "" CACHE FILEPATH
+    "Path to rvv-rollback.py")
+set(TAILGATE_RVV_ROLLBACK_AS "" CACHE FILEPATH
+    "Assembler that accepts -march=${TAILGATE_RVV_ROLLBACK_ARCH}")
+
+# tailgate_require_rvv_rollback()
+# Fails configuration with an actionable message when the pipeline is enabled but incomplete.
+function(tailgate_require_rvv_rollback)
+    if(NOT TAILGATE_RVV_ROLLBACK)
+        return()
+    endif()
+    if(NOT TAILGATE_RVV_ROLLBACK_SCRIPT OR NOT EXISTS "${TAILGATE_RVV_ROLLBACK_SCRIPT}")
+        message(FATAL_ERROR
+            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_SCRIPT=<path to rvv-rollback.py>")
+    endif()
+    if(NOT TAILGATE_RVV_ROLLBACK_AS OR NOT EXISTS "${TAILGATE_RVV_ROLLBACK_AS}")
+        message(FATAL_ERROR
+            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_AS=<assembler with rv64gcv0p7 support>")
+    endif()
+    if(NOT TAILGATE_RVV_ROLLBACK_EMIT_CXX)
+        message(FATAL_ERROR
+            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<compiler emitting RVV 1.0>")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+endfunction()
+
+# tailgate_add_rvv_rollback_object(<out_var> <source.cpp> [extra compile options...])
+# Produces an object file built through emit -> rollback -> assemble and returns its path.
+function(tailgate_add_rvv_rollback_object out_var source)
+    tailgate_require_rvv_rollback()
+    get_filename_component(stem "${source}" NAME_WE)
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/rvv-rollback/${stem}")
+    set(emitted "${work}.rvv1.s")
+    set(lowered "${work}.lowered.s")
+    set(rolled "${work}.rvv0p7.s")
+    set(postprocessed "${work}.final.s")
+    set(object "${work}.o")
+
+    add_custom_command(
+        OUTPUT "${object}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/rvv-rollback"
+        COMMAND "${TAILGATE_RVV_ROLLBACK_EMIT_CXX}"
+                -march=rv64gcv -O3 -std=gnu++20 -fno-exceptions -fno-rtti
+                ${ARGN}
+                -I "${PROJECT_SOURCE_DIR}/include"
+                -S -o "${emitted}" "${source}"
+        # rvv-rollback lowers vsetivli through t0 and 0(sp). A constant AVL equal to VLMAX is
+        # expressible in 0.7.1 as vsetvli with rs1=x0, so lower it before the script runs.
+        COMMAND "${CMAKE_COMMAND}" -DRVV_INPUT=${emitted} -DRVV_OUTPUT=${lowered}
+                -P "${PROJECT_SOURCE_DIR}/cmake/LowerVsetivli.cmake"
+        COMMAND "${Python3_EXECUTABLE}" "${TAILGATE_RVV_ROLLBACK_SCRIPT}"
+                "${lowered}" -o "${rolled}"
+        COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/cmake/rvv-rollback-postprocess.py"
+                "${rolled}" "${postprocessed}"
+        COMMAND "${TAILGATE_RVV_ROLLBACK_AS}" "-march=${TAILGATE_RVV_ROLLBACK_ARCH}"
+                -o "${object}" "${postprocessed}"
+        DEPENDS "${source}"
+                "${PROJECT_SOURCE_DIR}/cmake/rvv-rollback-postprocess.py"
+        COMMENT "Building ${stem} through rvv-rollback (RVV 1.0 -> 0.7.1)"
+        VERBATIM)
+
+    set_source_files_properties("${object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+    set(${out_var} "${object}" PARENT_SCOPE)
+endfunction()

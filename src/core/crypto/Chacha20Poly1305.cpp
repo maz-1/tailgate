@@ -8,6 +8,12 @@
 #include <sodium.h>
 #endif
 
+#if defined(TAILGATE_AEAD_RVV_C906)
+// Built from impl/Chacha20Rvv.cpp through the rvv-rollback pipeline (see cmake/RvvRollback.cmake):
+// four blocks of keystream per call, one 32-bit lane per block.
+extern "C" void TailgateChacha20Rvv(std::uint8_t* output, const std::uint32_t* state) noexcept;
+#endif
+
 namespace tailgate::crypto
 {
 namespace
@@ -159,6 +165,13 @@ void ChaCha20Keystream(std::uint8_t* output,
     }
     initial[12] = counter;
 
+#if defined(TAILGATE_AEAD_RVV_C906)
+    if (blocks == 4)
+    {
+        TailgateChacha20Rvv(output, initial);
+        return;
+    }
+#endif
 #if defined(TAILGATE_AEAD_PARALLEL_BLOCKS)
     Vector state[16];
     Vector origin[16];

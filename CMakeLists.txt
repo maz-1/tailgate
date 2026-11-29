@@ -41,6 +41,11 @@ option(TAILGATE_EMBEDDED_FASTPATH
        "Take throughput fast paths on single-core embedded targets (four-block ChaCha20-Poly1305, \
 fewer per-packet copies and allocations). Enabled per target, not globally."
        OFF)
+option(TAILGATE_RVV_ROLLBACK
+       "Build the RVV ChaCha20 kernel for RVV 0.7.1 cores (T-Head C906) through \
+https://github.com/RISCVtestbed/rvv-rollback. Needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX, \
+-DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS."
+       OFF)
 option(TAILGATE_ENABLE_TAILDRIVE
        "Enable Taildrive WebDAV client and lwIP netstack"
        ${TAILGATE_OPTIONAL_FEATURE_DEFAULT})
@@ -113,6 +118,7 @@ add_compile_definitions(
 
 include(cmake/Architecture.cmake)
 include(cmake/Sanitizers.cmake)
+include(cmake/RvvRollback.cmake)
 include(cmake/Targets.cmake)
 include(cmake/Tests.cmake)
 include(cmake/ThirdParty.cmake)
