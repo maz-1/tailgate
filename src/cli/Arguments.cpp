@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdlib>
 #include <format>
 #include <memory>
 #include <string>
@@ -476,6 +477,10 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
                    result.Global.Port,
                    "UDP port to listen on for WireGuard/peer traffic (0 = ephemeral)")
         ->check(CLI::Range(0, 65535));
+    app.add_option("--verbose",
+                   result.Global.Verbosity,
+                   "log verbosity level; 0 is default, 1 or higher are increasingly verbose")
+        ->check(CLI::Range(0, 9));
     app.add_flag("--no-logs-no-support",
                  scratch.NoLogsNoSupport,
                  "Compatibility flag (no remote telemetry is sent)");
@@ -982,6 +987,15 @@ bool Arguments::IsDaemonBinaryName(std::string_view executablePath) noexcept
 Arguments Arguments::Parse(const std::vector<std::string>& arguments, bool daemonBinary)
 {
     Arguments result;
+    if (const char* verbosity = std::getenv("TS_LOG_VERBOSITY"))
+    {
+        char* end = nullptr;
+        const long value = std::strtol(verbosity, &end, 10);
+        if (end != verbosity && *end == '\0' && value >= 0 && value <= 9)
+        {
+            result.Global.Verbosity = static_cast<int>(value);
+        }
+    }
     ParserScratch scratch;
     CLI::App app;
     Configure(app, result, scratch);
@@ -1022,7 +1036,8 @@ Arguments Arguments::Parse(const std::vector<std::string>& arguments, bool daemo
             else if (arg == "--statedir" || arg == "--rundir" || arg == "--socket" ||
                      arg == "--state" || arg == "--ca-bundle" || arg == "--udp-buffer-kb" ||
                      arg == "--tun" || arg == "--socks5-server" ||
-                     arg == "--outbound-http-proxy-listen" || arg == "--port")
+                     arg == "--outbound-http-proxy-listen" || arg == "--port" ||
+                     arg == "--verbose")
             {
                 expectGlobalVal = true;
             }

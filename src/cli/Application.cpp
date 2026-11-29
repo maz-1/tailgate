@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <tailgate/base/Logging.h>
 #include <tailgate/cli/Arguments.h>
 
 namespace tailgate
@@ -838,6 +839,13 @@ int RunApplication(int argc, char** argv, platform::IPlatformFrontend& frontend)
         const cli::Arguments arguments = cli::Arguments::Parse(rawArguments, daemonBinary);
         if (arguments.SelectedCommand != cli::Command::Help)
         {
+            // Go's logtail writes level 0 always, [v1] at --verbose>=1 and [v2] at --verbose>=2.
+            const tailgate::base::LogLevel minimum = arguments.Global.Verbosity >= 2
+                                                         ? tailgate::base::LogLevel::Trace
+                                                         : arguments.Global.Verbosity == 1
+                                                             ? tailgate::base::LogLevel::Debug
+                                                             : tailgate::base::LogLevel::Info;
+            tailgate::base::SetMinimumLogLevel(minimum);
             frontend.Configure(arguments.Global);
         }
         switch (arguments.SelectedCommand)

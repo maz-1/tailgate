@@ -50,6 +50,7 @@ struct GlobalOptions
     std::string Socks5Server;
     std::string OutboundHttpProxyListen;
     std::uint16_t Port = 0;
+    int Verbosity = 0;
 };
 
 struct UpOptions

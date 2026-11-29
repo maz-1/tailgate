@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+
 #include <tailgate/cli/Arguments.h>
 
 TEST(Given_Arguments, When_ParsingUp_Then_TailscaleStyleOptionsAreTyped)
@@ -52,6 +54,35 @@ TEST(Given_Arguments, When_ParsingStatusJson_Then_StatusOptionsAreTyped)
 
     EXPECT_TRUE(arguments.SelectedCommand == tailgate::cli::Command::Status);
     EXPECT_TRUE(arguments.Status.Json);
+}
+
+TEST(Given_Arguments, When_VerbosityIsNotSet_Then_DefaultIsZero)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"status"});
+    EXPECT_EQ(arguments.Global.Verbosity, 0);
+}
+
+TEST(Given_Arguments, When_VerbosityIsSpecified_Then_ValueIsParsed)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"--verbose=2", "status"});
+    EXPECT_EQ(arguments.Global.Verbosity, 2);
+}
+
+TEST(Given_Arguments, When_LogVerbosityEnvironmentIsSet_Then_ItIsTheDefault)
+{
+    const char* previous = std::getenv("TS_LOG_VERBOSITY");
+    const std::string saved = previous == nullptr ? std::string{} : std::string(previous);
+    (void)setenv("TS_LOG_VERBOSITY", "1", 1);
+    const auto arguments = tailgate::cli::Arguments::Parse({"status"});
+    if (previous == nullptr)
+    {
+        (void)unsetenv("TS_LOG_VERBOSITY");
+    }
+    else
+    {
+        (void)setenv("TS_LOG_VERBOSITY", saved.c_str(), 1);
+    }
+    EXPECT_EQ(arguments.Global.Verbosity, 1);
 }
 
 TEST(Given_Arguments, When_OptionIsUnknown_Then_ParsingFails)
