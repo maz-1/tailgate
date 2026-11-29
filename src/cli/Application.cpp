@@ -72,6 +72,8 @@ void PrintStatusJson(const Status& status, bool activeOnly)
             {"ExitNodeOption", peer.ExitNodeOption},
             {"TxBytes", peer.TxBytes},
             {"RxBytes", peer.RxBytes},
+            {"HandshakeAttempts", peer.HandshakeAttempts},
+            {"LastHandshake", peer.LastHandshake},
         });
     }
     nlohmann::json selfIps = nlohmann::json::array();
