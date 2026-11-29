@@ -746,6 +746,9 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
                              .ExitNodeOption = peer.value("ExitNodeOption", false),
                              .TxBytes = peer.value("TxBytes", std::uint64_t{0}),
                              .RxBytes = peer.value("RxBytes", std::uint64_t{0}),
+                             .HandshakeAttempts =
+                                 peer.value("HandshakeAttempts", std::uint32_t{0}),
+                             .LastHandshake = peer.value("LastHandshake", ""),
                              .NodeId = peer.value("NodeId", std::uint64_t{0}),
                              .DnsName = peer.value("DnsName", ""),
                              .Owner = peer.value("Owner", ""),
@@ -795,6 +798,8 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
             {"ExitNodeOption", peer.ExitNodeOption},
             {"TxBytes", peer.TxBytes},
             {"RxBytes", peer.RxBytes},
+            {"HandshakeAttempts", peer.HandshakeAttempts},
+            {"LastHandshake", peer.LastHandshake},
         });
     }
     nlohmann::json selfIps = status.Addresses;

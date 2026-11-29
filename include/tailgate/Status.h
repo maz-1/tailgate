@@ -20,6 +20,8 @@ struct PeerStatus
     bool ExitNodeOption = false;
     std::uint64_t TxBytes = 0;
     std::uint64_t RxBytes = 0;
+    std::uint32_t HandshakeAttempts = 0;
+    std::string LastHandshake;
     std::uint64_t NodeId = 0;
     std::string DnsName;
     std::string Owner;

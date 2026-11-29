@@ -225,6 +225,8 @@ void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerCon
                 .Endpoints = {},
                 .TransmittedBytes = 0,
                 .ReceivedBytes = 0,
+                .HandshakeAttempts = 0,
+                .LastHandshake = std::nullopt,
                 .Active = true,
             });
             peer = &m_peers.back();
@@ -296,6 +298,17 @@ void SessionImpl::SendPacket(std::span<const std::uint8_t> plaintext)
         // Reuse one container: the steady state is exactly one transport packet per frame.
         m_outbound.clear();
         m_protocol.Router().Send(plaintext, m_outbound);
+        if (!m_outbound.empty())
+        {
+            const PeerState* selected = FindPeer(m_outbound.front().Peer);
+            base::Logger("wireguard").LogTrace("send packet peer={} derp={} direct={} bytes={}",
+                                               crypto::BytesToHex(m_outbound.front().Peer.data(), 8),
+                                               selected == nullptr
+                                                   ? 0
+                                                   : selected->Config.DerpRegion(),
+                                               m_connection.HasDirectPath(m_outbound.front().Peer),
+                                               plaintext.size());
+        }
         Dispatch(m_outbound);
     }
 }
@@ -357,6 +370,8 @@ SessionImpl::PeerStats(const tailgate::crypto::Bytes32& peer) const noexcept
     return tailgate::wgengine::SessionPeerStats{
         .TransmittedBytes = state->TransmittedBytes,
         .ReceivedBytes = state->ReceivedBytes,
+        .HandshakeAttempts = state->HandshakeAttempts,
+        .LastHandshake = state->LastHandshake,
         .WireGuardSession = m_configured && m_protocol.Router().HasSession(peer),
         .DirectEndpoint = m_connection.DirectEndpoint(peer),
     };
@@ -419,6 +434,12 @@ void SessionImpl::SendRelay(PeerState& peer,
     DerpState* derp = FindDerp(peer.Config.DerpRegion());
     if (derp != nullptr)
     {
+        base::Logger("derp").LogTrace("relay send peer={} home={} connected={} bytes={} priority={}",
+                                      crypto::BytesToHex(peer.PublicKey.data(), 8),
+                                      peer.Config.DerpRegion(),
+                                      derp->Region,
+                                      payload.size(),
+                                      static_cast<unsigned>(priority));
         derp->Connection->Send(peer.PublicKey, payload, priority);
     }
 }
@@ -507,6 +528,11 @@ void SessionImpl::Dispatch(
         }
         StartDirectProbe(*peer);
         peer->TransmittedBytes += packet.Payload.size();
+        ++peer->HandshakeAttempts;
+        base::Logger("wireguard")
+            .LogTrace("handshake initiation peer={} attempts={}",
+                      crypto::BytesToHex(peer->PublicKey.data(), 8),
+                      peer->HandshakeAttempts);
         SendRelay(*peer, packet.Payload, tailgate::derp::DerpSendQueue::Priority::Control);
         if (m_connection.HasDirectPath(peer->PublicKey))
         {
@@ -745,6 +771,14 @@ bool SessionImpl::ProcessWireGuardPacket(
     if (peer != nullptr)
     {
         peer->ReceivedBytes += packet.size();
+        if (received.SessionEstablished)
+        {
+            peer->LastHandshake = m_timeProvider.Now();
+            peer->HandshakeAttempts = 0;
+            base::Logger("wireguard")
+                .LogDebug("session established peer={}",
+                          crypto::BytesToHex(peer->PublicKey.data(), 8));
+        }
         if (directSource)
         {
             MarkDirect(*peer, *directSource, result);

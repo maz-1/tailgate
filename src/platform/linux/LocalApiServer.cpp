@@ -746,6 +746,9 @@ std::optional<LocalApiWhoIsResult> TryReadLocalApiWhoIs(std::string_view address
                              .ExitNodeOption = peer.value("ExitNodeOption", false),
                              .TxBytes = peer.value("TxBytes", std::uint64_t{0}),
                              .RxBytes = peer.value("RxBytes", std::uint64_t{0}),
+                             .HandshakeAttempts =
+                                 peer.value("HandshakeAttempts", std::uint32_t{0}),
+                             .LastHandshake = peer.value("LastHandshake", ""),
                              .NodeId = peer.value("NodeId", std::uint64_t{0}),
                              .DnsName = peer.value("DnsName", ""),
                              .Owner = peer.value("Owner", ""),

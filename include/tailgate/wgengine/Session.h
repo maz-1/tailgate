@@ -70,6 +70,8 @@ struct SessionPeerStats
 {
     std::uint64_t TransmittedBytes = 0;
     std::uint64_t ReceivedBytes = 0;
+    std::uint32_t HandshakeAttempts = 0;
+    std::optional<base::TimeProvider::TimePoint> LastHandshake;
     bool WireGuardSession = false;
     std::optional<tailgate::net::Endpoint> DirectEndpoint;
 };

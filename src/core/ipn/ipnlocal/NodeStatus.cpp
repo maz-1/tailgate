@@ -1,6 +1,7 @@
 #include "tailgate/ipn/ipnlocal/NodeStatus.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <utility>
 
@@ -10,6 +11,15 @@ namespace tailgate::ipn::ipnlocal
 {
 namespace
 {
+
+[[nodiscard]] std::string FormatRfc3339(base::TimeProvider::TimePoint point)
+{
+    // Session timestamps use steady_clock; anchor them to wall-clock time at read time.
+    const auto delta = point - base::TimeProvider::NativeClock::now();
+    const auto wall = std::chrono::system_clock::now() + delta;
+    return std::format("{:%Y-%m-%dT%H:%M:%SZ}",
+                       std::chrono::floor<std::chrono::seconds>(wall));
+}
 
 [[nodiscard]] std::string
 LookupUserOwner(const std::vector<types::netmap::UserProfile>& profiles, std::uint64_t ownerId)
@@ -146,6 +156,9 @@ void NodeStatus::UpdateStatistics(const wgengine::Session& session,
             status->Active = stats->WireGuardSession;
             status->TxBytes = stats->TransmittedBytes;
             status->RxBytes = stats->ReceivedBytes;
+            status->HandshakeAttempts = stats->HandshakeAttempts;
+            status->LastHandshake =
+                stats->LastHandshake ? FormatRfc3339(*stats->LastHandshake) : std::string{};
             status->Direct = stats->DirectEndpoint.has_value();
             status->Endpoint =
                 stats->DirectEndpoint ? stats->DirectEndpoint->ToString() : std::string{};
