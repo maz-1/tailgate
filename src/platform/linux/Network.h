@@ -36,6 +36,10 @@ void RemoveRoute(const std::string& interfaceName, const tailgate::net::packet::
 void ApplyRouteChanges(const std::string& interfaceName,
                        const tailgate::wgengine::router::Config& current,
                        const tailgate::wgengine::router::Config& next);
+// Idempotently re-adds every desired route. A supervisor restart closes the old TUN, which can
+// drop routes from the kernel while the daemon's cached config still lists them as installed.
+void EnsureRoutes(const std::string& interfaceName,
+                  const tailgate::wgengine::router::Config& desired);
 void WriteResolver(const std::string& dnsResolver, const std::vector<std::string>& domains);
 [[nodiscard]] std::vector<std::string> ReadResolverAddresses();
 

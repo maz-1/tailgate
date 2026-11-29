@@ -541,9 +541,23 @@ void NodeHost::Run(const NodeHostOptions& options,
     std::map<std::uint64_t, PingClient> pings;
     std::uint64_t nextPing = 1;
     auto nextStatus = m_time.Now() + StatusInterval;
+    auto nextRouteVerification = m_time.Now();
     while (!Lifecycle::Stopping())
     {
         loopIterations.fetch_add(1, std::memory_order_relaxed);
+        if (!userspaceOnly && m_time.Now() >= nextRouteVerification)
+        {
+            nextRouteVerification = m_time.Now() + std::chrono::seconds(2);
+            try
+            {
+                tailgate::linux_frontend::EnsureRoutes(options.InterfaceName, routes);
+            }
+            catch (const std::exception& error)
+            {
+                tailgate::base::Logger("routes").LogWarning(
+                    "could not verify routes: {}", error.what());
+            }
+        }
         if (Lifecycle::Reloading())
         {
             if (!modes.Reload())

@@ -226,6 +226,20 @@ void ApplyRouteChanges(const std::string& interfaceName,
     }
 }
 
+void EnsureRoutes(const std::string& interfaceName,
+                  const tailgate::wgengine::router::Config& desired)
+{
+    NetlinkRouter router;
+    for (const tailgate::net::packet::Ipv4Prefix& route : desired.Routes())
+    {
+        router.AddRoute(interfaceName, tailgate::net::packet::IpPrefix::FromIpv4(route));
+    }
+    for (const tailgate::net::packet::IpPrefix& route : desired.RoutesV6())
+    {
+        router.AddRoute(interfaceName, route);
+    }
+}
+
 void WriteResolver(const std::string& dnsResolver, const std::vector<std::string>& domains)
 {
     std::ifstream input("/etc/resolv.conf", std::ios::binary);

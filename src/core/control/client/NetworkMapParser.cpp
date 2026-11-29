@@ -77,6 +77,24 @@ const nlohmann::json& ArrayField(const nlohmann::json& object, const char* name)
     return *found;
 }
 
+// The control plane's DERPMap.HomeRegion is authoritative: peers send to our home region, so a
+// heuristic borrowed from a DNS resolver or another peer can make this node unreachable even while
+// outbound traffic still works through any connected DERP server.
+int AuthoritativeHomeRegion(const nlohmann::json& map)
+{
+    const nlohmann::json& derpMap = ObjectField(map, "DERPMap");
+    const auto home = derpMap.find("HomeRegion");
+    if (home != derpMap.end() && home->is_number_integer())
+    {
+        const int region = home->get<int>();
+        if (region > 0)
+        {
+            return region;
+        }
+    }
+    return 0;
+}
+
 std::optional<std::string> KeyText(const nlohmann::json& value, const char* prefix)
 {
     if (value.is_string())
@@ -658,6 +676,11 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
     ApplySshPolicy(result, map);
     types::netmap::RefreshPeerCapabilities(result);
 
+    // The control plane's DERPMap.HomeRegion is authoritative: peers send to our home region, so a
+    // heuristic borrowed from a DNS resolver or another peer can make the node unreachable even
+    // though outbound traffic still works through any connected DERP server.
+    result.DerpRegion(AuthoritativeHomeRegion(map));
+
     for (const std::string& resolverText : DnsResolvers(dns))
     {
         const auto resolver = tailgate::net::Ipv4Address::TryParse(resolverText);
@@ -794,6 +817,12 @@ bool NetworkMapParser::ApplyUpdate(NetworkConfig& config, const std::string& tex
         map.contains("DERPMap") && map.at("DERPMap").contains("Regions")
             ? map.at("DERPMap").at("Regions")
             : nlohmann::json::object();
+    const int updatedHomeRegion = AuthoritativeHomeRegion(map);
+    if (updatedHomeRegion > 0 && updatedHomeRegion != config.DerpRegion())
+    {
+        config.DerpRegion(updatedHomeRegion);
+        changed = true;
+    }
     if (map.contains("DNSConfig") && map.at("DNSConfig").is_object())
     {
         ApplyDnsConfig(config, map.at("DNSConfig"));
