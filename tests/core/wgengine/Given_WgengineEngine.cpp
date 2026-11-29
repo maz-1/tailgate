@@ -156,10 +156,6 @@ TEST(Given_WgengineEngine, When_QueuedPacketDeviceBecomesWritable_Then_CoreFlush
     ASSERT_EQ(engine.WritePacket(packet), tailgate::wgengine::PacketWriteResult::Queued);
     ASSERT_TRUE(device->WriteInterest);
     device->WriteResult = tailgate::wgengine::tstun::DeviceIoResult::Complete;
-    eventLoop->Next.Events.push_back(tailgate::base::Event{
-        .Token = DeviceToken,
-        .Readiness = tailgate::base::EventReadiness::Writable,
-    });
 
     const tailgate::wgengine::EngineWaitResult result =
         engine.Wait(MaximumEvents, MaximumDatagrams, MaximumDatagramSize);
@@ -167,6 +163,7 @@ TEST(Given_WgengineEngine, When_QueuedPacketDeviceBecomesWritable_Then_CoreFlush
     ASSERT_EQ(device->Written.size(), 1U);
     EXPECT_EQ(device->Written.front(), packet);
     EXPECT_FALSE(device->WriteInterest);
+    EXPECT_GE(eventLoop->WakeCalls(), 1U);
     EXPECT_TRUE(result.PlatformEvents.empty());
 }
 

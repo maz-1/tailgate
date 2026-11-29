@@ -142,6 +142,14 @@ bool EngineImpl::QueuePacket(std::span<const std::uint8_t> packet)
     // Only the would-block path materialises a copy; the steady state writes straight to the device.
     m_pendingPackets.emplace_back(packet.begin(), packet.end());
     m_device.SetWriteInterest(true);
+    // Do not rely solely on EPOLL_CTL_MOD taking effect before the next wait. Posting a synthetic
+    // Writable event guarantees the queue is reconsidered even if interest bookkeeping is stale.
+    m_eventLoop.Post(
+        tailgate::base::Event{.Token = m_deviceToken,
+                              .Readiness = tailgate::base::EventReadiness::Writable});
+    m_logger.LogDebug("packet-device queued bytes={} pending={} wake=writable",
+                      packet.size(),
+                      m_pendingPackets.size());
     return true;
 }
 
@@ -153,12 +161,21 @@ tailgate::wgengine::tstun::DeviceIoResult EngineImpl::FlushPackets()
             m_device.TryWrite(m_pendingPackets.front());
         if (written != tailgate::wgengine::tstun::DeviceIoResult::Complete)
         {
+            m_logger.LogTrace("packet-device flush status={} pending={} bytes={}",
+                              written == tailgate::wgengine::tstun::DeviceIoResult::WouldBlock
+                                  ? "would-block"
+                                  : "closed",
+                              m_pendingPackets.size(),
+                              m_pendingBytes);
             return written;
         }
         m_pendingBytes -= m_pendingPackets.front().size();
         m_pendingPackets.pop_front();
     }
     m_device.SetWriteInterest(false);
+    m_logger.LogTrace("packet-device flush complete pending={} bytes={}",
+                      m_pendingPackets.size(),
+                      m_pendingBytes);
     return tailgate::wgengine::tstun::DeviceIoResult::Complete;
 }
 
