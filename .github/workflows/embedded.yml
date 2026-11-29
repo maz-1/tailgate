@@ -25,6 +25,13 @@ jobs:
           - triple: mipsel-linux-musl
             bootlin: mips32el
             emulator: qemu-mipsel-static
+          # MIPS32r2 without DSP: exercises the hand-written ChaCha20 kernel under qemu (24Kf has
+          # ROTR but no DSP ASE, so the DSP Poly1305 kernel stays out of this job).
+          - triple: mipsel-linux-musl
+            bootlin: mips32el
+            emulator: qemu-mipsel-static
+            mips32r2: "ON"
+            suffix: -mips32r2
           - triple: riscv64-linux-musl
             bootlin: riscv64-lp64d
             emulator: qemu-riscv64-static
@@ -32,6 +39,8 @@ jobs:
       TRIPLE: ${{ matrix.triple }}
       BOOTLIN: ${{ matrix.bootlin }}
       EMULATOR: ${{ matrix.emulator }}
+      MIPS32R2: ${{ matrix.mips32r2 }}
+      SUFFIX: ${{ matrix.suffix }}
       TOOLCHAIN_VERSION: stable-2024.05-1
 
     steps:
@@ -68,12 +77,13 @@ jobs:
         if [ -n "${EMULATOR}" ]; then
           emulator_args+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${EMULATOR}")
         fi
-        # The throughput fast path targets the single-core RISC-V boards we ship for; other
-        # embedded triples keep the reference data path so their numbers stay comparable.
+        # The throughput fast path runs wherever the board ships it. armv7 and mipsel join the
+        # RISC-V target so the 32-bit limb Poly1305 and the built-in AEAD are exercised under qemu
+        # instead of only being compiled; x86_64 keeps the reference path for comparison.
         fastpath=OFF
-        if [ "${TRIPLE}" = "riscv64-linux-musl" ]; then
-          fastpath=ON
-        fi
+        case "${TRIPLE}" in
+          riscv64-linux-musl | arm-linux-musleabihf | mipsel-linux-musl) fastpath=ON ;;
+        esac
         cmake                                   \
           -S .                                  \
           -B build                              \
@@ -86,6 +96,7 @@ jobs:
           -DTAILGATE_EMBEDDED_FASTPATH="${fastpath}" \
           -DTAILGATE_STATIC_LINKING=ON          \
           -DTAILGATE_ARMV7_NEON=OFF             \
+          -DTAILGATE_MIPS32R2="${MIPS32R2:-OFF}" \
           "${emulator_args[@]}"
 
     - name: Build
@@ -103,7 +114,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: tailgate-${{ matrix.triple }}
+        name: tailgate-${{ matrix.triple }}${{ matrix.suffix }}
         path: |
           build/tailgate
           tailgate-stripped
