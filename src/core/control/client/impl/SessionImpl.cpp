@@ -137,6 +137,7 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
             .NetworkInterface = std::move(networkInterface),
             .TlsServerName = server.UseTls() ? std::optional<std::string>(server.Host())
                                              : std::nullopt,
+            .TlsAlpnProtocol = std::nullopt,
             .IoTimeout = options.IoTimeout,
             .ConnectTimeout = std::optional<std::chrono::seconds>(options.PlaintextConnectTimeout),
             .ReadinessToken = options.ReadinessToken,
@@ -268,6 +269,7 @@ public:
             .TlsServerName = tls ? std::optional<std::string>(
                                        tailgate::control::base::ControlHandshake::DefaultHost)
                                  : std::nullopt,
+            .TlsAlpnProtocol = std::nullopt,
             .IoTimeout = m_options.IoTimeout,
             .ConnectTimeout =
                 tls ? std::nullopt
@@ -477,6 +479,7 @@ SessionFactoryImpl::CreateSession(tailgate::control::client::SessionOptions opti
                 .NetworkInterface = std::move(networkInterface),
                 .TlsServerName = server.UseTls() ? std::optional<std::string>(server.Host())
                                                  : std::nullopt,
+                .TlsAlpnProtocol = std::nullopt,
                 .IoTimeout = options.IoTimeout,
                 .ConnectTimeout =
                     server.UseTls()

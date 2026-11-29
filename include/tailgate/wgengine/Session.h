@@ -124,7 +124,14 @@ public:
                                         std::chrono::milliseconds timeout) = 0;
     virtual void CancelEndpointDiscovery() noexcept = 0;
     virtual void Configure(SessionOptions options) = 0;
+    virtual void SetHomeDerpRegion(int)
+    {
+    }
     virtual void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) = 0;
+    virtual void SetPublicEndpoint(const std::optional<net::Endpoint>& endpoint)
+    {
+        (void)endpoint;
+    }
     virtual void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                              std::string exitNode = {}) = 0;
     virtual void SendPacket(std::span<const std::uint8_t> plaintext) = 0;

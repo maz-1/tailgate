@@ -22,6 +22,7 @@ target_link_libraries(
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net>"
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net_dns>"
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net_http>"
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_netcheck>"
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net_packet>"
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net_stun>"
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,tailgate_tests_core_net_tls>"

@@ -19,6 +19,7 @@ struct TcpSocketOptions
     std::string Service;
     std::optional<std::string> NetworkInterface;
     std::optional<std::string> TlsServerName;
+    std::optional<std::string> TlsAlpnProtocol;
     std::chrono::seconds IoTimeout{20};
     std::optional<std::chrono::seconds> ConnectTimeout;
     tailgate::base::EventToken ReadinessToken;

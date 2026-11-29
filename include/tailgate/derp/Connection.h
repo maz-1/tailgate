@@ -52,6 +52,7 @@ public:
     // Suppresses reconnect and discards queued sends before ownership is released.
     virtual void SetEnabled(bool enabled) = 0;
     virtual void ChangeNetwork(std::string networkInterface) = 0;
+    virtual void SetPreferred(bool preferred) = 0;
     [[nodiscard]] virtual bool Connected() const noexcept = 0;
 
 protected:

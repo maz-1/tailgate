@@ -36,6 +36,7 @@ tailgate::hosted::ConnectionOptions MakeOptions()
                 .Service = "443",
                 .NetworkInterface = std::nullopt,
                 .TlsServerName = "relay.example.ts.net",
+                .TlsAlpnProtocol = std::nullopt,
                 .IoTimeout = std::chrono::seconds(20),
                 .ConnectTimeout = std::nullopt,
                 .ReadinessToken = {},

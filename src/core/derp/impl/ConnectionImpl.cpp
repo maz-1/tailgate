@@ -287,6 +287,15 @@ ConnectionImpl::ProcessEvent(const tailgate::base::Event& event)
     return result;
 }
 
+void ConnectionImpl::SetPreferred(bool preferred)
+{
+    m_options.Preferred = preferred;
+    if (m_client)
+    {
+        m_client->SetPreferred(preferred);
+    }
+}
+
 bool ConnectionImpl::Connected() const noexcept
 {
     return m_client != nullptr;

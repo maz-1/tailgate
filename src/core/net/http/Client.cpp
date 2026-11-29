@@ -62,8 +62,11 @@ std::string Request::Encode() const
     head.Fields(
         {{"Host",
           url.Service() == "443" ? url.Host() : std::format("{}:{}", url.Host(), url.Service())},
-         {"Connection", "close"},
-         {"Content-Length", std::format("{}", m_body.size())}});
+         {"Connection", "close"}});
+    if (!m_body.empty())
+    {
+        head.AddField(HeaderField{"Content-Length", std::format("{}", m_body.size())});
+    }
     for (const auto& [name, value] : m_headers)
     {
         head.AddField(HeaderField{name, value});

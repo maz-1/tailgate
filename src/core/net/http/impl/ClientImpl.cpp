@@ -39,8 +39,15 @@ Response ClientImpl::Send(const Request& request)
             .Service = url.Service(),
             .NetworkInterface = std::nullopt,
             .TlsServerName = url.Host(),
-            .IoTimeout = std::chrono::seconds(20),
-            .ConnectTimeout = std::nullopt,
+            .TlsAlpnProtocol = std::string("http/1.1"),
+            .IoTimeout = request.Timeout()
+                             ? std::chrono::duration_cast<std::chrono::seconds>(*request.Timeout())
+                             : std::chrono::seconds(20),
+            .ConnectTimeout =
+                request.Timeout()
+                    ? std::optional<std::chrono::seconds>(std::chrono::duration_cast<
+                          std::chrono::seconds>(*request.Timeout()))
+                    : std::nullopt,
             .ReadinessToken = {},
             .AllowTls13 = true,
             .NonBlockingAfterConnect = false,

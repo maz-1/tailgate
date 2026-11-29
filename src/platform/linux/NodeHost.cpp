@@ -26,6 +26,7 @@
 #include <tailgate/net/dns/TailnetDns.h>
 #include <tailgate/net/packet/Ip.h>
 #include <tailgate/net/packet/Ipv4.h>
+#include <tailgate/netcheck/DerpNetcheck.h>
 
 #include "DataplaneEvents.h"
 #include "DohClient.h"
@@ -231,6 +232,109 @@ void UpdateResolverFile(const std::vector<std::string>& domains)
     }
 }
 
+class DerpNetcheckRunner final
+{
+public:
+    DerpNetcheckRunner(tailgate::net::http::Client& http,
+                       tailgate::base::EventLoop& events,
+                       tailgate::base::EventToken token)
+        : m_http(http), m_events(events), m_token(token), m_worker([this] { Worker(); })
+    {
+    }
+
+    ~DerpNetcheckRunner()
+    {
+        Stop();
+    }
+
+    void Request(std::vector<tailgate::types::netmap::DerpRegionInfo> regions, int previous)
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_stopping)
+            {
+                return;
+            }
+            m_regions = std::move(regions);
+            m_previous = previous;
+            ++m_generation;
+        }
+        m_wake.notify_one();
+    }
+
+    [[nodiscard]] std::optional<tailgate::netcheck::DerpNetcheckReport> Take()
+    {
+        std::lock_guard lock(m_mutex);
+        return std::exchange(m_report, std::nullopt);
+    }
+
+private:
+    void Worker()
+    {
+        while (true)
+        {
+            std::vector<tailgate::types::netmap::DerpRegionInfo> regions;
+            int previous = 0;
+            std::uint64_t generation = 0;
+            {
+                std::unique_lock lock(m_mutex);
+                m_wake.wait(lock,
+                            [this]
+                            {
+                                return m_stopping || m_generation != m_consumed;
+                            });
+                if (m_stopping)
+                {
+                    return;
+                }
+                m_consumed = m_generation;
+                generation = m_generation;
+                regions = m_regions;
+                previous = m_previous;
+            }
+            auto report = tailgate::netcheck::RunDerpNetcheck(regions, previous, m_http);
+            {
+                std::lock_guard lock(m_mutex);
+                if (!m_stopping && generation == m_generation)
+                {
+                    m_report = std::move(report);
+                }
+            }
+            m_events.Post({.Token = m_token, .Readiness = tailgate::base::EventReadiness::Readable});
+        }
+    }
+
+    void Stop()
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_stopping)
+            {
+                return;
+            }
+            m_stopping = true;
+        }
+        m_wake.notify_one();
+        if (m_worker.joinable())
+        {
+            m_worker.join();
+        }
+    }
+
+    tailgate::net::http::Client& m_http;
+    tailgate::base::EventLoop& m_events;
+    tailgate::base::EventToken m_token;
+    std::mutex m_mutex;
+    std::condition_variable m_wake;
+    std::thread m_worker;
+    std::vector<tailgate::types::netmap::DerpRegionInfo> m_regions;
+    std::optional<tailgate::netcheck::DerpNetcheckReport> m_report;
+    int m_previous = 0;
+    std::uint64_t m_generation = 0;
+    std::uint64_t m_consumed = 0;
+    bool m_stopping = false;
+};
+
 } // namespace
 
 #if TAILGATE_ENABLE_HOSTED
@@ -238,12 +342,14 @@ NodeHost::NodeHost(ipn::ipnlocal::NodeBackend& node,
                    wgengine::Session& session,
                    event::EventRegistry& events,
                    HostedConnectionRegistry& hostedConnections,
+                   net::http::Client& http,
                    base::TimeProvider& time,
                    DaemonStatus& status)
     : m_node(node),
       m_session(session),
       m_events(events),
       m_hostedConnections(hostedConnections),
+      m_http(http),
       m_time(time),
       m_status(status)
 {
@@ -252,9 +358,15 @@ NodeHost::NodeHost(ipn::ipnlocal::NodeBackend& node,
 NodeHost::NodeHost(ipn::ipnlocal::NodeBackend& node,
                    wgengine::Session& session,
                    event::EventRegistry& events,
+                   net::http::Client& http,
                    base::TimeProvider& time,
                    DaemonStatus& status)
-    : m_node(node), m_session(session), m_events(events), m_time(time), m_status(status)
+    : m_node(node),
+      m_session(session),
+      m_events(events),
+      m_http(http),
+      m_time(time),
+      m_status(status)
 {
 }
 #endif
@@ -541,23 +653,11 @@ void NodeHost::Run(const NodeHostOptions& options,
     std::map<std::uint64_t, PingClient> pings;
     std::uint64_t nextPing = 1;
     auto nextStatus = m_time.Now() + StatusInterval;
-    auto nextRouteVerification = m_time.Now();
+    bool routesDirty = false;
+    DerpNetcheckRunner netcheck(m_http, events, DataplaneEvent(DataplaneEvent::Kind::Netcheck).Token());
     while (!Lifecycle::Stopping())
     {
         loopIterations.fetch_add(1, std::memory_order_relaxed);
-        if (!userspaceOnly && m_time.Now() >= nextRouteVerification)
-        {
-            nextRouteVerification = m_time.Now() + std::chrono::seconds(2);
-            try
-            {
-                tailgate::linux_frontend::EnsureRoutes(options.InterfaceName, routes);
-            }
-            catch (const std::exception& error)
-            {
-                tailgate::base::Logger("routes").LogWarning(
-                    "could not verify routes: {}", error.what());
-            }
-        }
         if (Lifecycle::Reloading())
         {
             if (!modes.Reload())
@@ -592,9 +692,10 @@ void NodeHost::Run(const NodeHostOptions& options,
                                             options.AdvertiseExitNode,
                                             options.SnatSubnetRoutes,
                                             options.AdvertisedSubnets);
-                }
-            }
-        }
+                        }
+                        netcheck.Request(network.DerpRegions(), network.DerpRegion());
+                    }
+                    }
         if (const auto resolved = resolver.Poll())
         {
             modes.SetStunServer(resolved);
@@ -609,10 +710,29 @@ void NodeHost::Run(const NodeHostOptions& options,
         auto completed = m_node.Wait(eventCount, MaximumPacketsPerTurn, PacketBufferSize);
         for (const auto& event : completed.Transport.PlatformEvents)
         {
+            if (DataplaneEvent::FromValue(event.Token.Value).Type() ==
+                DataplaneEvent::Kind::Network)
+            {
+                routesDirty = true;
+            }
             monitor.ProcessEvent(event);
             localApi.ProcessEvent(event);
         }
         notifyReadyIfNeeded();
+        if (routesDirty && !userspaceOnly)
+        {
+            routesDirty = false;
+            try
+            {
+                tailgate::linux_frontend::EnsureRoutes(options.InterfaceName,
+                                                       m_node.Policy().Routes());
+            }
+            catch (const std::exception& error)
+            {
+                tailgate::base::Logger("routes").LogWarning("could not reconcile routes: {}",
+                                                            error.what());
+            }
+        }
         if (completed.NetworkChanged)
         {
             network = m_node.Network();
@@ -622,6 +742,7 @@ void NodeHost::Run(const NodeHostOptions& options,
                 ApplyRouteChanges(options.InterfaceName, routes, m_node.Policy().Routes());
             }
             routes = m_node.Policy().Routes();
+            routesDirty = true;
             applyDnsConfig();
 #if TAILGATE_ENABLE_SSH
             if (sshServer)
@@ -776,6 +897,32 @@ void NodeHost::Run(const NodeHostOptions& options,
                     {
                         InjectDnsReply(m_node, *reply);
                     }
+                }
+                break;
+            }
+            case DataplaneEvent::Kind::Netcheck:
+            {
+                const auto report = netcheck.Take();
+                if (!report || report->PreferredRegion <= 0 ||
+                    report->PreferredRegion == network.DerpRegion())
+                {
+                    break;
+                }
+                tailgate::base::Log(
+                    tailgate::base::LogLevel::Info,
+                    "netcheck",
+                    std::format("home DERP changed from {} to {} ({})",
+                                network.DerpRegion(),
+                                report->PreferredRegion,
+                                report->PreferredHost));
+                m_node.SetHomeDerpRegion(report->PreferredRegion, report->PreferredHost);
+                network = m_node.Network();
+                status.ApplyNetwork(network);
+                writer.Submit(m_status);
+                publishServiceStatus(false);
+                if (auto* control = m_session.ControlConnection())
+                {
+                    control->SetPreferredDerp(report->PreferredRegion);
                 }
                 break;
             }

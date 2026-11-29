@@ -61,7 +61,13 @@ public:
         NetworkInterface = std::move(networkInterface);
     }
 
+    void SetPreferred(bool preferred) override
+    {
+        Preferred = preferred;
+    }
+
     bool Enabled = true;
+    bool Preferred = false;
     bool Authenticated = true;
     std::string NetworkInterface;
 

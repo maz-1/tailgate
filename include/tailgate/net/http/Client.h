@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,11 +18,13 @@ public:
     Request(std::string method,
             std::string url,
             std::map<std::string, std::string> headers,
-            std::string body)
+            std::string body,
+            std::optional<std::chrono::milliseconds> timeout = std::nullopt)
         : m_method(std::move(method)),
           m_url(std::move(url)),
           m_headers(std::move(headers)),
-          m_body(std::move(body))
+          m_body(std::move(body)),
+          m_timeout(timeout)
     {
     }
 
@@ -46,11 +50,17 @@ public:
         return m_body;
     }
 
+    [[nodiscard]] std::optional<std::chrono::milliseconds> Timeout() const noexcept
+    {
+        return m_timeout;
+    }
+
 private:
     std::string m_method;
     std::string m_url;
     std::map<std::string, std::string> m_headers;
     std::string m_body;
+    std::optional<std::chrono::milliseconds> m_timeout;
 };
 
 class Response final

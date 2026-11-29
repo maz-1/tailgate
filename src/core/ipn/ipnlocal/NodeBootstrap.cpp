@@ -8,6 +8,7 @@
 #include <tailgate/base/Logging.h>
 #include <tailgate/base/Strings.h>
 #include <tailgate/ipn/ipnlocal/NodeError.h>
+#include <tailgate/netcheck/DerpNetcheck.h>
 #if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/acme/Client.h>
 #endif
@@ -343,6 +344,26 @@ NodeBootstrap::Start(const std::string& authKey,
         derpRegion = peer.DerpRegion();
         derpHost = peer.DerpHost();
     }
+
+    // Go clients report the reachable home DERP from netcheck. Probe only when the control map
+    // actually describes regions; a Headscale map without DERP metadata keeps the parsed value.
+    if (!config.DerpRegions().empty())
+    {
+        const auto report = tailgate::netcheck::RunDerpNetcheck(
+            config.DerpRegions(), derpRegion, m_http, std::chrono::seconds(2));
+        if (report.PreferredRegion > 0 && report.PreferredRegion != derpRegion)
+        {
+            tailgate::base::Log(tailgate::base::LogLevel::Info,
+                                "netcheck",
+                                std::format("home DERP changed from {} to {} ({})",
+                                            derpRegion,
+                                            report.PreferredRegion,
+                                            report.PreferredHost));
+            derpRegion = report.PreferredRegion;
+            derpHost = report.PreferredHost;
+        }
+    }
+
     std::optional<net::Endpoint> stunServer;
     if (derpRegion != 0 && !derpHost.empty())
     {
@@ -376,6 +397,8 @@ NodeBootstrap::Start(const std::string& authKey,
         control.SetPreferredDerp(derpRegion);
     }
     control.StartStreaming();
+    config.DerpRegion(derpRegion);
+    config.DerpHost(derpHost);
     return BootstrapResult{.Network = std::move(config),
                            .DerpRegion = derpRegion,
                            .DerpHost = std::move(derpHost),

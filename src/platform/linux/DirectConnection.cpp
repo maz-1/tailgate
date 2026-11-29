@@ -269,10 +269,22 @@ void RunDirectConnection(const std::string& authKey,
                            .ExitNode = exitNode};
     ModeControl modes(switching, std::move(relayOptions));
     tailgate::linux_frontend::NodeHost hostSession(
-        switching, session, eventRegistry, hostedConnections, time, status);
+        switching,
+        session,
+        eventRegistry,
+        hostedConnections,
+        networkInjector.create<tailgate::net::http::Client&>(),
+        time,
+        status);
 #else
     ModeControl modes(node);
-    tailgate::linux_frontend::NodeHost hostSession(node, session, eventRegistry, time, status);
+    tailgate::linux_frontend::NodeHost hostSession(
+        node,
+        session,
+        eventRegistry,
+        networkInjector.create<tailgate::net::http::Client&>(),
+        time,
+        status);
 #endif
 #if TAILGATE_ENABLE_SERVE
     tailgate::serve::ServeConfig serveConfig{};

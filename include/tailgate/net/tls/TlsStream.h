@@ -15,7 +15,8 @@ public:
     TlsStream(tailgate::base::ByteStream& transport,
               const std::string& hostname,
               const std::vector<std::uint8_t>& caPem,
-              bool allowTls13 = false);
+              bool allowTls13 = false,
+              std::string_view alpnProtocol = {});
     ~TlsStream() override;
     TlsStream(const TlsStream&) = delete;
     TlsStream& operator=(const TlsStream&) = delete;

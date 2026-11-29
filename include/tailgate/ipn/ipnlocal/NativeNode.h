@@ -51,6 +51,7 @@ public:
     [[nodiscard]] bool Connected() const;
     [[nodiscard]] bool OwnershipReady() const;
     void UpdateStatus(Status& status) const override;
+    void SetHomeDerpRegion(int region, const std::string& host) override;
     void Shutdown() override;
     [[nodiscard]] bool Ready() const noexcept override;
     [[nodiscard]] wgengine::ping::StartStatus
@@ -86,6 +87,8 @@ private:
     DerpConnections m_derps;
     NetworkPolicy m_policy{""};
     std::size_t m_homeDerp = 0;
+    int m_preferredDerpRegion = 0;
+    std::string m_preferredDerpHost;
     types::netmap::NetworkConfig m_network;
     std::string m_exitNode;
     types::nettype::UdpSocketOptions m_udpOptions;

@@ -25,6 +25,24 @@ struct UserProfile
     std::string ProfilePicUrl;
 };
 
+struct DerpNodeInfo
+{
+    std::string HostName;
+    std::string IPv4;
+    std::string IPv6;
+    int StunPort = 3478;
+    bool StunOnly = false;
+};
+
+struct DerpRegionInfo
+{
+    int Region = 0;
+    std::string Code;
+    bool Avoid = false;
+    bool NoMeasureNoHome = false;
+    std::vector<DerpNodeInfo> Nodes;
+};
+
 class PeerConfig final
 {
 public:
@@ -610,6 +628,16 @@ public:
         return m_derpCode;
     }
 
+    void DerpRegions(std::vector<DerpRegionInfo> regions)
+    {
+        m_derpRegions = std::move(regions);
+    }
+
+    [[nodiscard]] const std::vector<DerpRegionInfo>& DerpRegions() const noexcept
+    {
+        return m_derpRegions;
+    }
+
     void StunHost(std::string stunHost)
     {
         m_stunHost = std::move(stunHost);
@@ -716,6 +744,7 @@ private:
     int m_derpRegion = 0;
     std::string m_derpHost;
     std::string m_derpCode;
+    std::vector<DerpRegionInfo> m_derpRegions;
     std::string m_stunHost;
     int m_stunPort = 3478;
     std::vector<UserProfile> m_userProfiles;

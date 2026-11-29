@@ -144,6 +144,43 @@ std::string DerpHost(const nlohmann::json& region)
     return {};
 }
 
+std::vector<tailgate::types::netmap::DerpRegionInfo> DerpRegions(const nlohmann::json& regions)
+{
+    std::vector<tailgate::types::netmap::DerpRegionInfo> result;
+    for (const auto& [identifier, value] : regions.items())
+    {
+        int regionId = 0;
+        const char* begin = identifier.data();
+        const char* end = begin + identifier.size();
+        const auto [parsed, error] = std::from_chars(begin, end, regionId);
+        if (error != std::errc{} || parsed != end || regionId <= 0 || !value.is_object())
+        {
+            continue;
+        }
+        tailgate::types::netmap::DerpRegionInfo region;
+        region.Region = regionId;
+        region.Code = value.value("RegionCode", std::format("derp-{}", regionId));
+        region.Avoid = value.value("Avoid", false);
+        region.NoMeasureNoHome = value.value("NoMeasureNoHome", false);
+        for (const auto& node : ArrayField(value, "Nodes"))
+        {
+            if (!node.is_object())
+            {
+                continue;
+            }
+            region.Nodes.push_back({
+                .HostName = node.value("HostName", ""),
+                .IPv4 = node.value("IPv4", ""),
+                .IPv6 = node.value("IPv6", ""),
+                .StunPort = node.value("STUNPort", 3478),
+                .StunOnly = node.value("STUNOnly", false),
+            });
+        }
+        result.push_back(std::move(region));
+    }
+    return result;
+}
+
 std::pair<std::string, int> StunEndpoint(const nlohmann::json& region)
 {
     for (const nlohmann::json& node : region.at("Nodes"))
@@ -723,6 +760,7 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
         }
     }
     const nlohmann::json& regions = ObjectField(ObjectField(map, "DERPMap"), "Regions");
+    result.DerpRegions(DerpRegions(regions));
     if (result.DerpRegion() == 0)
     {
         // Single-node tailnets have no peer to borrow a region from; use the lowest advertised.
@@ -830,6 +868,7 @@ bool NetworkMapParser::ApplyUpdate(NetworkConfig& config, const std::string& tex
     }
     if (!updateRegions.empty())
     {
+        config.DerpRegions(DerpRegions(updateRegions));
         const auto homeRegion = updateRegions.find(std::format("{}", config.DerpRegion()));
         if (homeRegion != updateRegions.end())
         {

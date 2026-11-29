@@ -40,6 +40,7 @@ public:
     void ApplyNetworkMap(const types::netmap::NetworkConfig& config);
     void ChangeNetwork(const std::string& networkInterface);
     void SetEnabled(bool enabled);
+    void SetPreferredRegion(int region, const std::string& host);
     [[nodiscard]] derp::Connection& ForRegion(int region);
 #if TAILGATE_ENABLE_HOSTED
     [[nodiscard]] derp::Connection* ForRoute(const hosted::DerpRoute& route);

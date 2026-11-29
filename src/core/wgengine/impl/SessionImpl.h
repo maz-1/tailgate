@@ -46,6 +46,8 @@ public:
                                 std::chrono::milliseconds timeout) override;
     void CancelEndpointDiscovery() noexcept override;
     void Configure(tailgate::wgengine::SessionOptions options) override;
+    void SetHomeDerpRegion(int region) override;
+    void SetPublicEndpoint(const std::optional<tailgate::net::Endpoint>& endpoint) override;
     void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) override;
     void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                      std::string exitNode) override;
@@ -97,6 +99,7 @@ private:
         bool Active = true;
     };
 
+    [[nodiscard]] bool IsSelfEndpoint(const tailgate::net::Endpoint& endpoint) const noexcept;
     [[nodiscard]] PeerState* FindPeer(const tailgate::crypto::Bytes32& peer) noexcept;
     [[nodiscard]] const PeerState* FindPeer(const tailgate::crypto::Bytes32& peer) const noexcept;
     [[nodiscard]] PeerState* FindDiscoPeer(const tailgate::crypto::Bytes32& discoKey) noexcept;
@@ -152,6 +155,7 @@ private:
     std::optional<Discovery> m_discovery;
     bool m_configured = false;
     tailgate::net::Endpoint m_advertisedEndpoint;
+    std::optional<tailgate::net::Endpoint> m_publicEndpoint;
     int m_homeDerpRegion = 0;
     tailgate::base::TimeProvider::TimePoint m_nextMaintenance;
 };

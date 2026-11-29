@@ -217,7 +217,14 @@ void ConnectionImpl::SetEndpoints(std::vector<tailgate::control::client::MapEndp
 void ConnectionImpl::SetPreferredDerp(int region)
 {
     m_preferredDerp = region;
-    ActiveSession().SetPreferredDerp(region);
+    if (m_session)
+    {
+        m_session->SetPreferredDerp(region);
+    }
+    else
+    {
+        ActiveSession().SetPreferredDerp(region);
+    }
 }
 
 void ConnectionImpl::StartStreaming()

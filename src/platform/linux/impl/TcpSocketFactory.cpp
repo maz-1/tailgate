@@ -116,7 +116,11 @@ public:
             try
             {
                 m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
-                    *m_transport, *options.TlsServerName, caPem, allowTls13);
+                    *m_transport,
+                    *options.TlsServerName,
+                    caPem,
+                    allowTls13,
+                    options.TlsAlpnProtocol.value_or(std::string{}));
             }
             catch (const std::runtime_error& error)
             {
@@ -129,7 +133,11 @@ public:
                 m_tls.reset();
                 m_transport = OpenConnectedTcpStream(options, resolver, binder);
                 m_tls = std::make_unique<tailgate::net::tls::TlsStream>(
-                    *m_transport, *options.TlsServerName, caPem, false);
+                    *m_transport,
+                    *options.TlsServerName,
+                    caPem,
+                    false,
+                    options.TlsAlpnProtocol.value_or(std::string{}));
                 RememberTls12OnlyHost(*options.TlsServerName);
             }
         }

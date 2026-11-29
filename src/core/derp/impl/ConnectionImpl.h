@@ -30,6 +30,7 @@ public:
     void Maintain() override;
     void SetEnabled(bool enabled) override;
     void ChangeNetwork(std::string networkInterface) override;
+    void SetPreferred(bool preferred) override;
     [[nodiscard]] bool Connected() const noexcept override;
 
 private:

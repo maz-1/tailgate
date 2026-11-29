@@ -5,6 +5,7 @@
 
 #include <tailgate/base/TimeProvider.h>
 #include <tailgate/ipn/ipnlocal/NodeBackend.h>
+#include <tailgate/net/http/Client.h>
 #if TAILGATE_ENABLE_FUNNEL
 #include <tailgate/serve/FunnelConfig.h>
 #endif
@@ -59,12 +60,14 @@ public:
              wgengine::Session& session,
              event::EventRegistry& events,
              HostedConnectionRegistry& hostedConnections,
+             net::http::Client& http,
              base::TimeProvider& time,
              DaemonStatus& status);
 #else
     NodeHost(ipn::ipnlocal::NodeBackend& node,
              wgengine::Session& session,
              event::EventRegistry& events,
+             net::http::Client& http,
              base::TimeProvider& time,
              DaemonStatus& status);
 #endif
@@ -78,6 +81,7 @@ private:
 #if TAILGATE_ENABLE_HOSTED
     HostedConnectionRegistry& m_hostedConnections;
 #endif
+    net::http::Client& m_http;
     base::TimeProvider& m_time;
     DaemonStatus& m_status;
 };

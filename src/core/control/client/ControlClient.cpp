@@ -618,6 +618,7 @@ public:
     tailgate::control::client::MapStreamResponse MapResponse;
     std::vector<tailgate::control::client::MapEndpoint> Endpoints;
     std::optional<NetworkConfig> CurrentMap;
+    int PreferredDerp = 0;
     std::string LastPingUrl;
     tailgate::control::base::H2HeaderDecoder HeaderDecoder;
     std::unique_ptr<tailgate::control::base::NoiseTransport> Transport;
@@ -906,6 +907,10 @@ void ControlClient::SetDnsTxt(const std::string& name, const std::string& value)
 
 void ControlClient::UpdateHostInfo(int preferredDerp)
 {
+    if (preferredDerp > 0)
+    {
+        Implementation->PreferredDerp = preferredDerp;
+    }
     const std::vector<std::uint8_t> body =
         tailgate::control::client::ControlRequest::BuildMap(Implementation->NodeKey,
                                                             Implementation->DiscoKey,
@@ -947,6 +952,7 @@ void ControlClient::SetEndpoints(std::vector<tailgate::control::client::MapEndpo
 
 void ControlClient::SetPreferredDerp(int region)
 {
+    Implementation->PreferredDerp = region;
     const std::uint32_t streamId = Implementation->NextStreamId;
     Implementation->NextStreamId += 2;
     Implementation->MapResponse.Start(streamId);

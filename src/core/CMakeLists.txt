@@ -12,6 +12,7 @@ if(TAILGATE_ENABLE_HOSTED)
 endif()
 add_subdirectory(ipn)
 add_subdirectory(net)
+add_subdirectory(netcheck)
 if(TAILGATE_ENABLE_QR)
     add_subdirectory(qr)
 endif()
@@ -45,6 +46,7 @@ target_link_libraries(
         tailgate_core_net_packet
         tailgate_core_net_stun
         tailgate_core_net_tls
+        tailgate_core_netcheck
         $<$<BOOL:${TAILGATE_ENABLE_QR}>:tailgate_core_qr>
         $<$<OR:$<BOOL:${TAILGATE_ENABLE_FUNNEL}>,$<BOOL:${TAILGATE_ENABLE_SERVE}>>:tailgate_core_serve>
         $<$<BOOL:${TAILGATE_ENABLE_FUNNEL}>:tailgate_core_serve_acme>

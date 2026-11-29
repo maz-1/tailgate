@@ -110,6 +110,7 @@ void RunHostedClient(const std::string& url,
                         .Service = endpoint.Port,
                         .NetworkInterface = underlayInterface,
                         .TlsServerName = endpoint.Host,
+                        .TlsAlpnProtocol = std::nullopt,
                         .IoTimeout = std::chrono::seconds(
                             tailgate::linux_frontend::impl::TcpStream::ControlIoTimeoutSeconds),
                         .ConnectTimeout = std::nullopt,
@@ -233,6 +234,7 @@ void RunHostedClient(const std::string& url,
         networkSession,
         networkInjector.create<EventRegistry&>(),
         networkInjector.create<tailgate::linux_frontend::HostedConnectionRegistry&>(),
+        networkInjector.create<tailgate::net::http::Client&>(),
         time,
         status);
 #if TAILGATE_ENABLE_SERVE

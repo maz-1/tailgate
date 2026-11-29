@@ -183,6 +183,11 @@ void SessionImpl::Configure(tailgate::wgengine::SessionOptions options)
     UpdatePeers(options.Peers, exitNode);
 }
 
+void SessionImpl::SetHomeDerpRegion(int region)
+{
+    m_homeDerpRegion = region;
+}
+
 void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                               std::string exitNode)
 {
@@ -265,6 +270,11 @@ void SessionImpl::SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint)
     m_advertisedEndpoint = endpoint;
 }
 
+void SessionImpl::SetPublicEndpoint(const std::optional<tailgate::net::Endpoint>& endpoint)
+{
+    m_publicEndpoint = endpoint;
+}
+
 void SessionImpl::SendPacket(std::span<const std::uint8_t> plaintext)
 {
     if (m_configured)
@@ -308,7 +318,10 @@ SessionImpl::SendDiscoPing(const tailgate::crypto::Bytes32& peerKey)
     m_connection.ProbePeer(peerKey, ping);
     for (const tailgate::net::Endpoint& endpoint : peer->Endpoints)
     {
-        (void)m_connection.TrySendProbe(endpoint, ping);
+        if (!IsSelfEndpoint(endpoint))
+        {
+            (void)m_connection.TrySendProbe(endpoint, ping);
+        }
     }
     return transaction;
 }
@@ -436,7 +449,10 @@ void SessionImpl::StartDirectProbe(PeerState& peer)
     m_connection.ProbePeer(peer.PublicKey, ping);
     for (const tailgate::net::Endpoint& endpoint : peer.Endpoints)
     {
-        (void)m_connection.TrySendProbe(endpoint, ping);
+        if (!IsSelfEndpoint(endpoint))
+        {
+            (void)m_connection.TrySendProbe(endpoint, ping);
+        }
     }
     if (m_advertisedEndpoint.Port() != 0)
     {
@@ -485,7 +501,10 @@ void SessionImpl::Dispatch(
         }
         for (const tailgate::net::Endpoint& endpoint : peer->Endpoints)
         {
-            (void)m_connection.TrySendProbe(endpoint, packet.Payload);
+            if (!IsSelfEndpoint(endpoint))
+            {
+                (void)m_connection.TrySendProbe(endpoint, packet.Payload);
+            }
         }
     }
 }
@@ -629,10 +648,29 @@ bool SessionImpl::ProcessDiscoPacket(
     return true;
 }
 
+bool SessionImpl::IsSelfEndpoint(const tailgate::net::Endpoint& endpoint) const noexcept
+{
+    // A peer behind the same NAT advertises our own public socket as its direct endpoint. Sending
+    // there requires NAT hairpinning, which routers commonly do not provide; DERP is the only
+    // reliable path in that case.
+    if (m_publicEndpoint && *m_publicEndpoint == endpoint)
+    {
+        return true;
+    }
+    return m_advertisedEndpoint.Port() != 0 && m_advertisedEndpoint == endpoint;
+}
+
 void SessionImpl::MarkDirect(PeerState& peer,
                              const tailgate::net::Endpoint& endpoint,
                              tailgate::wgengine::SessionWaitResult& result)
 {
+    if (IsSelfEndpoint(endpoint))
+    {
+        m_connection.ResetPath(peer.PublicKey,
+                               tailgate::wgengine::magicsock::PeerPathState::ResetMode::
+                                   ForgetVerifiedEndpoints);
+        return;
+    }
     if (m_connection.MarkDirect(peer.PublicKey, endpoint))
     {
         base::Logger("magicsock")

@@ -98,6 +98,34 @@ void NativeNode::UpdateNetwork(types::netmap::NetworkConfig network)
     m_session.UpdatePeers(network.Peers(), m_exitNode);
     m_runtime.SetNetworkConfig(network);
     m_network = std::move(network);
+    if (m_preferredDerpRegion > 0 && !m_preferredDerpHost.empty())
+    {
+        m_network.DerpRegion(m_preferredDerpRegion);
+        m_network.DerpHost(m_preferredDerpHost);
+    }
+}
+
+void NativeNode::SetHomeDerpRegion(int region, const std::string& host)
+{
+    if (region <= 0 || host.empty())
+    {
+        return;
+    }
+    m_derps.SetPreferredRegion(region, host);
+    m_homeDerp = m_derps.Ensure(region, host, true);
+    m_session.SetHomeDerpRegion(region);
+    m_preferredDerpRegion = region;
+    m_preferredDerpHost = host;
+    m_network.DerpRegion(region);
+    m_network.DerpHost(host);
+    for (const auto& candidate : m_network.DerpRegions())
+    {
+        if (candidate.Region == region)
+        {
+            m_network.DerpCode(candidate.Code);
+            break;
+        }
+    }
 }
 
 PacketDelivery NativeNode::Delivery()
@@ -429,6 +457,7 @@ void NativeNode::PublishEndpoints(const net::Endpoint& local,
                                   std::optional<net::Endpoint> publicEndpoint)
 {
     m_session.SetAdvertisedEndpoint(local);
+    m_session.SetPublicEndpoint(publicEndpoint);
     if (auto* connection = m_session.ControlConnection())
     {
         std::vector<control::client::MapEndpoint> endpoints;

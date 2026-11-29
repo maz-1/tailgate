@@ -74,6 +74,16 @@ void DerpConnections::ChangeNetwork(const std::string& networkInterface)
     }
 }
 
+void DerpConnections::SetPreferredRegion(int region, const std::string& host)
+{
+    Ensure(region, host, true);
+    for (DerpRuntime& entry : m_entries)
+    {
+        const bool preferred = entry.Region == region;
+        m_session.DerpConnection(entry.Connection).SetPreferred(preferred);
+    }
+}
+
 void DerpConnections::SetEnabled(bool enabled)
 {
     m_enabled = enabled;

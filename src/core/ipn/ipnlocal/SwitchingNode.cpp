@@ -415,6 +415,15 @@ void SwitchingNode::UpdateStatus(Status& status) const
     Active().UpdateStatus(status);
 }
 
+void SwitchingNode::SetHomeDerpRegion(int region, const std::string& host)
+{
+    m_native.SetHomeDerpRegion(region, host);
+    if (m_hosted.HasTransport())
+    {
+        m_hosted.SetHomeDerpRegion(region, host);
+    }
+}
+
 void SwitchingNode::PublishEndpoints(const net::Endpoint& local,
                                      std::optional<net::Endpoint> endpoint)
 {

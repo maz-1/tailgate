@@ -110,7 +110,8 @@ public:
     Impl(ByteStream& transport,
          const std::string& hostname,
          const std::vector<std::uint8_t>& caPem,
-         bool allowTls13)
+         bool allowTls13,
+         std::string_view alpnProtocol)
         : Impl(transport)
     {
         CaChain = ParseOrLookupCaChain(caPem);
@@ -129,6 +130,17 @@ public:
         if (!allowTls13)
         {
             mbedtls_ssl_conf_max_tls_version(&Config, MBEDTLS_SSL_VERSION_TLS1_2);
+        }
+        if (!alpnProtocol.empty())
+        {
+            // mbedtls stores the protocol pointer list, so the strings must outlive the config.
+            AlpnProtocol = std::string(alpnProtocol);
+            const char* protocols[] = {AlpnProtocol.c_str(), nullptr};
+            result = mbedtls_ssl_conf_alpn_protocols(&Config, protocols);
+            if (result != 0)
+            {
+                throw TlsError("TLS ALPN configuration failed", result);
+            }
         }
         result = mbedtls_ssl_setup(&Ssl, &Config);
         if (result != 0)
@@ -223,6 +235,7 @@ public:
     std::shared_ptr<const ParsedCaChain> CaChain;
     mbedtls_ssl_context Ssl{};
     mbedtls_ssl_config Config{};
+    std::string AlpnProtocol;
     bool ReadWantsWrite = false;
     bool WriteWantsRead = false;
     bool HandshakeFinished = false;
@@ -244,8 +257,10 @@ private:
 TlsStream::TlsStream(ByteStream& transport,
                      const std::string& hostname,
                      const std::vector<std::uint8_t>& caPem,
-                     bool allowTls13)
-    : Implementation(std::make_unique<Impl>(transport, hostname, caPem, allowTls13))
+                     bool allowTls13,
+                     std::string_view alpnProtocol)
+    : Implementation(
+          std::make_unique<Impl>(transport, hostname, caPem, allowTls13, alpnProtocol))
 {
 }
 

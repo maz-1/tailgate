@@ -23,6 +23,7 @@ public:
         Network,
         DohDns,
         LoopbackDns,
+        Netcheck,
     };
 
     constexpr DataplaneEvent(Kind kind, std::uint32_t index = 0) noexcept
