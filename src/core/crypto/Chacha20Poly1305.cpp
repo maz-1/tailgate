@@ -12,6 +12,11 @@
 extern "C" void TailgateChacha20Rvv(std::uint8_t* output, const std::uint32_t* state) noexcept;
 #endif
 
+#if defined(TAILGATE_AEAD_MIPS32R2)
+// impl/Chacha20Mips32.S: one scalar ChaCha20 block per call, MIPS32r2 ROTR throughout.
+extern "C" void TailgateChacha20Mips32(std::uint8_t* output, const std::uint32_t* state) noexcept;
+#endif
+
 // Four ChaCha20 blocks share every round, so a quarter round is applied lane-wise over four
 // independent messages. Keeping the state transposed lets the compiler emit one vector operation
 // per statement instead of one per lane. This only helps where the target actually has a vector
@@ -140,6 +145,16 @@ void ChaCha20Keystream(std::uint8_t* output,
         TailgateChacha20Rvv(output, initial);
         return;
     }
+#endif
+#if defined(TAILGATE_AEAD_MIPS32R2)
+    // The MIPS kernel produces one block per call; the caller-side loop keeps the four-block shape
+    // of the other backends without duplicating the round code in assembly.
+    for (std::size_t block = 0; block < blocks; ++block)
+    {
+        initial[12] = counter + static_cast<std::uint32_t>(block);
+        TailgateChacha20Mips32(output + (block * 64), initial);
+    }
+    return;
 #endif
 #if defined(TAILGATE_AEAD_PARALLEL_BLOCKS)
     Vector state[16];

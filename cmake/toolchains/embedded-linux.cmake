@@ -16,6 +16,19 @@
 # Boards whose vector unit predates RVV 1.0 (T-Head C906) can additionally use the vectorised
 # ChaCha20 kernel: pass -DTAILGATE_RVV_ROLLBACK=ON together with -DTAILGATE_RVV_ROLLBACK_EMIT_CXX,
 # -DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS. See cmake/RvvRollback.cmake.
+#
+# MT7621 (MIPS 1004Kc, 2C4T) preset, e.g. for an OpenWrt musl toolchain:
+#   cmake -S . -B build-mt7621 -G Ninja \
+#     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake \
+#     -DTAILGATE_CROSS_TRIPLE=mipsel-linux-musl \
+#     -DTAILGATE_CROSS_COMPILER_PREFIX=mipsel-openwrt-linux-musl- \
+#     -DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_EMBEDDED_FASTPATH=ON \
+#     -DTAILGATE_MIPS_DSPR2=ON -DTAILGATE_DATAPATH_WORKERS=2
+# DSPR2 implies -march=mips32r2 -mtune=1004kc -mdspr2 and enables both hand-written kernels.
+# Benchmarks on the board should pin the worker threads to separate 1004Kc cores and watch
+# /proc/interrupts: the MT7621 ethernet IRQs are best kept off the AEAD workers.
+# Generic mipsel (no MIPS32r2, no DSP) keeps the portable C kernels so it still runs under
+# qemu-mipsel-static, which is what the embedded CI matrix uses.
 
 set(CMAKE_SYSTEM_NAME Linux)
 
@@ -58,6 +71,33 @@ elseif(TAILGATE_CROSS_TRIPLE MATCHES "^i[3-6]86")
     set(CMAKE_SYSTEM_PROCESSOR i686)
 endif()
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
+    # Generic mipsel keeps the toolchain's portable instruction set so qemu-mipsel-static and older
+    # routers stay supported. Boards with a MIPS32r2 core opt in explicitly:
+    #   MT7621 (MIPS 1004Kc, DSP ASE r2): -DTAILGATE_MIPS_DSPR2=ON
+    #   other MIPS32r2 cores:             -DTAILGATE_MIPS32R2=ON
+    # -DTAILGATE_MIPS_ARCH=24kc overrides the compiler's -march value when a board needs one.
+    set(TAILGATE_MIPS_ARCH
+        ""
+        CACHE STRING "MIPS -march= value (empty keeps the toolchain default)")
+    option(TAILGATE_MIPS32R2 "Use the MIPS32r2 scalar ChaCha20 kernel" OFF)
+    option(TAILGATE_MIPS_DSPR2
+           "Use the DSP ASE r2 Poly1305 kernel and MT7621 tuning (implies TAILGATE_MIPS32R2)" OFF)
+    if(TAILGATE_MIPS_ARCH)
+        add_compile_options(-march=${TAILGATE_MIPS_ARCH})
+    endif()
+    if(TAILGATE_MIPS_DSPR2)
+        if(NOT TAILGATE_MIPS_ARCH)
+            # MIPS 1004Kc: MIPS32r2 with MT7621 tuning and the four-accumulator DSP ASE.
+            add_compile_options(-march=mips32r2 -mtune=1004kc)
+        endif()
+        add_compile_options(-mdspr2)
+        set(TAILGATE_MIPS32R2
+            ON
+            CACHE BOOL "Use the MIPS32r2 scalar ChaCha20 kernel" FORCE)
+    endif()
+endif()
+
 set(CMAKE_C_COMPILER "${TAILGATE_CROSS_COMPILER_PREFIX}gcc")
 set(CMAKE_CXX_COMPILER "${TAILGATE_CROSS_COMPILER_PREFIX}g++")
 
@@ -81,5 +121,8 @@ list(
     TAILGATE_CROSS_COMPILER_PREFIX
     TAILGATE_ARMV8_CRYPTO
     TAILGATE_ARMV7_NEON
+    TAILGATE_MIPS_ARCH
+    TAILGATE_MIPS32R2
+    TAILGATE_MIPS_DSPR2
     TAILGATE_RISCV_NO_FENCE_TSO
 )

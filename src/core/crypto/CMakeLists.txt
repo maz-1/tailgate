@@ -31,6 +31,18 @@ if(NOT MSVC)
                                 PROPERTIES COMPILE_OPTIONS "-O3")
 endif()
 
+if(TAILGATE_MIPS32R2)
+    enable_language(ASM)
+    target_sources(tailgate_core_crypto PRIVATE impl/Chacha20Mips32.S)
+    target_compile_definitions(tailgate_core_crypto PRIVATE TAILGATE_AEAD_MIPS32R2=1)
+endif()
+
+if(TAILGATE_MIPS_DSPR2)
+    enable_language(ASM)
+    target_sources(tailgate_core_crypto PRIVATE impl/Poly1305MipsDsp.S)
+    target_compile_definitions(tailgate_core_crypto PRIVATE TAILGATE_POLY1305_DSPR2=1)
+endif()
+
 if(TAILGATE_RVV_ROLLBACK AND TAILGATE_EMBEDDED_FASTPATH)
     tailgate_add_rvv_rollback_object(TAILGATE_CHACHA20_RVV_OBJECT
                                      "${CMAKE_CURRENT_SOURCE_DIR}/impl/Chacha20Rvv.cpp")

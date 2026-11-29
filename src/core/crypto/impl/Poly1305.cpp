@@ -4,6 +4,13 @@
 #include <cstring>
 #include <iterator>
 
+#if defined(TAILGATE_POLY1305_DSPR2)
+extern "C" void TailgatePoly1305DspMultiply(const std::uint32_t* h,
+                                            const std::uint32_t* r,
+                                            const std::uint32_t* s,
+                                            std::uint64_t* d) noexcept;
+#endif
+
 namespace tailgate::crypto::detail
 {
 namespace
@@ -43,6 +50,19 @@ constexpr std::uint64_t Limb42Mask = 0x3ffffffffffULL;
 
 void Poly1305_32::Block(const std::uint8_t* block, std::uint32_t highBit) noexcept
 {
+    const std::uint32_t h0 = H[0] + (Load32(block) & Limb26Mask);
+    const std::uint32_t h1 = H[1] + ((Load32(block + 3) >> 2U) & Limb26Mask);
+    const std::uint32_t h2 = H[2] + ((Load32(block + 6) >> 4U) & Limb26Mask);
+    const std::uint32_t h3 = H[3] + ((Load32(block + 9) >> 6U) & Limb26Mask);
+    const std::uint32_t h4 = H[4] + ((Load32(block + 12) >> 8U) | highBit);
+
+    std::uint64_t d[5]{};
+#if defined(TAILGATE_POLY1305_DSPR2)
+    // MT7621: spread the five outputs over the four DSP accumulators.
+    const std::uint32_t h[5] = {h0, h1, h2, h3, h4};
+    const std::uint32_t s[5] = {0, R[1] * 5U, R[2] * 5U, R[3] * 5U, R[4] * 5U};
+    TailgatePoly1305DspMultiply(h, R, s, d);
+#else
     const std::uint32_t r0 = R[0];
     const std::uint32_t r1 = R[1];
     const std::uint32_t r2 = R[2];
@@ -53,52 +73,37 @@ void Poly1305_32::Block(const std::uint8_t* block, std::uint32_t highBit) noexce
     const std::uint32_t s3 = r3 * 5U;
     const std::uint32_t s4 = r4 * 5U;
 
-    const std::uint32_t h0 = H[0] + (Load32(block) & Limb26Mask);
-    const std::uint32_t h1 = H[1] + ((Load32(block + 3) >> 2U) & Limb26Mask);
-    const std::uint32_t h2 = H[2] + ((Load32(block + 6) >> 4U) & Limb26Mask);
-    const std::uint32_t h3 = H[3] + ((Load32(block + 9) >> 6U) & Limb26Mask);
-    const std::uint32_t h4 = H[4] + ((Load32(block + 12) >> 8U) | highBit);
+    d[0] = (static_cast<std::uint64_t>(h0) * r0) + (static_cast<std::uint64_t>(h1) * s4) +
+           (static_cast<std::uint64_t>(h2) * s3) + (static_cast<std::uint64_t>(h3) * s2) +
+           (static_cast<std::uint64_t>(h4) * s1);
+    d[1] = (static_cast<std::uint64_t>(h0) * r1) + (static_cast<std::uint64_t>(h1) * r0) +
+           (static_cast<std::uint64_t>(h2) * s4) + (static_cast<std::uint64_t>(h3) * s3) +
+           (static_cast<std::uint64_t>(h4) * s2);
+    d[2] = (static_cast<std::uint64_t>(h0) * r2) + (static_cast<std::uint64_t>(h1) * r1) +
+           (static_cast<std::uint64_t>(h2) * r0) + (static_cast<std::uint64_t>(h3) * s4) +
+           (static_cast<std::uint64_t>(h4) * s3);
+    d[3] = (static_cast<std::uint64_t>(h0) * r3) + (static_cast<std::uint64_t>(h1) * r2) +
+           (static_cast<std::uint64_t>(h2) * r1) + (static_cast<std::uint64_t>(h3) * r0) +
+           (static_cast<std::uint64_t>(h4) * s4);
+    d[4] = (static_cast<std::uint64_t>(h0) * r4) + (static_cast<std::uint64_t>(h1) * r3) +
+           (static_cast<std::uint64_t>(h2) * r2) + (static_cast<std::uint64_t>(h3) * r1) +
+           (static_cast<std::uint64_t>(h4) * r0);
+#endif
 
-    std::uint64_t d0 = (static_cast<std::uint64_t>(h0) * r0) +
-                       (static_cast<std::uint64_t>(h1) * s4) +
-                       (static_cast<std::uint64_t>(h2) * s3) +
-                       (static_cast<std::uint64_t>(h3) * s2) +
-                       (static_cast<std::uint64_t>(h4) * s1);
-    std::uint64_t d1 = (static_cast<std::uint64_t>(h0) * r1) +
-                       (static_cast<std::uint64_t>(h1) * r0) +
-                       (static_cast<std::uint64_t>(h2) * s4) +
-                       (static_cast<std::uint64_t>(h3) * s3) +
-                       (static_cast<std::uint64_t>(h4) * s2);
-    std::uint64_t d2 = (static_cast<std::uint64_t>(h0) * r2) +
-                       (static_cast<std::uint64_t>(h1) * r1) +
-                       (static_cast<std::uint64_t>(h2) * r0) +
-                       (static_cast<std::uint64_t>(h3) * s4) +
-                       (static_cast<std::uint64_t>(h4) * s3);
-    std::uint64_t d3 = (static_cast<std::uint64_t>(h0) * r3) +
-                       (static_cast<std::uint64_t>(h1) * r2) +
-                       (static_cast<std::uint64_t>(h2) * r1) +
-                       (static_cast<std::uint64_t>(h3) * r0) +
-                       (static_cast<std::uint64_t>(h4) * s4);
-    std::uint64_t d4 = (static_cast<std::uint64_t>(h0) * r4) +
-                       (static_cast<std::uint64_t>(h1) * r3) +
-                       (static_cast<std::uint64_t>(h2) * r2) +
-                       (static_cast<std::uint64_t>(h3) * r1) +
-                       (static_cast<std::uint64_t>(h4) * r0);
-
-    std::uint32_t carry = static_cast<std::uint32_t>(d0 >> 26U);
-    H[0] = static_cast<std::uint32_t>(d0) & Limb26Mask;
-    d1 += carry;
-    carry = static_cast<std::uint32_t>(d1 >> 26U);
-    H[1] = static_cast<std::uint32_t>(d1) & Limb26Mask;
-    d2 += carry;
-    carry = static_cast<std::uint32_t>(d2 >> 26U);
-    H[2] = static_cast<std::uint32_t>(d2) & Limb26Mask;
-    d3 += carry;
-    carry = static_cast<std::uint32_t>(d3 >> 26U);
-    H[3] = static_cast<std::uint32_t>(d3) & Limb26Mask;
-    d4 += carry;
-    carry = static_cast<std::uint32_t>(d4 >> 26U);
-    H[4] = static_cast<std::uint32_t>(d4) & Limb26Mask;
+    std::uint32_t carry = static_cast<std::uint32_t>(d[0] >> 26U);
+    H[0] = static_cast<std::uint32_t>(d[0]) & Limb26Mask;
+    d[1] += carry;
+    carry = static_cast<std::uint32_t>(d[1] >> 26U);
+    H[1] = static_cast<std::uint32_t>(d[1]) & Limb26Mask;
+    d[2] += carry;
+    carry = static_cast<std::uint32_t>(d[2] >> 26U);
+    H[2] = static_cast<std::uint32_t>(d[2]) & Limb26Mask;
+    d[3] += carry;
+    carry = static_cast<std::uint32_t>(d[3] >> 26U);
+    H[3] = static_cast<std::uint32_t>(d[3]) & Limb26Mask;
+    d[4] += carry;
+    carry = static_cast<std::uint32_t>(d[4] >> 26U);
+    H[4] = static_cast<std::uint32_t>(d[4]) & Limb26Mask;
     H[0] += carry * 5U;
     carry = H[0] >> 26U;
     H[0] &= Limb26Mask;
