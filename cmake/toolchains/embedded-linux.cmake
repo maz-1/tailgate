@@ -17,14 +17,18 @@
 # ChaCha20 kernel: pass -DTAILGATE_RVV_ROLLBACK=ON together with -DTAILGATE_RVV_ROLLBACK_EMIT_CXX,
 # -DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS. See cmake/RvvRollback.cmake.
 #
-# MT7621 (MIPS 1004Kc, 2C4T) preset, e.g. for an OpenWrt musl toolchain:
+# MT7621 (MIPS 1004Kc, 2C4T) preset with the OpenWrt SDK toolchain (soft-float musl):
 #   cmake -S . -B build-mt7621 -G Ninja \
 #     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake \
 #     -DTAILGATE_CROSS_TRIPLE=mipsel-linux-musl \
 #     -DTAILGATE_CROSS_COMPILER_PREFIX=mipsel-openwrt-linux-musl- \
+#     -DTAILGATE_CROSS_SYSROOT=$SDK/staging_dir/target-mipsel_24kc_musl \
 #     -DTAILGATE_EMBEDDED_MINIMAL=ON -DTAILGATE_EMBEDDED_FASTPATH=ON \
-#     -DTAILGATE_MIPS_DSPR2=ON -DTAILGATE_DATAPATH_WORKERS=2
-# DSPR2 implies -march=mips32r2 -mtune=1004kc -mdspr2 and enables both hand-written kernels.
+#     -DTAILGATE_MIPS32R2=ON -DTAILGATE_DATAPATH_WORKERS=2
+# 1004Kc is MIPS32r2, so the scalar ChaCha20 kernel applies. It implements only DSP ASE r1, not
+# r2, so TAILGATE_MIPS_DSPR2 (which emits $ac0..$ac3 maddu forms) must stay OFF here; it is for
+# cores that really implement DSP ASE r2. The toolchain must be a soft-float one: MT7621 has no
+# FPU and hard-float code dies with SIGILL.
 # Benchmarks on the board should pin the worker threads to separate 1004Kc cores and watch
 # /proc/interrupts: the MT7621 ethernet IRQs are best kept off the AEAD workers.
 # Generic mipsel (no MIPS32r2, no DSP) keeps the portable C kernels so it still runs under
@@ -74,15 +78,17 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
     # Generic mipsel keeps the toolchain's portable instruction set so qemu-mipsel-static and older
     # routers stay supported. Boards with a MIPS32r2 core opt in explicitly:
-    #   MT7621 (MIPS 1004Kc, DSP ASE r2): -DTAILGATE_MIPS_DSPR2=ON
-    #   other MIPS32r2 cores:             -DTAILGATE_MIPS32R2=ON
+    #   MT7621 (MIPS 1004Kc):  -DTAILGATE_MIPS32R2=ON
+    #   DSP ASE r2 cores only: -DTAILGATE_MIPS_DSPR2=ON (1004Kc has DSP r1, not r2)
     # -DTAILGATE_MIPS_ARCH=24kc overrides the compiler's -march value when a board needs one.
     set(TAILGATE_MIPS_ARCH
         ""
         CACHE STRING "MIPS -march= value (empty keeps the toolchain default)")
     option(TAILGATE_MIPS32R2 "Use the MIPS32r2 scalar ChaCha20 kernel" OFF)
     option(TAILGATE_MIPS_DSPR2
-           "Use the DSP ASE r2 Poly1305 kernel and MT7621 tuning (implies TAILGATE_MIPS32R2)" OFF)
+           "Use the DSP ASE r2 (four-accumulator) Poly1305 kernel; not for 1004Kc, which only has \
+DSP r1 (implies TAILGATE_MIPS32R2)"
+           OFF)
     if(TAILGATE_MIPS_ARCH)
         add_compile_options(-march=${TAILGATE_MIPS_ARCH})
     elseif(TAILGATE_MIPS32R2)
@@ -90,11 +96,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
         add_compile_options(-march=mips32r2)
     endif()
     if(TAILGATE_MIPS_DSPR2)
-        if(NOT TAILGATE_MIPS_ARCH)
-            # MIPS 1004Kc: MIPS32r2 with MT7621 tuning and the four-accumulator DSP ASE.
-            add_compile_options(-march=mips32r2 -mtune=1004kc)
-        endif()
-        add_compile_options(-mdspr2)
+        # The four-accumulator kernel needs DSP ASE r2 and the MIPS32r2 ROTR instruction.
+        add_compile_options(-mdspr2 -march=mips32r2)
         set(TAILGATE_MIPS32R2
             ON
             CACHE BOOL "Use the MIPS32r2 scalar ChaCha20 kernel" FORCE)

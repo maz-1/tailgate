@@ -6,6 +6,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     string(APPEND CMAKE_C_STANDARD_LIBRARIES " -latomic")
 endif()
 
+# OpenWrt's static libstdc++.a references _Unwind_Resume from libgcc_eh, but its GCC driver does not
+# add that library for -static links. Appending it to the standard libraries keeps it behind
+# libstdc++ on the link line, which static archives require.
+if(TAILGATE_STATIC_LINKING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^mips" AND
+   CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+    string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " -lgcc_eh")
+endif()
+
 function(_tailgate_target_add_warning_flags target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)

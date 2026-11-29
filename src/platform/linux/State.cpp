@@ -492,7 +492,7 @@ void ConfigureProxyRuntime(ProxyRuntimeConfig config)
     std::lock_guard lock(StorageConfigMutex());
     if (config.TunInterface.empty())
     {
-        config.TunInterface = "tailgate0";
+        config.TunInterface = "tailscale0";
     }
     ActiveProxyRuntime() = std::move(config);
 }

@@ -8,6 +8,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -790,6 +792,36 @@ void WaitForOnlineAuthorization(pid_t pid,
     throw std::runtime_error("timed out waiting for Tailscale login authorization");
 }
 
+// OpenWrt's PID 1 is procd. On such a system the service manager owns tailscaled, so the CLI must
+// reuse that instance instead of forking a second daemon (the LuCI app runs the init script first
+// and then `tailscale up`, a few hundred milliseconds later).
+bool IsInitManagedSystem() noexcept
+{
+    std::ifstream comm("/proc/1/comm");
+    std::string name;
+    return static_cast<bool>(std::getline(comm, name)) && name == "procd";
+}
+
+std::optional<tailgate::linux_frontend::DaemonStatus>
+WaitForInitManagedDaemon(std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true)
+    {
+        std::optional<tailgate::linux_frontend::DaemonStatus> status =
+            tailgate::linux_frontend::ReadDaemonStatus();
+        if (status && tailgate::linux_frontend::IsProcessRunning(status->ProcessId))
+        {
+            return status;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            return std::nullopt;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
 tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
 {
     tailgate::linux_frontend::RemoveLegacyHostedProfiles();
@@ -815,7 +847,20 @@ tailgate::platform::UpResult RunUp(const tailgate::cli::UpOptions& options)
         throw std::runtime_error(
             "this node is running expose; stop expose before enabling --tailgate");
     }
-    const auto existing = tailgate::linux_frontend::ReadDaemonStatus();
+    std::optional<tailgate::linux_frontend::DaemonStatus> existing =
+        tailgate::linux_frontend::ReadDaemonStatus();
+    if ((!existing || !tailgate::linux_frontend::IsProcessRunning(existing->ProcessId)) &&
+        !options.Foreground && IsInitManagedSystem())
+    {
+        // Wait for the init script's instance instead of forking a second daemon that would fight
+        // it for the LocalAPI socket and the WireGuard port.
+        existing = WaitForInitManagedDaemon(std::chrono::seconds(5));
+        if (!existing)
+        {
+            throw std::runtime_error(
+                "tailscaled is not running; start it with /etc/init.d/tailscale start");
+        }
+    }
     if (existing && tailgate::linux_frontend::IsProcessRunning(existing->ProcessId))
     {
         if (options.Foreground)
@@ -1109,7 +1154,7 @@ public:
             }
 #endif
             tailgate::linux_frontend::ConfigureProxyRuntime({
-                .TunInterface = options.Tun.empty() ? std::string{"tailgate0"} : options.Tun,
+                .TunInterface = options.Tun.empty() ? std::string{"tailscale0"} : options.Tun,
                 .Socks5Server = options.Socks5Server,
                 .OutboundHttpProxyListen = options.OutboundHttpProxyListen,
                 .Port = options.Port,

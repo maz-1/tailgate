@@ -31,7 +31,10 @@ struct StorageConfig
 
 struct ProxyRuntimeConfig
 {
-    std::string TunInterface = "tailgate0";
+    // OpenWrt's LuCI app discovers the interface by name (`ifconfig | grep tailscale`) and creates
+    // uci entries from it, so the default must stay in the tailscale family even when the binary is
+    // called tailgate. --tun still overrides it.
+    std::string TunInterface = "tailscale0";
     std::string Socks5Server;
     std::string OutboundHttpProxyListen;
     std::uint16_t Port = 0;

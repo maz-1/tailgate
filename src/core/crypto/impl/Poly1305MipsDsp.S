@@ -1,5 +1,9 @@
 /*
- * Poly1305 26-bit limb multiplication for MIPS DSP ASE r2 (MediaTek MT7621 / MIPS 1004Kc).
+ * Poly1305 26-bit limb multiplication for MIPS DSP ASE r2 (for example MIPS 34Kc).
+ *
+ * Do not enable this on MediaTek MT7621: its 1004Kc implements DSP ASE r1 only, and the
+ * three-operand MULTU/MADDU with an explicit $ac register used below are r2 instructions that trap
+ * as reserved instructions there.
  *
  * A plain MIPS32 part has one HI/LO pair, so the five limb products of every output word serialise
  * on `maddu`. DSP ASE r2 provides four independent 64-bit accumulators ($ac0..$ac3), which lets the

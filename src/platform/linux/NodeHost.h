@@ -25,7 +25,8 @@ namespace tailgate::linux_frontend
 
 struct NodeHostOptions
 {
-    std::string InterfaceName = "tailgate0";
+    // Kept in the tailscale family: OpenWrt's LuCI app keys its uci/firewall setup off the name.
+    std::string InterfaceName = "tailscale0";
     std::string UnderlayInterface;
     bool AcceptDns = true;
     bool ShieldsUp = false;
