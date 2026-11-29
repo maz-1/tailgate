@@ -4,6 +4,7 @@ tailgate_add_test_library(
     Given_Chacha20Poly1305.cpp
     Given_Crypto.cpp
     Given_MbedTlsThreading.cpp
+    Given_Poly1305.cpp
     Given_PrefixedKey.cpp
     Given_PsaCryptoContext.cpp
 )

@@ -11,6 +11,7 @@ tailgate_add_library(
     PsaCryptoContext.cpp
     PsaCryptoContext.h
     Random.cpp
+    impl/Poly1305.cpp
 )
 target_link_libraries(
     tailgate_core_crypto
@@ -26,7 +27,8 @@ add_subdirectory(impl)
 # The AEAD core is pure arithmetic: size-optimised builds still want the vectoriser and unroller
 # to see it, so override the global -Os for this translation unit only.
 if(NOT MSVC)
-    set_source_files_properties(Chacha20Poly1305.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+    set_source_files_properties(Chacha20Poly1305.cpp impl/Poly1305.cpp
+                                PROPERTIES COMPILE_OPTIONS "-O3")
 endif()
 
 if(TAILGATE_RVV_ROLLBACK AND TAILGATE_EMBEDDED_FASTPATH)

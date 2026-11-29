@@ -50,6 +50,10 @@ set(TAILGATE_DATAPATH_WORKERS
     "0"
     CACHE STRING
     "Worker threads that run data-plane AEAD batches (0 keeps everything inline on the event loop)")
+option(TAILGATE_AEAD_POLY1305_32
+       "Use the 32-bit limb Poly1305 backend even where __int128 is available (portable builds \
+and host-side verification of the 32-bit target paths)"
+       OFF)
 
 option(TAILGATE_ENABLE_TAILDRIVE
        "Enable Taildrive WebDAV client and lwIP netstack"
@@ -112,6 +116,7 @@ _tailgate_bool_macro(TAILGATE_ENABLE_HOSTED)
 _tailgate_bool_macro(TAILGATE_HAS_NETSTACK)
 _tailgate_bool_macro(TAILGATE_ENABLE_ZSTD)
 _tailgate_bool_macro(TAILGATE_EMBEDDED_FASTPATH)
+_tailgate_bool_macro(TAILGATE_AEAD_POLY1305_32)
 _tailgate_bool_macro(TAILGATE_EMBED_CA_BUNDLE)
 add_compile_definitions(
     TAILGATE_PROJECT_VERSION="${PROJECT_VERSION}"
