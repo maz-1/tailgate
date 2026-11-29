@@ -66,6 +66,25 @@ TEST(Given_WireGuardRouter, When_OnePeerIsStarted_Then_OtherPeersRemainIdle)
     EXPECT_TRUE(maintenance.empty());
 }
 
+TEST(Given_WireGuardRouter, When_ForcedHandshakeIsRequested_Then_IdlePeerSendsInitiation)
+{
+    tailgate::crypto::Bytes32 privateKey{};
+    privateKey[1] = 1;
+    tailgate::crypto::Bytes32 peerPrivate{};
+    peerPrivate[1] = 2;
+    const auto peerPublic = tailgate::crypto::X25519PublicFromPrivate(peerPrivate);
+    tailgate::wgengine::wireguard::WireGuardRouter router(privateKey,
+                                                          {Peer(peerPrivate, "192.0.2.2")});
+
+    const auto initiated = router.StartHandshake(peerPublic);
+    const auto duplicate = router.StartHandshake(peerPublic);
+
+    EXPECT_EQ(initiated.size(), 1U);
+    EXPECT_EQ(initiated.front().Peer, peerPublic);
+    EXPECT_TRUE(initiated.front().Handshake);
+    EXPECT_TRUE(duplicate.empty());
+}
+
 TEST(Given_WireGuardRouter, When_PeerIsAddedToLiveMap_Then_ItWaitsForRequestedTraffic)
 {
     tailgate::crypto::Bytes32 privateKey{};

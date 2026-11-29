@@ -58,6 +58,10 @@ public:
     [[nodiscard]] std::vector<TransportPacket> SendTo(const tailgate::crypto::Bytes32& peer,
                                                       std::span<const std::uint8_t> plaintext);
     [[nodiscard]] std::vector<TransportPacket> Start(const tailgate::crypto::Bytes32& peer);
+    // Forces a rekey even when a WireGuard session already exists. Timing is still paced by
+    // REKEY_TIMEOUT, so repeated netmap updates cannot flood a peer with initiations.
+    [[nodiscard]] std::vector<TransportPacket>
+    StartHandshake(const tailgate::crypto::Bytes32& peer);
     [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,
                                         std::span<const std::uint8_t> packet);
     [[nodiscard]] ReceiveResult Receive(const tailgate::crypto::Bytes32& source,

@@ -214,6 +214,8 @@ void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerCon
                                                return state.PublicKey == *publicKey;
                                            });
         PeerState* peer = existing == m_peers.end() ? nullptr : &*existing;
+        const bool wasPresent = peer != nullptr;
+        const bool wasOnline = wasPresent && peer->Config.Online();
         if (peer == nullptr)
         {
             m_peers.push_back(PeerState{
@@ -234,6 +236,7 @@ void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerCon
         }
         const bool identityChanged = peer->Config.DiscoKey() != config.DiscoKey();
         const bool endpointsChanged = peer->Config.Endpoints() != config.Endpoints();
+        const bool cameOnline = wasPresent && !wasOnline && config.Online();
         peer->Config = config;
         peer->DiscoKey = tailgate::crypto::PrefixedKey::TryParse(config.DiscoKey(), "discokey:");
         peer->Endpoints.clear();
@@ -254,6 +257,17 @@ void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerCon
                                              ForgetVerifiedEndpoints
                                        : tailgate::wgengine::magicsock::PeerPathState::ResetMode::
                                              PreserveVerifiedEndpoints);
+        }
+        // A new disco key means the peer restarted with a fresh WireGuard session. Mirroring
+        // Go's DiscoChanged path avoids keeping a stale session key after only resetting the
+        // magicsock endpoint state.
+        if (m_configured && (identityChanged || cameOnline))
+        {
+            base::Logger("wireguard")
+                .LogInfo("forcing handshake peer={} reason={}",
+                         crypto::BytesToHex(peer->PublicKey.data(), 8),
+                         identityChanged ? "identity-changed" : "came-online");
+            Dispatch(m_protocol.Router().StartHandshake(peer->PublicKey));
         }
     }
     for (PeerState& peer : m_peers)

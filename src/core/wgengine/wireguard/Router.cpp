@@ -414,6 +414,12 @@ std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::Start(const Bytes
     return found == nullptr ? std::vector<TransportPacket>{} : m_impl->Start(*found);
 }
 
+std::vector<WireGuardRouter::TransportPacket> WireGuardRouter::StartHandshake(const Bytes32& peer)
+{
+    Impl::Peer* found = m_impl->FindPeer(peer);
+    return found == nullptr ? std::vector<TransportPacket>{} : m_impl->Start(*found, true);
+}
+
 WireGuardRouter::ReceiveResult WireGuardRouter::Receive(const Bytes32& source,
                                                         std::span<const std::uint8_t> packet)
 {
