@@ -62,6 +62,40 @@ TEST(Given_WgengineSession, When_CompletionWakesEarly_Then_PeriodicDeadlineIsPre
     EXPECT_EQ(state.MaintenanceCalls, 2U);
 }
 
+TEST(Given_WgengineSession, When_IdleThenTrafficArrives_Then_MaintenanceReturnsToOneSecond)
+{
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& events = dynamic_cast<FakeEventLoop&>(injector.create<tailgate::base::EventLoop&>());
+    auto& time = dynamic_cast<FakeTimeProvider&>(injector.create<tailgate::base::TimeProvider&>());
+    auto& session = injector.create<tailgate::wgengine::Session&>();
+    auto connection = std::make_unique<FakeConnection>(
+        DerpToken, tailgate::derp::DerpClient::Packet{.Source = {}, .Payload = {1, 2, 3}});
+    auto& state = *connection;
+    (void)session.AddDerpConnection(1, std::move(connection));
+
+    time.Advance(std::chrono::seconds(10));
+    events.Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    ASSERT_TRUE(session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize).MaintenanceDue);
+    time.Advance(std::chrono::seconds(1));
+    events.Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    EXPECT_FALSE(session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize).MaintenanceDue);
+    EXPECT_EQ(state.MaintenanceCalls, 1U);
+    time.Advance(std::chrono::seconds(4));
+    events.Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    EXPECT_TRUE(session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize).MaintenanceDue);
+    EXPECT_EQ(state.MaintenanceCalls, 2U);
+
+    events.Next.Status = tailgate::base::EventWaitStatus::Events;
+    events.Next.Events.push_back({.Token = DerpToken, .Readiness = tailgate::base::EventReadiness::Readable});
+    const auto traffic = session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize);
+    ASSERT_EQ(traffic.DerpPackets.size(), 1U);
+    time.Advance(std::chrono::seconds(1));
+    events.Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    EXPECT_TRUE(session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize).MaintenanceDue);
+    EXPECT_EQ(state.MaintenanceCalls, 3U);
+}
+
 TEST(Given_WgengineSession, When_TransportPostsCompletion_Then_PacketReachesDerpDispatch)
 {
     tailgate::di::Injector injector;

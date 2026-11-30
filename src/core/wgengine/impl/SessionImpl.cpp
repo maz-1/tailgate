@@ -27,7 +27,8 @@ SessionImpl::SessionImpl(tailgate::wgengine::Engine& engine,
       m_random(random),
       m_connection(connection),
       m_protocol(protocol),
-      m_nextMaintenance(m_timeProvider.Now() + MaintenanceInterval)
+      m_nextMaintenance(m_timeProvider.Now() + MaintenanceInterval),
+      m_lastActivity(m_timeProvider.Now())
 {
 }
 
@@ -41,7 +42,8 @@ void SessionImpl::Reset() noexcept
     m_configured = false;
     m_advertisedEndpoint = {};
     m_homeDerpRegion = 0;
-    m_nextMaintenance = m_timeProvider.Now() + MaintenanceInterval;
+    m_lastActivity = m_timeProvider.Now();
+    m_nextMaintenance = m_lastActivity + MaintenanceInterval;
     m_engine.Reset();
 }
 
@@ -140,6 +142,11 @@ SessionImpl::Wait(std::size_t maximumEvents,
         .EndpointDiscovery = std::move(discovery.EndpointDiscovery),
     };
     ProcessProtocolEvents(std::move(engineResult), result);
+    if (!result.Datagrams.empty() || !result.Packets.empty() || !result.DerpPackets.empty() ||
+        !result.WireGuardEvents.empty() || !result.DiscoEvents.empty())
+    {
+        MarkActivity();
+    }
     PollEndpointDiscovery(result);
     if (m_timeProvider.Now() >= m_nextMaintenance)
     {
@@ -302,6 +309,7 @@ void SessionImpl::SendPacket(std::span<const std::uint8_t> plaintext)
 {
     if (m_configured)
     {
+        MarkActivity();
         // Reuse one container: the steady state is exactly one transport packet per frame.
         m_outbound.clear();
         m_protocol.Router().Send(plaintext, m_outbound);
@@ -325,6 +333,7 @@ void SessionImpl::SendPacketTo(const tailgate::crypto::Bytes32& peer,
 {
     if (m_configured)
     {
+        MarkActivity();
         Dispatch(m_protocol.Router().SendTo(peer, plaintext));
     }
 }
@@ -333,6 +342,7 @@ void SessionImpl::StartPeer(const tailgate::crypto::Bytes32& peer)
 {
     if (m_configured)
     {
+        MarkActivity();
         Dispatch(m_protocol.Router().Start(peer));
     }
 }
@@ -881,10 +891,25 @@ void SessionImpl::Maintain(tailgate::wgengine::SessionWaitResult& result)
         }
     }
     result.MaintenanceDue = true;
-    do
-    {
-        m_nextMaintenance += MaintenanceInterval;
-    } while (m_nextMaintenance <= m_timeProvider.Now());
+    const auto now = m_timeProvider.Now();
+    const bool recentlyActive = now - m_lastActivity < ActivityWindow;
+    const bool probingRelay = !recentlyActive && m_configured &&
+        std::any_of(m_peers.begin(), m_peers.end(),
+        [this](const PeerState& peer)
+        {
+            return peer.Active && m_protocol.Router().HasSession(peer.PublicKey) &&
+                   !m_connection.HasDirectPath(peer.PublicKey);
+        });
+    const auto interval = recentlyActive || probingRelay
+                              ? MaintenanceInterval
+                              : IdleMaintenanceInterval;
+    m_nextMaintenance = now + interval;
+}
+
+void SessionImpl::MarkActivity() noexcept
+{
+    m_lastActivity = m_timeProvider.Now();
+    m_nextMaintenance = std::min(m_nextMaintenance, m_lastActivity + MaintenanceInterval);
 }
 
 void SessionImpl::Wake() noexcept

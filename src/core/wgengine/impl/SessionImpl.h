@@ -137,8 +137,11 @@ private:
                            tailgate::wgengine::SessionWaitResult& result);
     void MaintainConnections(tailgate::wgengine::SessionWaitResult& result);
     void Maintain(tailgate::wgengine::SessionWaitResult& result);
+    void MarkActivity() noexcept;
 
     static constexpr std::chrono::seconds MaintenanceInterval{1};
+    static constexpr std::chrono::seconds IdleMaintenanceInterval{5};
+    static constexpr std::chrono::seconds ActivityWindow{10};
     static constexpr auto InitialStunRetryDelay = std::chrono::milliseconds(500);
     static constexpr std::size_t StunMaximumEvents = 1;
     static constexpr std::size_t StunMaximumDatagrams = 16;
@@ -162,6 +165,7 @@ private:
     std::optional<tailgate::net::Endpoint> m_publicEndpoint;
     int m_homeDerpRegion = 0;
     tailgate::base::TimeProvider::TimePoint m_nextMaintenance;
+    tailgate::base::TimeProvider::TimePoint m_lastActivity;
 };
 
 } // namespace tailgate::wgengine::impl
