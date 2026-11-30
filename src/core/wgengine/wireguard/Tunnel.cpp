@@ -156,6 +156,7 @@ void BuildTransportFrame(const wireguard_keypair& keypair,
     }
     auto* header = reinterpret_cast<message_transport_data*>(frame.Data());
     header->type = MESSAGE_TRANSPORT_DATA;
+    std::fill(std::begin(header->reserved), std::end(header->reserved), 0);
     header->receiver = keypair.remote_index;
     WriteCounter(header->counter, counter);
     std::uint8_t* const payload = frame.Data() + sizeof(message_transport_data);
@@ -504,8 +505,13 @@ WireGuardTunnel::ProcessPacket(PeerId peerId, std::span<const std::uint8_t> pack
 std::optional<WireGuardTunnel::ReceivedPacket>
 WireGuardTunnel::ProcessPacket(PeerId peerId,
                                std::span<const std::uint8_t> packet,
-                               std::span<const std::uint8_t> sourceEndpoint)
+                               std::span<const std::uint8_t> sourceEndpoint,
+                               PacketRejection* rejection)
 {
+    if (rejection != nullptr)
+    {
+        *rejection = PacketRejection::Other;
+    }
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
     wireguard_peer& peer = *reference.Peer();
     const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
@@ -597,6 +603,10 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
     if (keypair == nullptr || !keypair->receiving_valid ||
         wireguard_expired(keypair->keypair_millis, REJECT_AFTER_TIME))
     {
+        if (rejection != nullptr)
+        {
+            *rejection = PacketRejection::MissingKey;
+        }
         return std::nullopt;
     }
     const std::uint64_t counter = ReadCounter(header->counter);
@@ -606,9 +616,20 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
     tailgate::types::nettype::PacketBuffer plaintext =
         tailgate::types::nettype::PacketBuffer::Reserve(encryptedLength - WIREGUARD_AUTHTAG_LEN);
     if (!DecryptTransport(
-            plaintext.Data(), header->enc_packet, encryptedLength, counter, *keypair) ||
-        !reference.ReplayFor(*keypair).Accept(counter))
+            plaintext.Data(), header->enc_packet, encryptedLength, counter, *keypair))
     {
+        if (rejection != nullptr)
+        {
+            *rejection = PacketRejection::Authentication;
+        }
+        return std::nullopt;
+    }
+    if (!reference.ReplayFor(*keypair).Accept(counter))
+    {
+        if (rejection != nullptr)
+        {
+            *rejection = PacketRejection::Replay;
+        }
         return std::nullopt;
     }
 
@@ -645,6 +666,10 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
     }
     if (innerLength > decrypted.size())
     {
+        if (rejection != nullptr)
+        {
+            *rejection = PacketRejection::InvalidPayload;
+        }
         return std::nullopt;
     }
     plaintext.Resize(innerLength);

@@ -24,9 +24,10 @@ bool ReplayWindow::Accept(std::uint64_t counter)
         }
         else
         {
-            for (std::uint64_t value = m_highest + 1; value <= counter; ++value)
+            // Count the bounded advance rather than incrementing the counter past UINT64_MAX.
+            for (std::uint64_t offset = 1; offset <= advance; ++offset)
             {
-                Clear(value);
+                Clear(m_highest + offset);
             }
         }
         m_highest = counter;

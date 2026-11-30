@@ -27,6 +27,24 @@ using tailgate::crypto::HexToBytes;
 namespace
 {
 
+constexpr std::string_view RejectionName(WireGuardTunnel::PacketRejection rejection) noexcept
+{
+    switch (rejection)
+    {
+    case WireGuardTunnel::PacketRejection::MissingKey:
+        return "missing-key";
+    case WireGuardTunnel::PacketRejection::Authentication:
+        return "authentication";
+    case WireGuardTunnel::PacketRejection::Replay:
+        return "replay";
+    case WireGuardTunnel::PacketRejection::InvalidPayload:
+        return "invalid-payload";
+    case WireGuardTunnel::PacketRejection::Other:
+        return "invalid-frame";
+    }
+    return "unknown";
+}
+
 constexpr std::size_t MaximumPendingPacketsPerPeer = 1024;
 constexpr std::size_t MaximumPendingBytesPerPeer = TAILGATE_MAX_PENDING_PEER_BYTES;
 
@@ -437,21 +455,25 @@ WireGuardRouter::Receive(const Bytes32& source,
         Log(LogLevel::Warning, "wireguard", "dropping transport packet from unknown peer");
         return {};
     }
+    WireGuardTunnel::PacketRejection rejection = WireGuardTunnel::PacketRejection::Other;
     std::optional<WireGuardTunnel::ReceivedPacket> received =
-        m_impl->Tunnel.ProcessPacket(peer->TunnelPeer, packet, sourceEndpoint);
+        m_impl->Tunnel.ProcessPacket(peer->TunnelPeer, packet, sourceEndpoint, &rejection);
     if (!received)
     {
-        const unsigned type = packet.empty() ? 0U : packet.front();
-        Log(LogLevel::Debug,
-            "wireguard",
-            std::format("rejected transport packet peer={} type={} bytes={}",
-                        peer->Config.Name(),
-                        type,
-                        packet.size()));
+        if (tailgate::base::IsLogEnabled(LogLevel::Debug))
+        {
+            const unsigned type = packet.empty() ? 0U : packet.front();
+            Log(LogLevel::Debug,
+                "wireguard",
+                std::format("rejected transport packet peer={} type={} bytes={} reason={}",
+                            peer->Config.Name(), type, packet.size(), RejectionName(rejection)));
+        }
         std::vector<TransportPacket> outbound;
         const bool isTransportData = packet.size() >= sizeof(std::uint32_t) && packet[0] == 4 &&
                                      packet[1] == 0 && packet[2] == 0 && packet[3] == 0;
-        if (isTransportData)
+        if (isTransportData &&
+            (rejection == WireGuardTunnel::PacketRejection::MissingKey ||
+             rejection == WireGuardTunnel::PacketRejection::Authentication))
         {
             // A session that cannot decrypt the peer's data is stale, which happens when the peer
             // restarts or rekeys without this node observing the new handshake. Ask for a fresh

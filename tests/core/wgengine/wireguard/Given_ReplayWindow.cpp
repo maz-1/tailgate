@@ -1,3 +1,5 @@
+#include <limits>
+
 #include <gtest/gtest.h>
 
 #include <tailgate/wgengine/wireguard/ReplayWindow.h>
@@ -46,4 +48,14 @@ TEST(Given_ReplayWindow,
 
     EXPECT_TRUE(wrappedSlotAccepted);
     EXPECT_FALSE(existingCounterAccepted);
+}
+
+TEST(Given_ReplayWindow, When_CounterReachesMaximum_Then_AdvanceTerminatesAndRejectsReplay)
+{
+    tailgate::wgengine::wireguard::ReplayWindow window;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    ASSERT_TRUE(window.Accept(maximum - 1));
+    EXPECT_TRUE(window.Accept(maximum));
+    EXPECT_FALSE(window.Accept(maximum));
+    EXPECT_FALSE(window.Accept(maximum - 1));
 }

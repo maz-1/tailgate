@@ -31,6 +31,15 @@ public:
         SendKeepalive,
     };
 
+    enum class PacketRejection
+    {
+        Other,
+        MissingKey,
+        Authentication,
+        Replay,
+        InvalidPayload,
+    };
+
     struct ReceivedPacket
     {
         PeerId Peer;
@@ -65,7 +74,8 @@ public:
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(PeerId peer,
                   std::span<const std::uint8_t> packet,
-                  std::span<const std::uint8_t> sourceEndpoint);
+                  std::span<const std::uint8_t> sourceEndpoint,
+                  PacketRejection* rejection = nullptr);
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(std::span<const std::uint8_t> packet);
     [[nodiscard]] std::optional<ReceivedPacket>

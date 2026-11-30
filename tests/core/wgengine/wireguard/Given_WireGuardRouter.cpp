@@ -213,6 +213,41 @@ TEST(Given_WireGuardRouter, When_RoutingHostedPacket_Then_RelayOnlySeesCiphertex
     EXPECT_EQ(plaintext, received.Plaintext);
 }
 
+TEST(Given_WireGuardRouter, When_AuthenticatedPacketIsReplayed_Then_SessionIsNotRekeyed)
+{
+    tailgate::crypto::Bytes32 senderPrivate{};
+    senderPrivate[1] = 61;
+    tailgate::crypto::Bytes32 receiverPrivate{};
+    receiverPrivate[1] = 62;
+    const auto senderPublic = tailgate::crypto::X25519PublicFromPrivate(senderPrivate);
+    const auto receiverPublic = tailgate::crypto::X25519PublicFromPrivate(receiverPrivate);
+    tailgate::wgengine::wireguard::WireGuardRouter sender(
+        senderPrivate, {Peer(receiverPrivate, "100.64.0.2")});
+    tailgate::wgengine::wireguard::WireGuardRouter receiver(
+        receiverPrivate, {Peer(senderPrivate, "100.64.0.1")});
+    const auto plaintext = tailgate::net::packet::Ipv4Packet::Build(
+        tailgate::net::Ipv4Address::Parse("100.64.0.1").HostOrder(),
+        tailgate::net::Ipv4Address::Parse("100.64.0.2").HostOrder(), 1, {1, 2, 3});
+    const auto initiation = sender.Send(plaintext);
+    ASSERT_EQ(initiation.size(), 1U);
+    const auto response = receiver.Receive(senderPublic, initiation.front().Payload);
+    ASSERT_EQ(response.Outbound.size(), 1U);
+    const auto encrypted = sender.Receive(receiverPublic, response.Outbound.front().Payload);
+    ASSERT_EQ(encrypted.Outbound.size(), 2U);
+    ASSERT_TRUE(receiver.Receive(senderPublic, encrypted.Outbound[0].Payload).Accepted);
+    ASSERT_TRUE(receiver.Receive(senderPublic, encrypted.Outbound[1].Payload).Accepted);
+
+    const auto replay = receiver.Receive(senderPublic, encrypted.Outbound[1].Payload);
+    EXPECT_FALSE(replay.Accepted);
+    EXPECT_TRUE(replay.Outbound.empty());
+    const auto periodic = receiver.UpdateTimers();
+    EXPECT_TRUE(std::none_of(periodic.begin(), periodic.end(),
+                             [](const auto& packet) { return packet.Handshake; }));
+    const auto fresh = sender.Send(plaintext);
+    ASSERT_EQ(fresh.size(), 1U);
+    EXPECT_TRUE(receiver.Receive(senderPublic, fresh.front().Payload).Accepted);
+}
+
 TEST(Given_WireGuardRouter, When_TransportSourceIsUnknown_Then_PacketIsRejected)
 {
     tailgate::crypto::Bytes32 privateKey{};

@@ -156,6 +156,36 @@ TEST(Given_WireGuardTunnel,
     EXPECT_EQ(decrypted->Plaintext, plaintext);
 }
 
+TEST(Given_WireGuardTunnel, When_EncryptingIntoReusedStorage_Then_ReservedHeaderIsZero)
+{
+    WireGuardTunnel::Key senderPrivate{};
+    senderPrivate[1] = 81;
+    WireGuardTunnel::Key receiverPrivate{};
+    receiverPrivate[1] = 82;
+    WireGuardTunnel sender(senderPrivate);
+    WireGuardTunnel receiver(receiverPrivate);
+    const auto senderPeer = sender.AddPeer(tailgate::crypto::X25519PublicFromPrivate(receiverPrivate));
+    const auto receiverPeer = receiver.AddPeer(tailgate::crypto::X25519PublicFromPrivate(senderPrivate));
+    const auto initiation = sender.CreateHandshake(senderPeer);
+    const auto response = receiver.ProcessPacket(receiverPeer, initiation);
+    ASSERT_TRUE(response);
+    const auto completion = sender.ProcessPacket(senderPeer, response->Reply);
+    ASSERT_TRUE(completion);
+    ASSERT_TRUE(receiver.ProcessPacket(receiverPeer, completion->Reply));
+
+    auto frame = tailgate::types::nettype::PacketBuffer::Reserve(128);
+    std::fill_n(frame.Data(), frame.Capacity(), 0xa5);
+    const std::vector<std::uint8_t> plaintext{0x45, 0, 0, 4};
+    sender.Encrypt(senderPeer, plaintext, frame);
+    ASSERT_GE(frame.Size(), 4U);
+    EXPECT_EQ(frame[1], 0U);
+    EXPECT_EQ(frame[2], 0U);
+    EXPECT_EQ(frame[3], 0U);
+    const auto received = receiver.ProcessPacket(receiverPeer, frame);
+    ASSERT_TRUE(received);
+    EXPECT_EQ(received->Plaintext, plaintext);
+}
+
 TEST(Given_WireGuardTunnel,
      When_EstablishedWireGuardSessionAndSendingKeepalive_Then_EmptyPayloadRoundTrips)
 {
