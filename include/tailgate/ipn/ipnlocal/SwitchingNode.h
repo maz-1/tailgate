@@ -48,6 +48,8 @@ public:
     void SetHomeDerpRegion(int region, const std::string& host) override;
     void PublishEndpoints(const net::Endpoint& local,
                           std::optional<net::Endpoint> publicEndpoint) override;
+    void PublishEndpoints(const std::vector<net::Endpoint>& locals,
+                          std::optional<net::Endpoint> publicEndpoint) override;
     [[nodiscard]] bool Ready() const noexcept override;
     void Shutdown() override;
 

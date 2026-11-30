@@ -638,7 +638,7 @@ void ConfigureSocketOptions(int fd, const tailgate::types::nettype::UdpSocketOpt
     {
         throw std::system_error(errno, std::generic_category());
     }
-    if (options.NetworkInterface &&
+    if (options.BindToNetworkInterface && options.NetworkInterface &&
         setsockopt(fd,
                    SOL_SOCKET,
                    SO_BINDTODEVICE,

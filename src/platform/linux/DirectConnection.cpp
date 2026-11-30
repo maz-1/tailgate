@@ -132,6 +132,7 @@ void RunDirectConnection(const std::string& authKey,
                                 : tailgate::net::Endpoint{},
             .NetworkInterface = underlayInterface,
             .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token(),
+            .BindToNetworkInterface = false,
         },
         networkInjector.create<tailgate::base::EventLoop&>(),
         networkInjector.create<tailgate::base::TimeProvider&>(),
@@ -229,7 +230,8 @@ void RunDirectConnection(const std::string& authKey,
                              ? tailgate::net::Endpoint(tailgate::net::Ipv4Address{}, proxyRuntime.Port)
                              : tailgate::net::Endpoint{},
          .NetworkInterface = underlayInterface,
-         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token(),
+         .BindToNetworkInterface = false},
         prepared.StunServer);
 #if TAILGATE_ENABLE_HOSTED
     tailgate::ipn::ipnlocal::HostedNode hostedNode(

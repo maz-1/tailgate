@@ -426,6 +426,62 @@ TEST(Given_WgengineSession, When_DirectPathBecomesUnavailable_Then_DiscoPingRetr
 }
 
 TEST(Given_WgengineSession,
+     When_PeerEndpointEqualsLocalPrivateEndpoint_Then_DiscoPingStillProbesIt)
+{
+    tailgate::crypto::Bytes32 nodePrivateKey{};
+    nodePrivateKey[1] = 17;
+    const tailgate::crypto::Bytes32 nodePublicKey =
+        tailgate::crypto::X25519PublicFromPrivate(nodePrivateKey);
+    tailgate::crypto::Bytes32 discoPrivateKey{};
+    discoPrivateKey[1] = 18;
+    tailgate::crypto::Bytes32 peerPrivateKey{};
+    peerPrivateKey[1] = 19;
+    const tailgate::crypto::Bytes32 peerPublicKey =
+        tailgate::crypto::X25519PublicFromPrivate(peerPrivateKey);
+    tailgate::crypto::Bytes32 peerDiscoPrivateKey{};
+    peerDiscoPrivateKey[1] = 20;
+    const tailgate::disco::Disco peerDisco(peerDiscoPrivateKey, peerPublicKey);
+    tailgate::types::netmap::PeerConfig peer;
+    peer.Address("192.0.2.2");
+    peer.Addresses({peer.Address()});
+    peer.Key("nodekey:" + tailgate::crypto::BytesToHex(peerPublicKey.data(), peerPublicKey.size()));
+    peer.DiscoKey("discokey:" + tailgate::crypto::BytesToHex(peerDisco.PublicKey().data(),
+                                                             peerDisco.PublicKey().size()));
+    peer.DerpRegion(1);
+    const tailgate::net::Endpoint lanEndpoint(
+        tailgate::net::Ipv4Address::FromOctets(192, 168, 50, 1), 41641);
+    peer.Endpoints({lanEndpoint.ToString()});
+
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto* socketFactory = &dynamic_cast<FakeUdpSocketFactory&>(
+        injector.create<tailgate::types::nettype::UdpSocketFactory&>());
+    tailgate::wgengine::magicsock::Connection& magicsock =
+        injector.create<tailgate::wgengine::magicsock::Connection&>();
+    ASSERT_TRUE(magicsock.Open(tailgate::types::nettype::UdpSocketOptions{
+        .BindEndpoint = {},
+        .NetworkInterface = std::nullopt,
+        .ReadinessToken = MagicsockToken,
+    }));
+    tailgate::wgengine::Session& session = injector.create<tailgate::wgengine::Session&>();
+    session.Configure(tailgate::wgengine::SessionOptions{
+        .NodePrivateKey = nodePrivateKey,
+        .NodePublicKey = nodePublicKey,
+        .DiscoPrivateKey = discoPrivateKey,
+        .AdvertisedEndpoint = lanEndpoint,
+        .HomeDerpRegion = 1,
+        .Peers = {peer},
+        .ExitNode = {},
+    });
+
+    const auto transaction = session.SendDiscoPing(peerPublicKey);
+
+    ASSERT_TRUE(transaction.has_value());
+    ASSERT_FALSE(socketFactory->States.front()->Sent.empty());
+    EXPECT_EQ(socketFactory->States.front()->Sent.front().Destination, lanEndpoint);
+}
+
+TEST(Given_WgengineSession,
      When_RejectedTransportDataArrivesOverDerpWithoutSession_Then_DispatchesRecoveryHandshake)
 {
     tailgate::crypto::Bytes32 nodePrivateKey{};

@@ -456,7 +456,17 @@ std::optional<DnsReply> NativeNode::CompleteDoh(std::uint16_t wireId,
 void NativeNode::PublishEndpoints(const net::Endpoint& local,
                                   std::optional<net::Endpoint> publicEndpoint)
 {
-    m_session.SetAdvertisedEndpoint(local);
+    PublishEndpoints(std::vector<net::Endpoint>{local}, publicEndpoint);
+}
+
+void NativeNode::PublishEndpoints(const std::vector<net::Endpoint>& locals,
+                                  std::optional<net::Endpoint> publicEndpoint)
+{
+    if (locals.empty())
+    {
+        return;
+    }
+    m_session.SetAdvertisedEndpoint(locals.front());
     m_session.SetPublicEndpoint(publicEndpoint);
     if (auto* connection = m_session.ControlConnection())
     {
@@ -466,8 +476,11 @@ void NativeNode::PublishEndpoints(const net::Endpoint& local,
             endpoints.push_back({.AddressPort = publicEndpoint->ToString(),
                                  .Type = control::client::EndpointType::Stun});
         }
-        endpoints.push_back(
-            {.AddressPort = local.ToString(), .Type = control::client::EndpointType::Local});
+        for (const net::Endpoint& local : locals)
+        {
+            endpoints.push_back(
+                {.AddressPort = local.ToString(), .Type = control::client::EndpointType::Local});
+        }
         connection->SetEndpoints(std::move(endpoints));
         connection->RequestReconnect();
     }

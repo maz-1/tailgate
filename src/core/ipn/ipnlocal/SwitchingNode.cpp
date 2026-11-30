@@ -430,6 +430,12 @@ void SwitchingNode::PublishEndpoints(const net::Endpoint& local,
     m_native.PublishEndpoints(local, endpoint);
 }
 
+void SwitchingNode::PublishEndpoints(const std::vector<net::Endpoint>& locals,
+                                     std::optional<net::Endpoint> endpoint)
+{
+    m_native.PublishEndpoints(locals, endpoint);
+}
+
 bool SwitchingNode::Ready() const noexcept
 {
     return Active().Ready();

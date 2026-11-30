@@ -765,10 +765,23 @@ void NodeHost::Run(const NodeHostOptions& options,
         }
         if (completed.Endpoints)
         {
-            if (const auto address = TryInterfaceUnderlayAddress(underlayInterface))
+            const auto port = completed.Endpoints->BoundEndpoint.Port();
+            std::vector<net::Endpoint> locals;
+            if (const auto primary = TryInterfaceUnderlayAddress(underlayInterface))
             {
-                const net::Endpoint local(*address, completed.Endpoints->BoundEndpoint.Port());
-                m_node.PublishEndpoints(local, completed.Endpoints->PublicEndpoint);
+                locals.emplace_back(*primary, port);
+            }
+            for (const auto& address : LocalInterfaceAddresses(options.InterfaceName))
+            {
+                net::Endpoint local(address, port);
+                if (std::find(locals.begin(), locals.end(), local) == locals.end())
+                {
+                    locals.push_back(std::move(local));
+                }
+            }
+            if (!locals.empty())
+            {
+                m_node.PublishEndpoints(locals, completed.Endpoints->PublicEndpoint);
             }
         }
         for (auto& query : completed.HostDnsQueries)

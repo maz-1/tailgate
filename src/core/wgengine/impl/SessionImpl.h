@@ -49,6 +49,7 @@ public:
     void SetHomeDerpRegion(int region) override;
     void SetPublicEndpoint(const std::optional<tailgate::net::Endpoint>& endpoint) override;
     void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) override;
+    void SetAdvertisedEndpoints(const std::vector<net::Endpoint>& endpoints) override;
     void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                      std::string exitNode) override;
     void SendPacket(std::span<const std::uint8_t> plaintext) override;
@@ -157,6 +158,7 @@ private:
     std::optional<Discovery> m_discovery;
     bool m_configured = false;
     tailgate::net::Endpoint m_advertisedEndpoint;
+    std::vector<tailgate::net::Endpoint> m_advertisedEndpoints;
     std::optional<tailgate::net::Endpoint> m_publicEndpoint;
     int m_homeDerpRegion = 0;
     tailgate::base::TimeProvider::TimePoint m_nextMaintenance;

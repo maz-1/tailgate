@@ -197,7 +197,8 @@ void RunHostedClient(const std::string& url,
                              ? tailgate::net::Endpoint(tailgate::net::Ipv4Address{}, proxyRuntime.Port)
                              : tailgate::net::Endpoint{},
          .NetworkInterface = underlayInterface,
-         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token()},
+         .ReadinessToken = DataplaneEvent(DataplaneEvent::Kind::AdvertisedUdp).Token(),
+         .BindToNetworkInterface = false},
         std::nullopt,
         false);
     auto relayOptions = hosted.Reconnect;

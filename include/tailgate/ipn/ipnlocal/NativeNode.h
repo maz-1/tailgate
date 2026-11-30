@@ -47,6 +47,8 @@ public:
                                                       std::vector<std::uint8_t> payload) override;
     void PublishEndpoints(const net::Endpoint& local,
                           std::optional<net::Endpoint> publicEndpoint) override;
+    void PublishEndpoints(const std::vector<net::Endpoint>& locals,
+                          std::optional<net::Endpoint> publicEndpoint) override;
     [[nodiscard]] const NetworkPolicy& Policy() const noexcept override;
     [[nodiscard]] bool Connected() const;
     [[nodiscard]] bool OwnershipReady() const;

@@ -72,6 +72,8 @@ struct UdpSocketOptions
     tailgate::net::Endpoint BindEndpoint;
     std::optional<std::string> NetworkInterface;
     tailgate::base::EventToken ReadinessToken;
+    // Go's magicsock binds wildcard with fwmark so one socket can serve every local interface.
+    bool BindToNetworkInterface = true;
 };
 
 class UdpSocketFactory

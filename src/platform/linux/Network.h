@@ -49,6 +49,8 @@ void WriteResolver(const std::string& dnsResolver, const std::vector<std::string
 [[nodiscard]] std::uint32_t InterfaceIpv4Address(const std::string& interfaceName);
 [[nodiscard]] std::optional<tailgate::net::IpAddress>
 TryInterfaceUnderlayAddress(const std::string& interfaceName);
+[[nodiscard]] std::vector<tailgate::net::IpAddress>
+LocalInterfaceAddresses(const std::string& tailscaleInterface);
 [[nodiscard]] tailgate::net::IpAddress InterfaceUnderlayAddress(const std::string& interfaceName);
 [[nodiscard]] std::uint16_t SocketPort(int fd);
 [[nodiscard]] bool

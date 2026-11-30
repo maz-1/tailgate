@@ -401,6 +401,54 @@ std::optional<tailgate::net::IpAddress> TryInterfaceUnderlayAddress(const std::s
     return std::nullopt;
 }
 
+std::vector<tailgate::net::IpAddress>
+LocalInterfaceAddresses(const std::string& tailscaleInterface)
+{
+    std::vector<tailgate::net::IpAddress> result;
+    ifaddrs* raw = nullptr;
+    if (getifaddrs(&raw) != 0)
+    {
+        return result;
+    }
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> owner(raw, &freeifaddrs);
+    for (auto* entry = raw; entry != nullptr; entry = entry->ifa_next)
+    {
+        if (entry->ifa_addr == nullptr || entry->ifa_name == nullptr ||
+            (entry->ifa_flags & IFF_UP) == 0 || tailscaleInterface == entry->ifa_name)
+        {
+            continue;
+        }
+        if (entry->ifa_addr->sa_family == AF_INET)
+        {
+            const auto* address = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
+            const auto host = ntohl(address->sin_addr.s_addr);
+            if ((host & 0xff000000U) == 0x7f000000U || host == 0)
+            {
+                continue;
+            }
+            result.push_back(
+                tailgate::net::IpAddress(tailgate::net::Ipv4Address::FromHostOrder(host)));
+            continue;
+        }
+        if (entry->ifa_addr->sa_family != AF_INET6)
+        {
+            continue;
+        }
+        const auto* address = reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr);
+        if (IN6_IS_ADDR_LOOPBACK(&address->sin6_addr) ||
+            IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr) || IN6_IS_ADDR_LINKLOCAL(&address->sin6_addr))
+        {
+            continue;
+        }
+        std::array<std::uint8_t, 16> bytes{};
+        std::copy_n(address->sin6_addr.s6_addr, bytes.size(), bytes.begin());
+        result.push_back(tailgate::net::IpAddress::FromIpv6(bytes));
+    }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
 tailgate::net::IpAddress InterfaceUnderlayAddress(const std::string& interfaceName)
 {
     if (const auto address = TryInterfaceUnderlayAddress(interfaceName))

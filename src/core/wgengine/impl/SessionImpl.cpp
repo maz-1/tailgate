@@ -283,7 +283,14 @@ void SessionImpl::UpdatePeers(const std::vector<tailgate::types::netmap::PeerCon
 
 void SessionImpl::SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint)
 {
-    m_advertisedEndpoint = endpoint;
+    SetAdvertisedEndpoints(std::vector{endpoint});
+}
+
+void SessionImpl::SetAdvertisedEndpoints(const std::vector<net::Endpoint>& endpoints)
+{
+    m_advertisedEndpoints = endpoints;
+    m_advertisedEndpoint =
+        endpoints.empty() ? tailgate::net::Endpoint{} : endpoints.front();
 }
 
 void SessionImpl::SetPublicEndpoint(const std::optional<tailgate::net::Endpoint>& endpoint)
@@ -693,11 +700,9 @@ bool SessionImpl::IsSelfEndpoint(const tailgate::net::Endpoint& endpoint) const 
     // A peer behind the same NAT advertises our own public socket as its direct endpoint. Sending
     // there requires NAT hairpinning, which routers commonly do not provide; DERP is the only
     // reliable path in that case.
-    if (m_publicEndpoint && *m_publicEndpoint == endpoint)
-    {
-        return true;
-    }
-    return m_advertisedEndpoint.Port() != 0 && m_advertisedEndpoint == endpoint;
+    // Only the public/STUN endpoint is unusable via NAT hairpin. Private LAN endpoints are valid
+    // direct candidates for peers on the same network and must not be treated as self endpoints.
+    return m_publicEndpoint && *m_publicEndpoint == endpoint;
 }
 
 void SessionImpl::MarkDirect(PeerState& peer,

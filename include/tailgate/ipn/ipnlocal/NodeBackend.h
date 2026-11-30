@@ -66,6 +66,10 @@ public:
     }
     virtual void PublishEndpoints(const net::Endpoint& local,
                                   std::optional<net::Endpoint> publicEndpoint) = 0;
+    virtual void PublishEndpoints(const std::vector<net::Endpoint>&,
+                                  std::optional<net::Endpoint>)
+    {
+    }
     [[nodiscard]] virtual bool Ready() const noexcept = 0;
     virtual void Shutdown() = 0;
 };

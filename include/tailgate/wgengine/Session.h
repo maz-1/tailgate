@@ -130,6 +130,13 @@ public:
     {
     }
     virtual void SetAdvertisedEndpoint(const tailgate::net::Endpoint& endpoint) = 0;
+    virtual void SetAdvertisedEndpoints(const std::vector<net::Endpoint>& endpoints)
+    {
+        if (!endpoints.empty())
+        {
+            SetAdvertisedEndpoint(endpoints.front());
+        }
+    }
     virtual void SetPublicEndpoint(const std::optional<net::Endpoint>& endpoint)
     {
         (void)endpoint;
