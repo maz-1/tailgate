@@ -117,6 +117,7 @@ TEST(Given_DerpConnection, When_HandshakeSucceeds_Then_InjectedSocketBecomesNonB
     EXPECT_TRUE(connection->Connected());
     EXPECT_EQ(socketOptions->ReadinessToken, DerpToken);
     EXPECT_EQ(socketOptions->TlsServerName, std::optional<std::string>("derp.example.com"));
+    EXPECT_EQ(socketOptions->UserTimeout, std::chrono::seconds(45));
     EXPECT_TRUE(socketState->NonBlocking);
 }
 

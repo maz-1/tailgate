@@ -28,6 +28,8 @@ DialOperation::DialOperation(ConnectionOptions options,
                   }
                   transport.TlsServerName = options.Host;
                   transport.IoTimeout = HandshakeIoTimeout;
+                  // A dead path with queued bytes may otherwise remain established for minutes.
+                  transport.UserTimeout = std::chrono::seconds(45);
                   transport.ReadinessToken = options.ReadinessToken;
                   transport.Cancellation = cancellation;
                   transport.ReadinessEvents = *events;

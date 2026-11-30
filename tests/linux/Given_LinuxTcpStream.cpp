@@ -7,6 +7,8 @@
 #include <vector>
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 #include <gtest/gtest.h>
@@ -230,6 +232,52 @@ TEST_F(Given_LinuxTcpStream, When_OpenIsAlreadyCancelled_Then_ResolverAndBinderA
     EXPECT_EQ(result, std::errc::operation_canceled);
     EXPECT_EQ(Resolver().Calls, 0);
     EXPECT_EQ(Binder().Calls, 0);
+}
+
+TEST_F(Given_LinuxTcpStream, When_UnacknowledgedDataTimesOut_Then_SocketReportsFailure)
+{
+    Options.NetworkInterface = "test-underlay";
+    Options.UserTimeout = std::chrono::seconds(1);
+    Options.NonBlockingAfterConnect = true;
+    int receiveBuffer = 4096;
+    ASSERT_EQ(setsockopt(Listener.Fd, SOL_SOCKET, SO_RCVBUF, &receiveBuffer, sizeof(receiveBuffer)),
+              0);
+    const auto socket = Factory().OpenTcpSocket(Options);
+    tailgate::linux_frontend::UniqueFd server(accept(Listener.Fd, nullptr, nullptr));
+    ASSERT_GE(server.Fd, 0);
+
+    int configuredTimeout = 0;
+    socklen_t length = sizeof(configuredTimeout);
+    ASSERT_EQ(getsockopt(Binder().Descriptor,
+                         IPPROTO_TCP,
+                         TCP_USER_TIMEOUT,
+                         &configuredTimeout, &length), 0);
+    EXPECT_EQ(configuredTimeout, 1000);
+
+    // The peer never reads. Fill the send queue until it blocks on the zero window.
+    const std::vector<std::uint8_t> data(64 * 1024);
+    bool blocked = false;
+    for (int attempt = 0; attempt < 2048; ++attempt)
+    {
+        const auto written = socket->TryWriteSome(data.data(), data.size());
+        if (!written)
+        {
+            blocked = true;
+            break;
+        }
+        ASSERT_GT(*written, 0U);
+    }
+    ASSERT_TRUE(blocked);
+    pollfd ready{.fd = Binder().Descriptor, .events = 0, .revents = 0};
+    ASSERT_GT(poll(&ready, 1, 10000), 0);
+    EXPECT_NE(ready.revents & (POLLERR | POLLHUP), 0);
+}
+
+TEST_F(Given_LinuxTcpStream, When_UserTimeoutIsInvalid_Then_ConnectionIsNotAttempted)
+{
+    Options.UserTimeout = std::chrono::milliseconds(0);
+    EXPECT_THROW((void)Factory().OpenTcpSocket(Options), std::invalid_argument);
+    EXPECT_EQ(Resolver().Calls, 0);
 }
 
 } // namespace

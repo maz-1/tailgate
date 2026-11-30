@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -19,7 +20,10 @@
 #include <utility>
 #include <vector>
 
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/socket.h>
 
 #include <tailgate/base/ByteStream.h>
 #include <tailgate/net/tls/TlsStream.h>
@@ -84,7 +88,13 @@ std::unique_ptr<TcpStream> OpenConnectedTcpStream(const tailgate::types::nettype
                                                   TcpResolver& resolver,
                                                   TcpSocketBinder& binder)
 {
-    return std::make_unique<TcpStream>(
+    if (options.UserTimeout &&
+        (options.UserTimeout->count() <= 0 ||
+         options.UserTimeout->count() > std::numeric_limits<int>::max()))
+    {
+        throw std::invalid_argument("TCP user timeout must be positive and fit in an int");
+    }
+    auto stream = std::make_unique<TcpStream>(
         resolver,
         binder,
         options.ConnectAddress,
@@ -93,6 +103,19 @@ std::unique_ptr<TcpStream> OpenConnectedTcpStream(const tailgate::types::nettype
         static_cast<int>(options.IoTimeout.count()),
         static_cast<int>(options.ConnectTimeout.value_or(std::chrono::seconds{}).count()),
         options.Cancellation);
+    if (options.UserTimeout)
+    {
+        const int timeoutMs = static_cast<int>(options.UserTimeout->count());
+        if (setsockopt(stream->NativeHandle(),
+                       IPPROTO_TCP,
+                       TCP_USER_TIMEOUT,
+                       &timeoutMs,
+                       sizeof(timeoutMs)) != 0)
+        {
+            throw std::system_error(errno, std::generic_category(), "setting TCP_USER_TIMEOUT");
+        }
+    }
+    return stream;
 }
 
 class TcpSocket final : public tailgate::types::nettype::TcpSocket

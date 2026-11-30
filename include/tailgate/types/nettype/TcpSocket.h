@@ -22,6 +22,8 @@ struct TcpSocketOptions
     std::optional<std::string> TlsAlpnProtocol;
     std::chrono::seconds IoTimeout{20};
     std::optional<std::chrono::seconds> ConnectTimeout;
+    // Bound the time sent data can remain unacknowledged or blocked by a zero window.
+    std::optional<std::chrono::milliseconds> UserTimeout{};
     tailgate::base::EventToken ReadinessToken;
     bool AllowTls13 = true;
     bool NonBlockingAfterConnect = false;
