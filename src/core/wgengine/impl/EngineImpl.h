@@ -39,12 +39,15 @@ public:
 
 private:
     [[nodiscard]] bool QueuePacket(std::span<const std::uint8_t> packet);
-    [[nodiscard]] tailgate::wgengine::tstun::DeviceIoResult FlushPackets();
+    void RequestWriteWake();
+    [[nodiscard]] tailgate::wgengine::tstun::DeviceIoResult FlushPackets(std::size_t& budget);
     [[nodiscard]] bool ProcessDevice(const tailgate::base::Event& event,
                                      std::size_t maximumPackets,
                                      std::size_t maximumPacketSize,
+                                     std::size_t& writeBudget,
                                      EngineWaitResult& result);
 
+    static constexpr std::size_t MaximumWriteBurst = 64;
     static constexpr std::size_t MaximumPendingPackets = 1024;
     static constexpr std::size_t MaximumPendingBytes = 4U * 1024U * 1024U;
 

@@ -108,13 +108,15 @@ EngineWaitResult EngineImpl::Process(tailgate::base::EventWaitResult ready,
         .Failures = {},
         .PlatformEvents = {},
     };
+    std::size_t writeBudget = MaximumWriteBurst;
     for (const tailgate::base::Event& event : ready.Events)
     {
         tailgate::wgengine::magicsock::Connection::EventResult processed =
             m_connection.ProcessEvent(event, maximumDatagramsPerSocket, maximumDatagramSize);
         if (!processed.Handled)
         {
-            if (!ProcessDevice(event, maximumDatagramsPerSocket, maximumDatagramSize, result))
+            if (!ProcessDevice(
+                    event, maximumDatagramsPerSocket, maximumDatagramSize, writeBudget, result))
             {
                 result.PlatformEvents.push_back(event);
             }
@@ -153,6 +155,15 @@ bool EngineImpl::QueuePacket(std::span<const std::uint8_t> packet)
     m_device.SetWriteInterest(true);
     // Do not rely solely on EPOLL_CTL_MOD taking effect before the next wait. Posting a synthetic
     // Writable event guarantees the queue is reconsidered even if interest bookkeeping is stale.
+    RequestWriteWake();
+    m_logger.LogDebug("packet-device queued bytes={} pending={} wake=writable",
+                      packet.size(),
+                      m_pendingPackets.size());
+    return true;
+}
+
+void EngineImpl::RequestWriteWake()
+{
     if (!m_writeWakePending)
     {
         m_writeWakePending = true;
@@ -160,15 +171,11 @@ bool EngineImpl::QueuePacket(std::span<const std::uint8_t> packet)
             tailgate::base::Event{.Token = m_deviceToken,
                                   .Readiness = tailgate::base::EventReadiness::Writable});
     }
-    m_logger.LogDebug("packet-device queued bytes={} pending={} wake=writable",
-                      packet.size(),
-                      m_pendingPackets.size());
-    return true;
 }
 
-tailgate::wgengine::tstun::DeviceIoResult EngineImpl::FlushPackets()
+tailgate::wgengine::tstun::DeviceIoResult EngineImpl::FlushPackets(std::size_t& budget)
 {
-    while (!m_pendingPackets.empty())
+    while (!m_pendingPackets.empty() && budget != 0)
     {
         const tailgate::wgengine::tstun::DeviceIoResult written =
             m_device.TryWrite(m_pendingPackets.front());
@@ -184,6 +191,13 @@ tailgate::wgengine::tstun::DeviceIoResult EngineImpl::FlushPackets()
         }
         m_pendingBytes -= m_pendingPackets.front().size();
         m_pendingPackets.pop_front();
+        --budget;
+    }
+    if (!m_pendingPackets.empty())
+    {
+        // Continue on the next event-loop pass, leaving room for other ready events.
+        RequestWriteWake();
+        return tailgate::wgengine::tstun::DeviceIoResult::Complete;
     }
     m_device.SetWriteInterest(false);
     m_logger.LogTrace("packet-device flush complete pending={} bytes={}",
@@ -195,6 +209,7 @@ tailgate::wgengine::tstun::DeviceIoResult EngineImpl::FlushPackets()
 bool EngineImpl::ProcessDevice(const tailgate::base::Event& event,
                                std::size_t maximumPackets,
                                std::size_t maximumPacketSize,
+                               std::size_t& writeBudget,
                                EngineWaitResult& result)
 {
     if (!m_deviceOpen || event.Token != m_deviceToken)
@@ -210,7 +225,8 @@ bool EngineImpl::ProcessDevice(const tailgate::base::Event& event,
         throw std::runtime_error("packet device closed");
     }
     if (tailgate::base::HasReadiness(event.Readiness, tailgate::base::EventReadiness::Writable) &&
-        FlushPackets() == tailgate::wgengine::tstun::DeviceIoResult::Closed)
+        writeBudget != 0 &&
+        FlushPackets(writeBudget) == tailgate::wgengine::tstun::DeviceIoResult::Closed)
     {
         throw std::runtime_error("packet device closed during write");
     }
