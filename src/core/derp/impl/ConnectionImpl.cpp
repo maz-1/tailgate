@@ -28,6 +28,8 @@ ConnectionImpl::ConnectionImpl(
       m_nextReconnect(m_timeProvider.Now())
 {
     m_enabled = m_options.Enabled;
+    m_active = !m_options.Lazy || m_options.Preferred;
+    m_lastActivity = m_timeProvider.Now();
     Maintain();
 }
 
@@ -40,6 +42,7 @@ void ConnectionImpl::Connect()
 {
     if (!m_dial)
     {
+        m_dialPreferred = m_options.Preferred;
         m_dial = std::make_unique<DialOperation>(m_options, m_socketFactory, m_eventLoop);
     }
     auto result = m_dial->TakeResult();
@@ -54,6 +57,11 @@ void ConnectionImpl::Connect()
     }
     m_socket = std::move(result->Socket);
     m_client = std::move(result->Client);
+    // Preference may have changed while the dial was in flight.
+    if (m_dialPreferred != m_options.Preferred)
+    {
+        m_client->SetPreferred(m_options.Preferred);
+    }
     // Register readiness only after ownership has transferred to the event loop.
     m_socket->SetNonBlocking(true);
     m_reconnectDelay = InitialReconnectDelay;
@@ -88,6 +96,8 @@ void ConnectionImpl::SetEnabled(bool enabled)
         return;
     }
     m_enabled = enabled;
+    m_active = enabled && (!m_options.Lazy || m_options.Preferred);
+    m_lastActivity = m_timeProvider.Now();
     Disconnect();
     m_outgoing = DerpSendQueue(MaximumQueuedPackets, MaximumQueuedBytes);
     m_eventLoop->DiscardPostedEvents(m_options.ReadinessToken);
@@ -111,8 +121,18 @@ void ConnectionImpl::ChangeNetwork(std::string networkInterface)
 
 void ConnectionImpl::Maintain()
 {
-    if (!m_enabled)
+    if (!m_enabled || !m_active)
     {
+        return;
+    }
+    if (m_options.Lazy && !m_options.Preferred && m_outgoing.Size() == 0 &&
+        (!m_client || !m_client->HasPendingOutput()) &&
+        m_timeProvider.Now() - m_lastActivity >= IdleTimeout)
+    {
+        Disconnect();
+        m_eventLoop->DiscardPostedEvents(m_options.ReadinessToken);
+        m_active = false;
+        m_reconnectDelay = InitialReconnectDelay;
         return;
     }
     if (m_client)
@@ -148,6 +168,20 @@ void ConnectionImpl::Maintain()
     }
 }
 
+void ConnectionImpl::RequestConnection()
+{
+    if (m_enabled)
+    {
+        if (!m_active)
+        {
+            m_nextReconnect = m_timeProvider.Now();
+        }
+        m_active = true;
+        m_lastActivity = m_timeProvider.Now();
+        Maintain();
+    }
+}
+
 void ConnectionImpl::Send(const tailgate::derp::DerpClient::Key& destination,
                           std::span<const std::uint8_t> packet,
                           tailgate::derp::DerpSendQueue::Priority priority)
@@ -172,7 +206,7 @@ void ConnectionImpl::Send(const tailgate::derp::DerpClient::Key& destination,
         m_logger.LogWarning(
             "queue limit reached host={} dropped={}", m_options.Host, pushed.DroppedPackets);
     }
-    Maintain();
+    RequestConnection();
 }
 
 void ConnectionImpl::FlushOutgoing()
@@ -284,15 +318,28 @@ ConnectionImpl::ProcessEvent(const tailgate::base::Event& event)
         ScheduleReconnect();
         result.Status = tailgate::derp::ConnectionEventStatus::Disconnected;
     }
+    if (!result.Packets.empty())
+    {
+        m_lastActivity = m_timeProvider.Now();
+    }
     return result;
 }
 
 void ConnectionImpl::SetPreferred(bool preferred)
 {
+    if (m_options.Preferred == preferred)
+    {
+        return;
+    }
     m_options.Preferred = preferred;
+    m_lastActivity = m_timeProvider.Now();
     if (m_client)
     {
         m_client->SetPreferred(preferred);
+    }
+    if (preferred)
+    {
+        RequestConnection();
     }
 }
 

@@ -35,7 +35,7 @@ std::size_t DerpConnections::Ensure(int region, const std::string& host, bool pr
     tailgate::base::Log(
         tailgate::base::LogLevel::Info,
         "derp",
-        std::format("connecting region={} host={}{}", region, host, preferred ? " preferred" : ""));
+        std::format("provisioning region={} host={}{}", region, host, preferred ? " preferred" : ""));
     const wgengine::DerpConnectionId connectionId = m_session.AddDerpConnection(
         region, m_factory.Create(region, host, preferred, m_entries.size(), m_enabled));
 #if TAILGATE_ENABLE_HOSTED

@@ -76,6 +76,13 @@ public:
         ++MaintenanceCalls;
     }
 
+    void RequestConnection() override
+    {
+        ++ConnectionRequests;
+    }
+
+    std::size_t ConnectionRequests = 0;
+
     bool Connected() const noexcept override
     {
         return Enabled && Authenticated;

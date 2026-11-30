@@ -142,6 +142,10 @@ void DelegationLease::Accept(hosted::DelegationRequest request)
         break;
     case Action::Acquire:
         Enable(true);
+        for (const auto region : m_request->Regions)
+        {
+            m_derps.ForRegion(region).RequestConnection();
+        }
         m_changedOwnership = true;
         Poll();
         break;

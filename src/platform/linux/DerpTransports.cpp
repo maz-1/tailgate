@@ -20,6 +20,7 @@ std::unique_ptr<tailgate::derp::Connection> DerpTransports::Create(
     options.Host = host;
     options.Preferred = preferred;
     options.Enabled = enabled;
+    options.Lazy = true;
     options.ReadinessToken =
         DataplaneEvent(DataplaneEvent::Kind::Derp, static_cast<std::uint32_t>(index)).Token();
     return m_factory.CreateConnection(std::move(options));

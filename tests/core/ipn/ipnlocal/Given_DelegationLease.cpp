@@ -119,6 +119,8 @@ TEST_F(Given_DelegationLease, When_Acquiring_Then_ReadinessWaitsForEveryRequeste
     ASSERT_TRUE(reply);
 
     EXPECT_TRUE(early.empty());
+    EXPECT_EQ(Region(1).ConnectionRequests, 1U);
+    EXPECT_EQ(Region(2).ConnectionRequests, 1U);
     EXPECT_EQ(reply->Status, hosted::DelegationStatus::Ready);
 }
 

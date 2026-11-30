@@ -28,6 +28,7 @@ public:
     [[nodiscard]] tailgate::derp::ConnectionEventResult
     ProcessEvent(const tailgate::base::Event& event) override;
     void Maintain() override;
+    void RequestConnection() override;
     void SetEnabled(bool enabled) override;
     void ChangeNetwork(std::string networkInterface) override;
     void SetPreferred(bool preferred) override;
@@ -43,6 +44,7 @@ private:
 
     static constexpr std::chrono::seconds InitialReconnectDelay{1};
     static constexpr std::chrono::seconds MaximumReconnectDelay{30};
+    static constexpr std::chrono::minutes IdleTimeout{2};
     static constexpr std::size_t MaximumQueuedPackets = 4096;
     static constexpr std::size_t MaximumQueuedBytes = 8U * 1024U * 1024U;
     static constexpr std::size_t MaximumFramesPerFlush = 64;
@@ -53,6 +55,9 @@ private:
     std::shared_ptr<tailgate::base::EventLoop> m_eventLoop;
     std::unique_ptr<DialOperation> m_dial;
     bool m_enabled = true;
+    bool m_active = false;
+    bool m_dialPreferred = false;
+    tailgate::base::TimeProvider::TimePoint m_lastActivity{};
     std::unique_ptr<tailgate::types::nettype::TcpSocket> m_socket;
     std::unique_ptr<tailgate::derp::DerpClient> m_client;
     tailgate::derp::DerpSendQueue m_outgoing{MaximumQueuedPackets, MaximumQueuedBytes};

@@ -509,3 +509,69 @@ TEST(Given_DerpConnection, When_AdapterChanges_Then_ReauthenticatesOnReplacement
     EXPECT_TRUE(connection->Connected());
     EXPECT_EQ(opened.back().NetworkInterface, "replacement0");
 }
+
+TEST(Given_DerpConnection, When_LazyRegionIsUsed_Then_IdleConnectionClosesAndSendReopensIt)
+{
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& sockets = dynamic_cast<tailgate::tests::fakes::FakeTcpSocketFactory&>(
+        injector.create<tailgate::types::nettype::TcpSocketFactory&>());
+    auto& time = dynamic_cast<tailgate::tests::fakes::FakeTimeProvider&>(
+        injector.create<tailgate::base::TimeProvider&>());
+    std::vector<std::shared_ptr<tailgate::tests::fakes::FakeTcpSocketState>> states;
+    sockets.Open = [&](const auto&)
+    {
+        auto state = std::make_shared<tailgate::tests::fakes::FakeTcpSocketState>();
+        state->Incoming.push_back(HandshakeInput());
+        states.push_back(state);
+        return std::make_unique<tailgate::tests::fakes::FakeTcpSocket>(state);
+    };
+    auto options = Options();
+    options.Preferred = false;
+    options.Lazy = true;
+    options.Authenticator = std::make_shared<tailgate::tests::fakes::derp::FakeAuthenticator>();
+    auto connection = injector.create<tailgate::derp::ConnectionFactory&>().CreateConnection(options);
+    connection->Maintain();
+    EXPECT_TRUE(states.empty());
+    EXPECT_FALSE(connection->Connected());
+
+    connection->RequestConnection();
+    FinishAttempt(injector, *connection);
+    ASSERT_TRUE(connection->Connected());
+    ASSERT_EQ(states.size(), 1U);
+    time.Advance(std::chrono::minutes(2));
+    connection->Maintain();
+    EXPECT_FALSE(connection->Connected());
+    EXPECT_TRUE(states.front()->Closed);
+    connection->Maintain();
+    EXPECT_EQ(states.size(), 1U);
+
+    connection->Send({}, std::vector<std::uint8_t>{1, 2, 3});
+    FinishAttempt(injector, *connection, 2);
+    EXPECT_TRUE(connection->Connected());
+    EXPECT_EQ(states.size(), 2U);
+}
+
+TEST(Given_DerpConnection, When_LazyRegionBecomesPreferred_Then_ItConnectsAndStaysConnected)
+{
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& sockets = dynamic_cast<tailgate::tests::fakes::FakeTcpSocketFactory&>(
+        injector.create<tailgate::types::nettype::TcpSocketFactory&>());
+    auto state = std::make_shared<tailgate::tests::fakes::FakeTcpSocketState>();
+    state->Incoming.push_back(HandshakeInput());
+    sockets.Open = [&](const auto&) { return std::make_unique<tailgate::tests::fakes::FakeTcpSocket>(state); };
+    auto options = Options();
+    options.Preferred = false;
+    options.Lazy = true;
+    options.Authenticator = std::make_shared<tailgate::tests::fakes::derp::FakeAuthenticator>();
+    auto connection = injector.create<tailgate::derp::ConnectionFactory&>().CreateConnection(options);
+    connection->SetPreferred(true);
+    FinishAttempt(injector, *connection);
+    ASSERT_TRUE(connection->Connected());
+    dynamic_cast<tailgate::tests::fakes::FakeTimeProvider&>(
+        injector.create<tailgate::base::TimeProvider&>()).Advance(std::chrono::minutes(3));
+    connection->Maintain();
+    EXPECT_TRUE(connection->Connected());
+    EXPECT_FALSE(state->Closed);
+}

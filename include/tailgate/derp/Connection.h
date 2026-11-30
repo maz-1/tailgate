@@ -22,6 +22,8 @@ struct ConnectionOptions
     tailgate::base::EventToken ReadinessToken;
     bool Preferred = false;
     bool Enabled = true;
+    // Non-preferred transports connect on demand and close after an idle period.
+    bool Lazy = false;
 };
 
 enum class ConnectionEventStatus
@@ -49,6 +51,8 @@ public:
     [[nodiscard]] virtual ConnectionEventResult
     ProcessEvent(const tailgate::base::Event& event) = 0;
     virtual void Maintain() = 0;
+    // Start an on-demand transport before sending, e.g. for delegation readiness.
+    virtual void RequestConnection() = 0;
     // Suppresses reconnect and discards queued sends before ownership is released.
     virtual void SetEnabled(bool enabled) = 0;
     virtual void ChangeNetwork(std::string networkInterface) = 0;
