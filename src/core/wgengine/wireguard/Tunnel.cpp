@@ -411,6 +411,8 @@ public:
     Key PrivateKey;
     std::vector<std::unique_ptr<wireguard_device>> Devices;
     std::vector<PeerReference> Peers;
+    // An authenticated transport frame is a useful hint, never proof of the sender.
+    std::optional<std::pair<std::uint32_t, PeerId>> RecentTransportPeer;
     bool ManualUnderLoad = false;
     std::uint32_t HandshakeWindowStartMs = 0;
     std::uint32_t HandshakeWindowCount = 0;
@@ -758,10 +760,34 @@ WireGuardTunnel::ProcessPacket(std::span<const std::uint8_t> packet,
         }
         return std::nullopt;
     }
+    std::optional<std::uint32_t> receiverIndex;
+    std::optional<PeerId> attemptedPeer;
+    if (type == MESSAGE_TRANSPORT_DATA &&
+        packet.size() >= sizeof(message_transport_data) + WIREGUARD_AUTHTAG_LEN)
+    {
+        receiverIndex = reinterpret_cast<const message_transport_data*>(packet.data())->receiver;
+        const auto& hint = Implementation->RecentTransportPeer;
+        if (hint && hint->first == *receiverIndex)
+        {
+            attemptedPeer = hint->second;
+            if (auto received = ProcessPacket(*attemptedPeer, packet, sourceEndpoint))
+            {
+                return received;
+            }
+        }
+    }
     for (PeerId peer = 0; peer < Implementation->Peers.size(); ++peer)
     {
+        if (attemptedPeer && peer == *attemptedPeer)
+        {
+            continue;
+        }
         if (std::optional<ReceivedPacket> received = ProcessPacket(peer, packet, sourceEndpoint))
         {
+            if (receiverIndex)
+            {
+                Implementation->RecentTransportPeer = std::pair{*receiverIndex, peer};
+            }
             return received;
         }
     }

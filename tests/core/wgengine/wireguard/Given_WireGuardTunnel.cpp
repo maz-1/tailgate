@@ -360,6 +360,47 @@ TEST(Given_WireGuardTunnel,
     EXPECT_TRUE(received->SessionEstablished);
 }
 
+TEST(Given_WireGuardTunnel, When_DataArrivesFromSeveralPeersAndRekeys_Then_AuthenticationStillSelectsPeer)
+{
+    const auto receiverPrivate = tailgate::crypto::GeneratePrivateKey();
+    const auto firstPrivate = tailgate::crypto::GeneratePrivateKey();
+    const auto secondPrivate = tailgate::crypto::GeneratePrivateKey();
+    WireGuardTunnel receiver(receiverPrivate);
+    WireGuardTunnel first(firstPrivate);
+    WireGuardTunnel second(secondPrivate);
+    const auto firstAtReceiver = receiver.AddPeer(tailgate::crypto::X25519PublicFromPrivate(firstPrivate));
+    const auto secondAtReceiver = receiver.AddPeer(tailgate::crypto::X25519PublicFromPrivate(secondPrivate));
+    const auto receiverPublic = tailgate::crypto::X25519PublicFromPrivate(receiverPrivate);
+    const auto receiverAtFirst = first.AddPeer(receiverPublic);
+    const auto receiverAtSecond = second.AddPeer(receiverPublic);
+    ASSERT_TRUE(EstablishSession(first, receiverAtFirst, receiver, firstAtReceiver));
+    ASSERT_TRUE(EstablishSession(second, receiverAtSecond, receiver, secondAtReceiver));
+
+    const std::vector<std::uint8_t> plaintext{0x45, 0, 0, 4};
+    const auto firstFrame = first.Encrypt(receiverAtFirst, plaintext);
+    auto received = receiver.ProcessPacket(firstFrame);
+    ASSERT_TRUE(received);
+    EXPECT_EQ(received->Peer, firstAtReceiver);
+    EXPECT_EQ(received->Plaintext, plaintext);
+    EXPECT_FALSE(receiver.ProcessPacket(firstFrame));
+    auto tampered = first.Encrypt(receiverAtFirst, plaintext);
+    tampered.back() ^= 1U;
+    EXPECT_FALSE(receiver.ProcessPacket(tampered));
+    const auto secondFrame = second.Encrypt(receiverAtSecond, plaintext);
+    received = receiver.ProcessPacket(secondFrame);
+    ASSERT_TRUE(received);
+    EXPECT_EQ(received->Peer, secondAtReceiver);
+    received = receiver.ProcessPacket(first.Encrypt(receiverAtFirst, plaintext));
+    ASSERT_TRUE(received);
+    EXPECT_EQ(received->Peer, firstAtReceiver);
+
+    ASSERT_TRUE(EstablishSession(first, receiverAtFirst, receiver, firstAtReceiver));
+    received = receiver.ProcessPacket(first.Encrypt(receiverAtFirst, plaintext));
+    ASSERT_TRUE(received);
+    EXPECT_EQ(received->Peer, firstAtReceiver);
+    EXPECT_EQ(received->Plaintext, plaintext);
+}
+
 TEST(Given_WireGuardTunnel, When_ResponderIsUnderLoad_Then_CookieReplyCompletesHandshake)
 {
     WireGuardTunnel::Key initiatorPrivateKey{};
