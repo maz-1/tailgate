@@ -305,7 +305,7 @@ void SessionImpl::SendPacket(std::span<const std::uint8_t> plaintext)
         // Reuse one container: the steady state is exactly one transport packet per frame.
         m_outbound.clear();
         m_protocol.Router().Send(plaintext, m_outbound);
-        if (!m_outbound.empty())
+        if (!m_outbound.empty() && base::IsLogEnabled(base::LogLevel::Trace))
         {
             const PeerState* selected = FindPeer(m_outbound.front().Peer);
             base::Logger("wireguard").LogTrace("send packet peer={} derp={} direct={} bytes={}",
@@ -441,12 +441,15 @@ void SessionImpl::SendRelay(PeerState& peer,
     DerpState* derp = FindDerp(peer.Config.DerpRegion());
     if (derp != nullptr)
     {
-        base::Logger("derp").LogTrace("relay send peer={} home={} connected={} bytes={} priority={}",
-                                      crypto::BytesToHex(peer.PublicKey.data(), 8),
-                                      peer.Config.DerpRegion(),
-                                      derp->Region,
-                                      payload.size(),
-                                      static_cast<unsigned>(priority));
+        if (base::IsLogEnabled(base::LogLevel::Trace))
+        {
+            base::Logger("derp").LogTrace("relay send peer={} home={} connected={} bytes={} priority={}",
+                                          crypto::BytesToHex(peer.PublicKey.data(), 8),
+                                          peer.Config.DerpRegion(),
+                                          derp->Region,
+                                          payload.size(),
+                                          static_cast<unsigned>(priority));
+        }
         derp->Connection->Send(peer.PublicKey, payload, priority);
     }
 }
@@ -480,11 +483,14 @@ void SessionImpl::StartDirectProbe(PeerState& peer)
     {
         return;
     }
-    base::Logger("magicsock")
-        .LogTrace("probing peer={} candidates={} advertised={}",
-                  crypto::BytesToHex(peer.PublicKey.data(), 8),
-                  peer.Endpoints.size(),
-                  m_advertisedEndpoint.Port() != 0);
+    if (base::IsLogEnabled(base::LogLevel::Trace))
+    {
+        base::Logger("magicsock")
+            .LogTrace("probing peer={} candidates={} advertised={}",
+                      crypto::BytesToHex(peer.PublicKey.data(), 8),
+                      peer.Endpoints.size(),
+                      m_advertisedEndpoint.Port() != 0);
+    }
     const tailgate::disco::Disco::TransactionId transaction = m_protocol.Disco().NewTransactionId();
     const std::vector<std::uint8_t> ping =
         m_protocol.Disco().BuildPing(*peer.DiscoKey, transaction);
@@ -536,10 +542,13 @@ void SessionImpl::Dispatch(
         StartDirectProbe(*peer);
         peer->TransmittedBytes += packet.Payload.size();
         ++peer->HandshakeAttempts;
-        base::Logger("wireguard")
-            .LogTrace("handshake initiation peer={} attempts={}",
-                      crypto::BytesToHex(peer->PublicKey.data(), 8),
-                      peer->HandshakeAttempts);
+        if (base::IsLogEnabled(base::LogLevel::Trace))
+        {
+            base::Logger("wireguard")
+                .LogTrace("handshake initiation peer={} attempts={}",
+                          crypto::BytesToHex(peer->PublicKey.data(), 8),
+                          peer->HandshakeAttempts);
+        }
         SendRelay(*peer, packet.Payload, tailgate::derp::DerpSendQueue::Priority::Control);
         if (m_connection.HasDirectPath(peer->PublicKey))
         {
@@ -718,8 +727,11 @@ void SessionImpl::MarkDirect(PeerState& peer,
     }
     if (m_connection.MarkDirect(peer.PublicKey, endpoint))
     {
-        base::Logger("magicsock")
-            .LogDebug("direct path selected peer={}", crypto::BytesToHex(peer.PublicKey.data(), 8));
+        if (base::IsLogEnabled(base::LogLevel::Debug))
+        {
+            base::Logger("magicsock")
+                .LogDebug("direct path selected peer={}", crypto::BytesToHex(peer.PublicKey.data(), 8));
+        }
         result.PathEvents.push_back(tailgate::wgengine::SessionPathEvent{
             .Peer = peer.PublicKey,
             .DirectEndpoint = endpoint,
@@ -780,9 +792,12 @@ bool SessionImpl::ProcessWireGuardPacket(
         {
             peer->LastHandshake = m_timeProvider.Now();
             peer->HandshakeAttempts = 0;
-            base::Logger("wireguard")
-                .LogDebug("session established peer={}",
-                          crypto::BytesToHex(peer->PublicKey.data(), 8));
+            if (base::IsLogEnabled(base::LogLevel::Debug))
+            {
+                base::Logger("wireguard")
+                    .LogDebug("session established peer={}",
+                              crypto::BytesToHex(peer->PublicKey.data(), 8));
+            }
         }
         if (directSource)
         {
@@ -847,9 +862,12 @@ void SessionImpl::Maintain(tailgate::wgengine::SessionWaitResult& result)
             }
             if (m_connection.ExpireDirectPath(peer.PublicKey))
             {
-                base::Logger("magicsock")
-                    .LogDebug("direct path expired peer={}",
-                              crypto::BytesToHex(peer.PublicKey.data(), 8));
+                if (base::IsLogEnabled(base::LogLevel::Debug))
+                {
+                    base::Logger("magicsock")
+                        .LogDebug("direct path expired peer={}",
+                                  crypto::BytesToHex(peer.PublicKey.data(), 8));
+                }
                 result.PathEvents.push_back(tailgate::wgengine::SessionPathEvent{
                     .Peer = peer.PublicKey,
                     .DirectEndpoint = std::nullopt,

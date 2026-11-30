@@ -26,9 +26,19 @@ void SetMinimumLogLevel(LogLevel level)
     MinimumLevel = level;
 }
 
+bool IsLogEnabled(LogLevel level)
+{
+    if ((!TAILGATE_LOG_TRACE && level == LogLevel::Trace) ||
+        (!TAILGATE_LOG_DEBUG && level == LogLevel::Debug))
+    {
+        return false;
+    }
+    return level >= MinimumLevel.load(std::memory_order_relaxed);
+}
+
 void Log(LogLevel level, const std::string& component, const std::string& message)
 {
-    if (level < MinimumLevel.load(std::memory_order_relaxed))
+    if (!IsLogEnabled(level))
     {
         return;
     }

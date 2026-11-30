@@ -67,12 +67,21 @@ TEST_F(Given_Logging, When_SeverityHelpersLog_Then_SinkReceivesMatchingLevels)
     logger.LogWarning("warning");
     logger.LogError("error");
 
-    ASSERT_EQ(m_entries.size(), 5U);
-    EXPECT_EQ(m_entries[0].Level, tailgate::base::LogLevel::Trace);
-    EXPECT_EQ(m_entries[1].Level, tailgate::base::LogLevel::Debug);
-    EXPECT_EQ(m_entries[2].Level, tailgate::base::LogLevel::Info);
-    EXPECT_EQ(m_entries[3].Level, tailgate::base::LogLevel::Warning);
-    EXPECT_EQ(m_entries[4].Level, tailgate::base::LogLevel::Error);
+    std::vector<tailgate::base::LogLevel> expected;
+#if TAILGATE_LOG_TRACE
+    expected.push_back(tailgate::base::LogLevel::Trace);
+#endif
+#if TAILGATE_LOG_DEBUG
+    expected.push_back(tailgate::base::LogLevel::Debug);
+#endif
+    expected.push_back(tailgate::base::LogLevel::Info);
+    expected.push_back(tailgate::base::LogLevel::Warning);
+    expected.push_back(tailgate::base::LogLevel::Error);
+    ASSERT_EQ(m_entries.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        EXPECT_EQ(m_entries[i].Level, expected[i]);
+    }
 }
 
 TEST_F(Given_Logging, When_MessageIsBelowMinimumLevel_Then_SinkDoesNotReceiveIt)
@@ -83,6 +92,27 @@ TEST_F(Given_Logging, When_MessageIsBelowMinimumLevel_Then_SinkDoesNotReceiveIt)
     logger.LogDebug("discarded {}", "message");
 
     EXPECT_TRUE(m_entries.empty());
+}
+
+TEST_F(Given_Logging, When_LevelIsFiltered_Then_FormattingIsSkipped)
+{
+    tailgate::base::Logger logger("test-component");
+    tailgate::base::SetMinimumLogLevel(tailgate::base::LogLevel::Warning);
+    // A negative dynamic width throws if formatting is attempted.
+    EXPECT_NO_THROW(logger.LogInfo("{:>{}}", "message", -1));
+    EXPECT_THROW(logger.LogWarning("{:>{}}", "message", -1), std::format_error);
+    EXPECT_TRUE(m_entries.empty());
+}
+
+TEST_F(Given_Logging, When_LogLevelsAreConfigured_Then_EnabledReflectsBothFilters)
+{
+    using tailgate::base::IsLogEnabled;
+    using tailgate::base::LogLevel;
+    EXPECT_EQ(IsLogEnabled(LogLevel::Trace), TAILGATE_LOG_TRACE != 0);
+    EXPECT_EQ(IsLogEnabled(LogLevel::Debug), TAILGATE_LOG_DEBUG != 0);
+    tailgate::base::SetMinimumLogLevel(LogLevel::Warning);
+    EXPECT_FALSE(IsLogEnabled(LogLevel::Info));
+    EXPECT_TRUE(IsLogEnabled(LogLevel::Warning));
 }
 
 } // namespace

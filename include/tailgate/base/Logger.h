@@ -19,7 +19,10 @@ public:
     template <typename... Args>
     void Log(LogLevel level, std::format_string<Args...> format, Args&&... args) const
     {
-        tailgate::base::Log(level, m_component, std::format(format, std::forward<Args>(args)...));
+        if (tailgate::base::IsLogEnabled(level))
+        {
+            tailgate::base::Log(level, m_component, std::format(format, std::forward<Args>(args)...));
+        }
     }
 
     template <typename... Args>
