@@ -857,7 +857,7 @@ void WireGuardTunnel::EncryptBatch(PeerId peerId,
     }
     else
     {
-#if TAILGATE_EMBEDDED_FASTPATH
+#if TAILGATE_EMBEDDED_FASTPATH || defined(TAILGATE_AEAD_RVV)
         constexpr std::size_t BatchSize = 4;
         for (std::size_t start = 0; start < plaintexts.size(); start += BatchSize)
         {

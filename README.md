@@ -54,21 +54,22 @@ Key behaviour:
 
 ### Fixes and Optimizations for T-Head C906
 
-Three opt-in switches for C906 boards; all default off so the reference configuration stays
-available on other RISC-V cores.
+The following switches default off. Vector kernels are selected separately for RISC-V targets.
 
 - **`TAILGATE_EMBEDDED_FASTPATH`** (on for `riscv64-linux-musl` in CI) uses four-block
   ChaCha20-Poly1305 with 64-bit-limb Poly1305, encrypts straight from the caller's buffer when the
   frame already fills its padding, and rebuilds the routing view per netmap update instead of per
   packet.
-- **`TAILGATE_RVV_ROLLBACK`** vectors the ChaCha20 and Poly1305 kernels for the RVV **0.7.1**
-  draft the C906
-  implements. The `impl/Chacha20RvvDraft0p7p1.cpp` and `impl/Poly1305RvvDraft0p7p1.cpp`
-  kernels go through
-  [RVV-rollback](https://github.com/RISCVtestbed/rvv-rollback) (RVV 1.0 assembly → translate →
-  assemble with `-march=rv64gcv0p7`); the script's `vsetivli`/`vmv1r.v` expansions, which park
-  temporaries at `0(sp)`, are repaired by [cmake/LowerVsetivli.cmake](cmake/LowerVsetivli.cmake) and
-  [cmake/rvv-rollback-postprocess.py](cmake/rvv-rollback-postprocess.py).
+- **`TAILGATE_RVV_VERSION`** applies only to RISC-V. `off` (the default) omits the vector kernels;
+  `release` builds them for RVV 1.0; `draft` builds the same kernels and translates their assembly
+  for RVV 0.7.1 using [RVV-rollback](https://github.com/RISCVtestbed/rvv-rollback). The draft
+  pipeline uses [cmake/LowerVsetivli.cmake](cmake/LowerVsetivli.cmake) and
+  [cmake/rvv-rollback-postprocess.py](cmake/rvv-rollback-postprocess.py). The release mode requires
+  an RVV-capable compiler and, unless RVV is part of the program's baseline, a Linux kernel with
+  `riscv_hwprobe` to identify RVV 1.0 safely. The draft pipeline currently targets 64-bit RISC-V;
+  on older kernels without `riscv_hwprobe`, it trusts the kernel's V hardware flag, so select
+  `draft` only for compatible processors. Incompatible detected processors or vector lengths use
+  scalar code.
 - **`TAILGATE_RISCV_NO_FENCE_TSO`** rewrites `fence.tso` to `fence rw,rw` in linked ELF files after
   the build. The C906 implements the pre-1.0 vector draft and does not offer the RVTSO extension, so
   toolchains emitting `fence.tso` for `-march=rv64gc` would generate an illegal instruction; enable
@@ -78,7 +79,7 @@ available on other RISC-V cores.
 cmake -S . -B build-c906 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/embedded-linux.cmake \
   -DTAILGATE_CROSS_TRIPLE=riscv64-linux-musl -DTAILGATE_EMBEDDED_MINIMAL=ON \
-  -DTAILGATE_EMBEDDED_FASTPATH=ON -DTAILGATE_RVV_ROLLBACK=ON \
+  -DTAILGATE_EMBEDDED_FASTPATH=ON -DTAILGATE_RVV_VERSION=draft \
   -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<gcc 13+/clang 14+ emitting rv64gcv> \
   -DTAILGATE_RVV_ROLLBACK_SCRIPT=<checkout>/rvv-rollback.py \
   -DTAILGATE_RVV_ROLLBACK_AS=<assembler accepting -march=rv64gcv0p7> \
@@ -87,10 +88,10 @@ cmake --build build-c906
 ```
 
 The `TAILGATE_RVV_ROLLBACK_AS` assembler needs T-Head Xuantie GCC 10.2 or a binutils from the
-`rvv-0.7.1` branch, since upstream dropped the draft; the kernel assumes `VLEN=128`/`SEW=32`. On a NanoKVM C906 it
+`rvv-0.7.1` branch, since upstream dropped the draft; the translated kernels require `VLEN=128`. On a NanoKVM C906 they
 reaches 57.6 MB/s for ChaCha20 (vs 17.7) and 21.2 MB/s for ChaCha20-Poly1305 (vs 13.8), while
-end-to-end throughput stays bound by the public path. CI has no 0.7.1 assembler, so released
-`riscv64` artifacts keep the scalar path.
+end-to-end throughput stays bound by the public path. Released `riscv64` artifacts use the default
+`off` setting.
 
 ## Features
 

@@ -24,20 +24,17 @@ set(TAILGATE_RVV_ROLLBACK_AS "" CACHE FILEPATH
 # tailgate_require_rvv_rollback()
 # Fails configuration with an actionable message when the pipeline is enabled but incomplete.
 function(tailgate_require_rvv_rollback)
-    if(NOT TAILGATE_RVV_ROLLBACK)
-        return()
-    endif()
     if(NOT TAILGATE_RVV_ROLLBACK_SCRIPT OR NOT EXISTS "${TAILGATE_RVV_ROLLBACK_SCRIPT}")
         message(FATAL_ERROR
-            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_SCRIPT=<path to rvv-rollback.py>")
+            "TAILGATE_RVV_VERSION=draft needs -DTAILGATE_RVV_ROLLBACK_SCRIPT=<path to rvv-rollback.py>")
     endif()
     if(NOT TAILGATE_RVV_ROLLBACK_AS OR NOT EXISTS "${TAILGATE_RVV_ROLLBACK_AS}")
         message(FATAL_ERROR
-            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_AS=<assembler with rv64gcv0p7 support>")
+            "TAILGATE_RVV_VERSION=draft needs -DTAILGATE_RVV_ROLLBACK_AS=<assembler with rv64gcv0p7 support>")
     endif()
     if(NOT TAILGATE_RVV_ROLLBACK_EMIT_CXX)
         message(FATAL_ERROR
-            "TAILGATE_RVV_ROLLBACK needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<compiler emitting RVV 1.0>")
+            "TAILGATE_RVV_VERSION=draft needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<compiler emitting RVV 1.0>")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
 endfunction()
@@ -74,7 +71,9 @@ function(tailgate_add_rvv_rollback_object out_var source)
         COMMAND "${TAILGATE_RVV_ROLLBACK_AS}" "-march=${TAILGATE_RVV_ROLLBACK_ARCH}"
                 -o "${object}" "${postprocessed}"
         DEPENDS "${source}"
+                "${PROJECT_SOURCE_DIR}/cmake/LowerVsetivli.cmake"
                 "${PROJECT_SOURCE_DIR}/cmake/rvv-rollback-postprocess.py"
+                "${TAILGATE_RVV_ROLLBACK_SCRIPT}"
         COMMENT "Building ${stem} through rvv-rollback (RVV 1.0 -> 0.7.1)"
         VERBATIM)
 

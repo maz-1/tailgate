@@ -43,11 +43,8 @@ option(TAILGATE_EMBEDDED_FASTPATH
        "Take throughput fast paths on single-core embedded targets (four-block ChaCha20-Poly1305, \
 fewer per-packet copies and allocations). Enabled per target, not globally."
        OFF)
-option(TAILGATE_RVV_ROLLBACK
-       "Build the RVV ChaCha20 and Poly1305 kernels for RVV 0.7.1 cores (T-Head C906) through \
-https://github.com/RISCVtestbed/rvv-rollback. Needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX, \
--DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS."
-       OFF)
+set(TAILGATE_RVV_VERSION "off" CACHE STRING "RISC-V vector kernels: off, draft, or release")
+set_property(CACHE TAILGATE_RVV_VERSION PROPERTY STRINGS off draft release)
 set(TAILGATE_DATAPATH_WORKERS
     "0"
     CACHE STRING

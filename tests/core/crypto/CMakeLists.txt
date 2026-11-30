@@ -7,6 +7,7 @@ tailgate_add_test_library(
     Given_Poly1305.cpp
     Given_PrefixedKey.cpp
     Given_PsaCryptoContext.cpp
+    Given_RvvSupport.cpp
 )
 target_include_directories(
     tailgate_tests_core_crypto

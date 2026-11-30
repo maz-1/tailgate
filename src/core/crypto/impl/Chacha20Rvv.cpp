@@ -1,14 +1,4 @@
-// Vectorised ChaCha20 kernel for RVV 0.7.1 hardware (T-Head C906 and friends).
-//
-// This translation unit is not compiled by the normal build: it is compiled to RVV 1.0 assembly by
-// the C++ compiler, translated to the 0.7.1 draft by rvv-rollback, and then assembled by a
-// toolchain whose assembler still understands `rv64gcv0p7`. See cmake/RvvRollback.cmake.
-//
-// One vuint32m1 holds the same state word of four consecutive blocks (VLEN=128, SEW=32, LMUL=1),
-// which is the layout the scalar implementation also uses, so the two are interchangeable and can
-// be compared byte for byte. Exactly one four-block group is produced per call: looping here made
-// the compiler emit whole-register moves, which the rollback script can only expand by spilling to
-// 0(sp) behind the caller's back.
+// Four-way vectorised ChaCha20. Each lane holds the same state word from a different block.
 
 #include <cstddef>
 #include <cstdint>
@@ -46,9 +36,14 @@ inline void QuarterRound(vuint32m1_t& a,
 
 } // namespace
 
+extern "C" std::size_t TailgateRvvVlen32() noexcept
+{
+    return __riscv_vsetvlmax_e32m1();
+}
+
 // `state` holds the 16 ChaCha20 words, with state[12] set to the counter of the first block.
-extern "C" void TailgateChacha20RvvDraft0p7p1(std::uint8_t* output,
-                                    const std::uint32_t* state) noexcept
+extern "C" void TailgateChacha20Rvv(std::uint8_t* output,
+                                   const std::uint32_t* state) noexcept
 {
     const std::size_t vl = Lanes;
     const vuint32m1_t laneIndex = __riscv_vid_v_u32m1(vl);

@@ -1,4 +1,4 @@
-// Four independent Poly1305 accumulators for RVV 0.7.1. The caller supplies complete
+// Four independent Poly1305 accumulators using RVV. The caller supplies complete
 // 16-byte blocks and clamped keys as transposed 26-bit limbs.
 #include <cstddef>
 #include <cstdint>
@@ -12,8 +12,7 @@ static std::uint32_t Load32(const std::uint8_t* p)
     return v;
 }
 
-// C906 rejects a narrowing operation when the destination overlaps the wide input.
-// Early-clobber forces separate registers before the RVV 1.0 instruction is rolled back.
+// Keep the narrow destination separate from the wide input.
 template <unsigned Shift>
 static inline vuint32m1_t Narrow(vuint64m2_t value) noexcept
 {
@@ -22,10 +21,10 @@ static inline vuint32m1_t Narrow(vuint64m2_t value) noexcept
     return result;
 }
 
-extern "C" void TailgatePoly1305RvvDraft0p7p1Blocks4(std::uint32_t h[5][4],
-                                           const std::uint32_t r[5][4],
-                                           const std::uint8_t* const in[4],
-                                           std::size_t blocks) noexcept
+extern "C" void TailgatePoly1305RvvBlocks4(std::uint32_t h[5][4],
+                                          const std::uint32_t r[5][4],
+                                          const std::uint8_t* const in[4],
+                                          std::size_t blocks) noexcept
 {
     constexpr std::size_t vl = 4;
     auto h0 = __riscv_vle32_v_u32m1(h[0], vl), h1 = __riscv_vle32_v_u32m1(h[1], vl);
