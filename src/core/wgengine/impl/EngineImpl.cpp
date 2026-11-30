@@ -24,6 +24,7 @@ void EngineImpl::Reset() noexcept
     m_deviceOpen = false;
     m_pendingPackets.clear();
     m_pendingBytes = 0;
+    m_writeWakePending = false;
 }
 
 bool EngineImpl::PacketDeviceOpen() const noexcept
@@ -91,6 +92,14 @@ EngineWaitResult EngineImpl::Process(tailgate::base::EventWaitResult ready,
 {
     constexpr std::size_t MaximumCompletionEvents = 64;
     auto completions = m_eventLoop.TakePostedEvents(MaximumCompletionEvents);
+    for (const auto& completion : completions)
+    {
+        if (completion.Token == m_deviceToken &&
+            tailgate::base::HasReadiness(completion.Readiness, tailgate::base::EventReadiness::Writable))
+        {
+            m_writeWakePending = false;
+        }
+    }
     ready.Events.insert(ready.Events.end(), completions.begin(), completions.end());
     EngineWaitResult result{
         .Status = ready.Status,
@@ -144,9 +153,13 @@ bool EngineImpl::QueuePacket(std::span<const std::uint8_t> packet)
     m_device.SetWriteInterest(true);
     // Do not rely solely on EPOLL_CTL_MOD taking effect before the next wait. Posting a synthetic
     // Writable event guarantees the queue is reconsidered even if interest bookkeeping is stale.
-    m_eventLoop.Post(
-        tailgate::base::Event{.Token = m_deviceToken,
-                              .Readiness = tailgate::base::EventReadiness::Writable});
+    if (!m_writeWakePending)
+    {
+        m_writeWakePending = true;
+        m_eventLoop.Post(
+            tailgate::base::Event{.Token = m_deviceToken,
+                                  .Readiness = tailgate::base::EventReadiness::Writable});
+    }
     m_logger.LogDebug("packet-device queued bytes={} pending={} wake=writable",
                       packet.size(),
                       m_pendingPackets.size());

@@ -55,6 +55,7 @@ private:
     std::deque<std::vector<std::uint8_t>> m_pendingPackets;
     std::size_t m_pendingBytes = 0;
     bool m_deviceOpen = false;
+    bool m_writeWakePending = false;
     tailgate::base::Logger m_logger{"wgengine"};
 
     [[nodiscard]] EngineWaitResult Process(tailgate::base::EventWaitResult ready,

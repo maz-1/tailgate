@@ -437,10 +437,10 @@ void RunHostedServer(tailgate::hosted::ServerSessionFactory& sessionFactory,
         std::vector<std::uint8_t> controlBuffer(tailgate::hosted::Frame::MaximumEncodedSize);
         while (!Lifecycle::Stopping() && !Lifecycle::Reloading())
         {
-            constexpr std::size_t MaximumPacketsPerTurn = 16;
+            constexpr std::size_t MaximumEvents = 16;
+            constexpr std::size_t MaximumPacketsPerTurn = 64;
             constexpr std::size_t PacketBufferSize = 4096;
-            auto completed =
-                node.Wait(MaximumPacketsPerTurn, MaximumPacketsPerTurn, PacketBufferSize);
+            auto completed = node.Wait(MaximumEvents, MaximumPacketsPerTurn, PacketBufferSize);
             for (auto& output : node.TakeControlOutput())
             {
                 hostedWriter.Post(std::move(output));

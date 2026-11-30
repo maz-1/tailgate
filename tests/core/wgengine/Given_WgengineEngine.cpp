@@ -167,6 +167,63 @@ TEST(Given_WgengineEngine, When_QueuedPacketDeviceBecomesWritable_Then_CoreFlush
     EXPECT_TRUE(result.PlatformEvents.empty());
 }
 
+TEST(Given_WgengineEngine, When_ReadBurstExceedsLimit_Then_OtherEventsStillRun)
+{
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& events = dynamic_cast<FakeEventLoop&>(injector.create<tailgate::base::EventLoop&>());
+    auto& device = dynamic_cast<FakeDevice&>(injector.create<tailgate::wgengine::tstun::Device&>());
+    auto& engine = injector.create<tailgate::wgengine::Engine&>();
+    ASSERT_TRUE(engine.OpenPacketDevice({.Name = "tailgate-test", .ReadinessToken = DeviceToken}));
+    for (std::uint8_t i = 0; i < 80; ++i)
+    {
+        device.Incoming.push_back({.Result = tailgate::wgengine::tstun::DeviceIoResult::Complete,
+                                   .Packet = std::vector<std::uint8_t>{i}});
+    }
+    constexpr tailgate::base::EventToken OtherToken{.Value = 900};
+    events.Next.Events = {{.Token = DeviceToken, .Readiness = tailgate::base::EventReadiness::Readable},
+                          {.Token = OtherToken, .Readiness = tailgate::base::EventReadiness::Readable}};
+    const auto first = engine.Wait(MaximumEvents, 64, MaximumDatagramSize);
+    ASSERT_EQ(first.Packets.size(), 64U);
+    ASSERT_EQ(first.PlatformEvents.size(), 1U);
+    EXPECT_EQ(first.PlatformEvents.front().Token, OtherToken);
+    EXPECT_EQ(device.Incoming.size(), 16U);
+    events.Next.Events = {{.Token = DeviceToken, .Readiness = tailgate::base::EventReadiness::Readable}};
+    const auto second = engine.Wait(MaximumEvents, 64, MaximumDatagramSize);
+    EXPECT_EQ(second.Packets.size(), 16U);
+    EXPECT_TRUE(device.Incoming.empty());
+}
+
+TEST(Given_WgengineEngine, When_SeveralWritesQueue_Then_OneWakeFlushesThemInOrder)
+{
+    tailgate::di::Injector injector;
+    tailgate::tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& events = dynamic_cast<FakeEventLoop&>(injector.create<tailgate::base::EventLoop&>());
+    auto& device = dynamic_cast<FakeDevice&>(injector.create<tailgate::wgengine::tstun::Device&>());
+    auto& engine = injector.create<tailgate::wgengine::Engine&>();
+    ASSERT_TRUE(engine.OpenPacketDevice({.Name = "tailgate-test", .ReadinessToken = DeviceToken}));
+    device.WriteResult = tailgate::wgengine::tstun::DeviceIoResult::WouldBlock;
+    for (std::uint8_t i = 0; i < 10; ++i)
+    {
+        ASSERT_EQ(engine.WritePacket(std::vector<std::uint8_t>{i}),
+                  tailgate::wgengine::PacketWriteResult::Queued);
+    }
+    EXPECT_EQ(events.WakeCalls(), 1U);
+    (void)engine.Wait(MaximumEvents, 64, MaximumDatagramSize);
+    ASSERT_EQ(engine.WritePacket(std::vector<std::uint8_t>{10}),
+              tailgate::wgengine::PacketWriteResult::Queued);
+    EXPECT_EQ(events.WakeCalls(), 2U);
+    device.WriteResult = tailgate::wgengine::tstun::DeviceIoResult::Complete;
+    (void)engine.Wait(MaximumEvents, 64, MaximumDatagramSize);
+    ASSERT_EQ(device.Written.size(), 11U);
+    for (std::uint8_t i = 0; i < 10; ++i)
+    {
+        EXPECT_EQ(device.Written[i], (std::vector<std::uint8_t>{i}));
+    }
+    EXPECT_EQ(device.Written.back(), (std::vector<std::uint8_t>{10}));
+    EXPECT_FALSE(device.WriteInterest);
+}
+
 TEST(Given_WgengineEngine, When_TimeTokenIsSignaled_Then_DeadlineIsReturned)
 {
     FakeTimeProvider timeProvider;

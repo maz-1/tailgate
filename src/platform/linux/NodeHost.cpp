@@ -60,7 +60,8 @@ namespace tailgate::linux_frontend
 namespace
 {
 
-constexpr std::size_t MaximumPacketsPerTurn = 16;
+// Drain bursts in bounded batches while leaving other event sources a turn.
+constexpr std::size_t MaximumPacketsPerTurn = 64;
 constexpr std::size_t PacketBufferSize = 4096;
 constexpr auto StatusInterval = std::chrono::seconds(10);
 constexpr int Mtu = 1280;
