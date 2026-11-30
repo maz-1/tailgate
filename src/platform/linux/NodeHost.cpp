@@ -47,6 +47,7 @@
 #if TAILGATE_ENABLE_SSH
 #include "SshServer.h"
 #endif
+#include "StatusSchedule.h"
 #include "StatusWriter.h"
 #include "SystemDnsBridge.h"
 #include "UnderlayResolver.h"
@@ -63,7 +64,6 @@ namespace
 // Drain bursts in bounded batches while leaving other event sources a turn.
 constexpr std::size_t MaximumPacketsPerTurn = 64;
 constexpr std::size_t PacketBufferSize = 4096;
-constexpr auto StatusInterval = std::chrono::seconds(10);
 constexpr int Mtu = 1280;
 #if TAILGATE_ENABLE_FUNNEL
 constexpr std::uint16_t FunnelPeerApiPort = 41112;
@@ -653,7 +653,15 @@ void NodeHost::Run(const NodeHostOptions& options,
     StatusWriter writer;
     std::map<std::uint64_t, PingClient> pings;
     std::uint64_t nextPing = 1;
-    auto nextStatus = m_time.Now() + StatusInterval;
+    StatusSchedule statusSchedule(m_time.Now());
+    std::optional<DaemonStatus> lastSubmittedStatus;
+    const auto submitStatus = [&]()
+    {
+        writer.Submit(m_status);
+        lastSubmittedStatus = m_status;
+        statusSchedule.Submitted(m_time.Now());
+        publishServiceStatus(false);
+    };
     bool routesDirty = false;
     DerpNetcheckRunner netcheck(m_http, events, DataplaneEvent(DataplaneEvent::Kind::Netcheck).Token());
     while (!Lifecycle::Stopping())
@@ -703,8 +711,7 @@ void NodeHost::Run(const NodeHostOptions& options,
         }
         if (modes.UpdateStatus(m_status))
         {
-            writer.Submit(m_status);
-            publishServiceStatus(false);
+            submitStatus();
         }
         const auto eventCount =
             std::max<std::size_t>(16, network.Peers().size() + m_session.DerpConnectionCount() + 8);
@@ -761,8 +768,7 @@ void NodeHost::Run(const NodeHostOptions& options,
             m_hostedConnections.UpdateNetworkMap(network);
 #endif
             status.ApplyNetwork(network);
-            writer.Submit(m_status);
-            publishServiceStatus(false);
+            submitStatus();
         }
         if (completed.Endpoints)
         {
@@ -872,11 +878,15 @@ void NodeHost::Run(const NodeHostOptions& options,
         {
             m_node.UpdateStatus(m_status);
         }
-        if (!completed.Transport.PathEvents.empty() || m_time.Now() >= nextStatus)
+        const auto statusNow = m_time.Now();
+        const bool pathChanged = !completed.Transport.PathEvents.empty();
+        if (pathChanged || statusSchedule.CheckDue(statusNow))
         {
-            writer.Submit(m_status);
-            publishServiceStatus(false);
-            nextStatus = m_time.Now() + StatusInterval;
+            const bool changed = !lastSubmittedStatus || m_status != *lastSubmittedStatus;
+            if (statusSchedule.ShouldSubmit(statusNow, changed, pathChanged))
+            {
+                submitStatus();
+            }
         }
         for (const auto& event : completed.Transport.PlatformEvents)
         {
@@ -932,8 +942,7 @@ void NodeHost::Run(const NodeHostOptions& options,
                 m_node.SetHomeDerpRegion(report->PreferredRegion, report->PreferredHost);
                 network = m_node.Network();
                 status.ApplyNetwork(network);
-                writer.Submit(m_status);
-                publishServiceStatus(false);
+                submitStatus();
                 if (auto* control = m_session.ControlConnection())
                 {
                     control->SetPreferredDerp(report->PreferredRegion);

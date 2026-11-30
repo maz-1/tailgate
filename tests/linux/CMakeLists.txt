@@ -24,6 +24,7 @@ tailgate_add_test_executable(
     Given_Registration.cpp
     Given_SocketIo.cpp
     Given_State.cpp
+    Given_StatusSchedule.cpp
     Given_SystemDnsBridge.cpp
     LinuxTestEnvironment.h
 )
