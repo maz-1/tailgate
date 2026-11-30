@@ -46,6 +46,10 @@ endif()
 if(TAILGATE_RVV_ROLLBACK AND TAILGATE_EMBEDDED_FASTPATH)
     tailgate_add_rvv_rollback_object(TAILGATE_CHACHA20_RVV_OBJECT
                                      "${CMAKE_CURRENT_SOURCE_DIR}/impl/Chacha20Rvv.cpp")
-    target_sources(tailgate_core_crypto PRIVATE "${TAILGATE_CHACHA20_RVV_OBJECT}")
+    tailgate_add_rvv_rollback_object(TAILGATE_POLY1305_RVV_OBJECT
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/impl/Poly1305Rvv.cpp")
+    target_sources(tailgate_core_crypto PRIVATE impl/Poly1305Batch.cpp
+                                                "${TAILGATE_CHACHA20_RVV_OBJECT}"
+                                                "${TAILGATE_POLY1305_RVV_OBJECT}")
     target_compile_definitions(tailgate_core_crypto PRIVATE TAILGATE_AEAD_RVV_C906=1)
 endif()

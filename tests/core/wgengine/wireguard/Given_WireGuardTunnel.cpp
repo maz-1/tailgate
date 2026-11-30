@@ -401,6 +401,38 @@ TEST(Given_WireGuardTunnel, When_DataArrivesFromSeveralPeersAndRekeys_Then_Authe
     EXPECT_EQ(received->Plaintext, plaintext);
 }
 
+TEST(Given_WireGuardTunnel, When_EncryptingBatchInline_Then_PeerReceivesFramesInOrder)
+{
+    const auto senderPrivate = tailgate::crypto::GeneratePrivateKey();
+    const auto receiverPrivate = tailgate::crypto::GeneratePrivateKey();
+    WireGuardTunnel sender(senderPrivate);
+    WireGuardTunnel receiver(receiverPrivate);
+    const auto senderPeer = sender.AddPeer(tailgate::crypto::X25519PublicFromPrivate(receiverPrivate));
+    const auto receiverPeer = receiver.AddPeer(tailgate::crypto::X25519PublicFromPrivate(senderPrivate));
+    ASSERT_TRUE(EstablishSession(sender, senderPeer, receiver, receiverPeer));
+
+    std::vector<tailgate::types::nettype::PacketBuffer> plaintexts;
+    for (std::uint8_t index = 0; index < 9; ++index)
+    {
+        const std::size_t size = index == 4 ? 40U : 25U;
+        std::vector<std::uint8_t> packet(size, index);
+        packet[0] = 0x45;
+        packet[2] = 0;
+        packet[3] = static_cast<std::uint8_t>(size);
+        plaintexts.push_back(tailgate::types::nettype::PacketBuffer::CopyFrom(packet));
+    }
+    std::vector<tailgate::types::nettype::PacketBuffer> frames;
+    sender.EncryptBatch(senderPeer, plaintexts, frames, nullptr);
+    ASSERT_EQ(frames.size(), plaintexts.size());
+    for (std::size_t index = 0; index < frames.size(); ++index)
+    {
+        const auto received = receiver.ProcessPacket(receiverPeer, frames[index]);
+        ASSERT_TRUE(received) << "index=" << index;
+        EXPECT_EQ(received->Plaintext, plaintexts[index]) << "index=" << index;
+        EXPECT_FALSE(receiver.ProcessPacket(receiverPeer, frames[index]));
+    }
+}
+
 TEST(Given_WireGuardTunnel, When_ResponderIsUnderLoad_Then_CookieReplyCompletesHandshake)
 {
     WireGuardTunnel::Key initiatorPrivateKey{};

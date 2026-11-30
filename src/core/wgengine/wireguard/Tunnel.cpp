@@ -142,10 +142,10 @@ std::size_t PaddedLength(std::size_t size) noexcept
 
 // Builds the whole transport frame in pooled storage: header, once-copied plaintext, zeroed padding
 // tail and tag. The ciphertext replaces the plaintext in place, so no scratch buffer is involved.
-void BuildTransportFrame(const wireguard_keypair& keypair,
-                         std::uint64_t counter,
-                         std::span<const std::uint8_t> plaintext,
-                         tailgate::types::nettype::PacketBuffer& frame)
+void PrepareTransportFrame(const wireguard_keypair& keypair,
+                           std::uint64_t counter,
+                           std::span<const std::uint8_t> plaintext,
+                           tailgate::types::nettype::PacketBuffer& frame)
 {
     const std::size_t paddedLength = PaddedLength(plaintext.size());
     const std::size_t frameSize =
@@ -168,7 +168,17 @@ void BuildTransportFrame(const wireguard_keypair& keypair,
               payload + static_cast<std::ptrdiff_t>(paddedLength),
               0);
     frame.Resize(frameSize);
-    EncryptTransportAt(header->enc_packet, header->enc_packet, paddedLength, keypair, counter);
+}
+
+void BuildTransportFrame(const wireguard_keypair& keypair,
+                         std::uint64_t counter,
+                         std::span<const std::uint8_t> plaintext,
+                         tailgate::types::nettype::PacketBuffer& frame)
+{
+    PrepareTransportFrame(keypair, counter, plaintext, frame);
+    auto* header = reinterpret_cast<message_transport_data*>(frame.Data());
+    EncryptTransportAt(
+        header->enc_packet, header->enc_packet, PaddedLength(plaintext.size()), keypair, counter);
 }
 
 void NoteTransportSent(wireguard_peer& peer, wireguard_keypair& keypair)
@@ -847,10 +857,34 @@ void WireGuardTunnel::EncryptBatch(PeerId peerId,
     }
     else
     {
+#if TAILGATE_EMBEDDED_FASTPATH
+        constexpr std::size_t BatchSize = 4;
+        for (std::size_t start = 0; start < plaintexts.size(); start += BatchSize)
+        {
+            const std::size_t count = std::min(BatchSize, plaintexts.size() - start);
+            std::array<std::array<std::uint8_t, WireGuardNonceSize>, BatchSize> nonces{};
+            std::array<tailgate::crypto::Chacha20Poly1305BatchItem, BatchSize> items{};
+            for (std::size_t lane = 0; lane < count; ++lane)
+            {
+                const std::size_t index = start + lane;
+                const std::uint64_t counter = first + index;
+                PrepareTransportFrame(*keypair, counter, plaintexts[index].Bytes(), frames[index]);
+                auto* header = reinterpret_cast<message_transport_data*>(frames[index].Data());
+                nonces[lane] = TransportNonce(counter);
+                items[lane] = {.Output = header->enc_packet,
+                               .Input = header->enc_packet,
+                               .InputSize = PaddedLength(plaintexts[index].Size()),
+                               .Nonce = nonces[lane].data()};
+            }
+            tailgate::crypto::Chacha20Poly1305EncryptBatch(
+                std::span(items).first(count), keypair->sending_key);
+        }
+#else
         for (std::size_t index = 0; index < plaintexts.size(); ++index)
         {
             encryptOne(index);
         }
+#endif
     }
     keypair->sending_counter = first + plaintexts.size();
     NoteTransportSent(peer, *keypair);

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace tailgate::crypto
 {
@@ -22,6 +23,18 @@ void Chacha20Poly1305Encrypt(std::uint8_t* output,
                              std::size_t inputSize,
                              const std::uint8_t* key,
                              const std::uint8_t* nonce) noexcept;
+
+struct Chacha20Poly1305BatchItem
+{
+    std::uint8_t* Output;
+    const std::uint8_t* Input;
+    std::size_t InputSize;
+    const std::uint8_t* Nonce;
+};
+
+// Each item may encrypt in place; storage for different items must not overlap.
+void Chacha20Poly1305EncryptBatch(std::span<const Chacha20Poly1305BatchItem> items,
+                                  const std::uint8_t* key) noexcept;
 
 // inputSize counts the trailing 16-byte tag. output only holds a valid plaintext when the call
 // returns true; a failed tag leaves output unspecified and the caller must drop the packet.

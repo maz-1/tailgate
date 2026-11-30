@@ -5,6 +5,9 @@
 #include <cstring>
 
 #include "impl/Poly1305.h"
+#if defined(TAILGATE_AEAD_RVV_C906)
+#include "impl/Poly1305Batch.h"
+#endif
 
 #if defined(TAILGATE_AEAD_RVV_C906)
 // Built from impl/Chacha20Rvv.cpp through the rvv-rollback pipeline (see cmake/RvvRollback.cmake):
@@ -282,6 +285,49 @@ void Chacha20Poly1305Encrypt(std::uint8_t* output,
     mac.Clear();
 
     std::fill(std::begin(polyKey), std::end(polyKey), 0);
+}
+
+void Chacha20Poly1305EncryptBatch(std::span<const Chacha20Poly1305BatchItem> items,
+                                  const std::uint8_t* key) noexcept
+{
+    std::size_t index = 0;
+    while (index < items.size())
+    {
+#if defined(TAILGATE_AEAD_RVV_C906)
+        constexpr std::size_t Lanes = 4;
+        if (items.size() - index >= Lanes &&
+            items[index].InputSize == items[index + 1].InputSize &&
+            items[index].InputSize == items[index + 2].InputSize &&
+            items[index].InputSize == items[index + 3].InputSize)
+        {
+            alignas(32) std::uint8_t polyKeys[Lanes][64]{};
+            const std::uint8_t* keys[Lanes]{};
+            const std::uint8_t* ciphertexts[Lanes]{};
+            std::uint8_t* tags[Lanes]{};
+            for (std::size_t lane = 0; lane < Lanes; ++lane)
+            {
+                const auto& item = items[index + lane];
+                ChaCha20Keystream(polyKeys[lane], key, item.Nonce, 0, 1);
+                ChaCha20Xor(item.Output, item.Input, item.InputSize, key, item.Nonce);
+                keys[lane] = polyKeys[lane];
+                ciphertexts[lane] = item.Output;
+                tags[lane] = item.Output + item.InputSize;
+            }
+            detail::Poly1305Rvv4(keys, ciphertexts, items[index].InputSize, tags);
+            for (auto& polyKey : polyKeys)
+            {
+                for (auto& byte : polyKey)
+                {
+                    static_cast<volatile std::uint8_t&>(byte) = 0;
+                }
+            }
+            index += Lanes;
+            continue;
+        }
+#endif
+        const auto& item = items[index++];
+        Chacha20Poly1305Encrypt(item.Output, item.Input, item.InputSize, key, item.Nonce);
+    }
 }
 
 bool Chacha20Poly1305Decrypt(std::uint8_t* output,

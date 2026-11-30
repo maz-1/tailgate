@@ -69,6 +69,43 @@ TEST(Given_Chacha20Poly1305, When_Encrypting_Then_MatchesLibsodium)
     }
 }
 
+TEST(Given_Chacha20Poly1305, When_EncryptingBatch_Then_EachFrameMatchesLibsodium)
+{
+    ASSERT_GE(sodium_init(), 0);
+    constexpr std::size_t Count = 9;
+    for (const std::size_t size : Sizes)
+    {
+        std::array<std::uint8_t, tailgate::crypto::AeadKeySize> key{};
+        std::array<std::array<std::uint8_t, AeadNonceSize>, Count> nonces{};
+        std::array<std::vector<std::uint8_t>, Count> plaintexts;
+        std::array<std::vector<std::uint8_t>, Count> encrypted;
+        std::array<tailgate::crypto::Chacha20Poly1305BatchItem, Count> items{};
+        for (std::size_t lane = 0; lane < Count; ++lane)
+        {
+            nonces[lane][0] = static_cast<std::uint8_t>(lane);
+            const auto laneSize = size + (lane == 4 ? 1U : 0U);
+            plaintexts[lane].resize(laneSize);
+            FillDeterministic(plaintexts[lane], static_cast<std::uint8_t>(lane));
+            encrypted[lane] = plaintexts[lane];
+            encrypted[lane].resize(laneSize + AeadTagSize);
+            items[lane] = {.Output = encrypted[lane].data(),
+                           .Input = encrypted[lane].data(),
+                           .InputSize = laneSize,
+                           .Nonce = nonces[lane].data()};
+        }
+        tailgate::crypto::Chacha20Poly1305EncryptBatch(items, key.data());
+        for (std::size_t lane = 0; lane < Count; ++lane)
+        {
+            std::vector<std::uint8_t> expected(plaintexts[lane].size() + AeadTagSize);
+            unsigned long long written = 0;
+            ASSERT_EQ(crypto_aead_chacha20poly1305_ietf_encrypt(
+                          expected.data(), &written, plaintexts[lane].data(), plaintexts[lane].size(),
+                          nullptr, 0, nullptr, nonces[lane].data(), key.data()), 0);
+            EXPECT_EQ(encrypted[lane], expected) << "size=" << size << " lane=" << lane;
+        }
+    }
+}
+
 TEST(Given_Chacha20Poly1305, When_DecryptingUntamperedCiphertext_Then_RestoresPlaintext)
 {
     ASSERT_GE(sodium_init(), 0);
