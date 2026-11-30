@@ -61,8 +61,10 @@ available on other RISC-V cores.
   ChaCha20-Poly1305 with 64-bit-limb Poly1305, encrypts straight from the caller's buffer when the
   frame already fills its padding, and rebuilds the routing view per netmap update instead of per
   packet.
-- **`TAILGATE_RVV_ROLLBACK`** vectors the ChaCha20 kernel for the RVV **0.7.1** draft the C906
-  implements. Only `impl/Chacha20Rvv.cpp` goes through
+- **`TAILGATE_RVV_ROLLBACK`** vectors the ChaCha20 and Poly1305 kernels for the RVV **0.7.1**
+  draft the C906
+  implements. The `impl/Chacha20RvvDraft0p7p1.cpp` and `impl/Poly1305RvvDraft0p7p1.cpp`
+  kernels go through
   [RVV-rollback](https://github.com/RISCVtestbed/rvv-rollback) (RVV 1.0 assembly → translate →
   assemble with `-march=rv64gcv0p7`); the script's `vsetivli`/`vmv1r.v` expansions, which park
   temporaries at `0(sp)`, are repaired by [cmake/LowerVsetivli.cmake](cmake/LowerVsetivli.cmake) and

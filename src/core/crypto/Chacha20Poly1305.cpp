@@ -5,14 +5,16 @@
 #include <cstring>
 
 #include "impl/Poly1305.h"
-#if defined(TAILGATE_AEAD_RVV_C906)
-#include "impl/Poly1305Batch.h"
+#if defined(TAILGATE_AEAD_RVV_DRAFT_0P7P1_C906)
+#include "impl/Poly1305RvvDraft0p7p1Batch.h"
 #endif
 
-#if defined(TAILGATE_AEAD_RVV_C906)
-// Built from impl/Chacha20Rvv.cpp through the rvv-rollback pipeline (see cmake/RvvRollback.cmake):
+#if defined(TAILGATE_AEAD_RVV_DRAFT_0P7P1_C906)
+// Built from impl/Chacha20RvvDraft0p7p1.cpp through the rvv-rollback pipeline
+// (see cmake/RvvRollback.cmake):
 // four blocks of keystream per call, one 32-bit lane per block.
-extern "C" void TailgateChacha20Rvv(std::uint8_t* output, const std::uint32_t* state) noexcept;
+extern "C" void TailgateChacha20RvvDraft0p7p1(std::uint8_t* output,
+                                             const std::uint32_t* state) noexcept;
 #endif
 
 #if defined(TAILGATE_AEAD_MIPS32R2)
@@ -142,10 +144,10 @@ void ChaCha20Keystream(std::uint8_t* output,
     }
     initial[12] = counter;
 
-#if defined(TAILGATE_AEAD_RVV_C906)
+#if defined(TAILGATE_AEAD_RVV_DRAFT_0P7P1_C906)
     if (blocks == 4)
     {
-        TailgateChacha20Rvv(output, initial);
+        TailgateChacha20RvvDraft0p7p1(output, initial);
         return;
     }
 #endif
@@ -293,7 +295,7 @@ void Chacha20Poly1305EncryptBatch(std::span<const Chacha20Poly1305BatchItem> ite
     std::size_t index = 0;
     while (index < items.size())
     {
-#if defined(TAILGATE_AEAD_RVV_C906)
+#if defined(TAILGATE_AEAD_RVV_DRAFT_0P7P1_C906)
         constexpr std::size_t Lanes = 4;
         if (items.size() - index >= Lanes &&
             items[index].InputSize == items[index + 1].InputSize &&
@@ -313,7 +315,7 @@ void Chacha20Poly1305EncryptBatch(std::span<const Chacha20Poly1305BatchItem> ite
                 ciphertexts[lane] = item.Output;
                 tags[lane] = item.Output + item.InputSize;
             }
-            detail::Poly1305Rvv4(keys, ciphertexts, items[index].InputSize, tags);
+            detail::Poly1305RvvDraft0p7p1Batch4(keys, ciphertexts, items[index].InputSize, tags);
             for (auto& polyKey : polyKeys)
             {
                 for (auto& byte : polyKey)

@@ -22,7 +22,7 @@ static inline vuint32m1_t Narrow(vuint64m2_t value) noexcept
     return result;
 }
 
-extern "C" void TailgatePoly1305RvvBlocks4(std::uint32_t h[5][4],
+extern "C" void TailgatePoly1305RvvDraft0p7p1Blocks4(std::uint32_t h[5][4],
                                            const std::uint32_t r[5][4],
                                            const std::uint8_t* const in[4],
                                            std::size_t blocks) noexcept

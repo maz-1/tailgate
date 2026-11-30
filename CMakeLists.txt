@@ -44,7 +44,7 @@ option(TAILGATE_EMBEDDED_FASTPATH
 fewer per-packet copies and allocations). Enabled per target, not globally."
        OFF)
 option(TAILGATE_RVV_ROLLBACK
-       "Build the RVV ChaCha20 kernel for RVV 0.7.1 cores (T-Head C906) through \
+       "Build the RVV ChaCha20 and Poly1305 kernels for RVV 0.7.1 cores (T-Head C906) through \
 https://github.com/RISCVtestbed/rvv-rollback. Needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX, \
 -DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS."
        OFF)

@@ -1,11 +1,11 @@
-#include "Poly1305Batch.h"
+#include "Poly1305RvvDraft0p7p1Batch.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
-extern "C" void TailgatePoly1305RvvBlocks4(std::uint32_t h[5][4],
+extern "C" void TailgatePoly1305RvvDraft0p7p1Blocks4(std::uint32_t h[5][4],
                                            const std::uint32_t r[5][4],
                                            const std::uint8_t* const inputs[4],
                                            std::size_t blocks) noexcept;
@@ -90,7 +90,7 @@ void Finish(const std::uint32_t h[5][4],
 
 } // namespace
 
-void Poly1305Rvv4(const std::uint8_t* const keys[4],
+void Poly1305RvvDraft0p7p1Batch4(const std::uint8_t* const keys[4],
                   const std::uint8_t* const ciphertexts[4],
                   std::size_t size,
                   std::uint8_t* const tags[4]) noexcept
@@ -109,7 +109,7 @@ void Poly1305Rvv4(const std::uint8_t* const keys[4],
     const std::size_t fullBlocks = size / 16;
     if (fullBlocks != 0)
     {
-        TailgatePoly1305RvvBlocks4(h, r, ciphertexts, fullBlocks);
+        TailgatePoly1305RvvDraft0p7p1Blocks4(h, r, ciphertexts, fullBlocks);
     }
     if (const std::size_t remainder = size % 16; remainder != 0)
     {
@@ -119,7 +119,7 @@ void Poly1305Rvv4(const std::uint8_t* const keys[4],
         {
             std::memcpy(tail[lane], ciphertexts[lane] + fullBlocks * 16, remainder);
         }
-        TailgatePoly1305RvvBlocks4(h, r, tails, 1);
+        TailgatePoly1305RvvDraft0p7p1Blocks4(h, r, tails, 1);
     }
     std::uint8_t lengths[4][16]{};
     const std::uint8_t* finalBlocks[4] = {lengths[0], lengths[1], lengths[2], lengths[3]};
@@ -128,7 +128,7 @@ void Poly1305Rvv4(const std::uint8_t* const keys[4],
     {
         std::memcpy(lengths[lane] + 8, &length, sizeof(length));
     }
-    TailgatePoly1305RvvBlocks4(h, r, finalBlocks, 1);
+    TailgatePoly1305RvvDraft0p7p1Blocks4(h, r, finalBlocks, 1);
     for (unsigned lane = 0; lane < 4; ++lane)
     {
         Finish(h, lane, keys[lane], tags[lane]);

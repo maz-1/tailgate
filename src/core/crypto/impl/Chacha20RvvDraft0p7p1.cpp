@@ -47,7 +47,7 @@ inline void QuarterRound(vuint32m1_t& a,
 } // namespace
 
 // `state` holds the 16 ChaCha20 words, with state[12] set to the counter of the first block.
-extern "C" void TailgateChacha20Rvv(std::uint8_t* output,
+extern "C" void TailgateChacha20RvvDraft0p7p1(std::uint8_t* output,
                                     const std::uint32_t* state) noexcept
 {
     const std::size_t vl = Lanes;
