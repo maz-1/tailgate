@@ -142,11 +142,6 @@ SessionImpl::Wait(std::size_t maximumEvents,
         .EndpointDiscovery = std::move(discovery.EndpointDiscovery),
     };
     ProcessProtocolEvents(std::move(engineResult), result);
-    if (!result.Datagrams.empty() || !result.Packets.empty() || !result.DerpPackets.empty() ||
-        !result.WireGuardEvents.empty() || !result.DiscoEvents.empty())
-    {
-        MarkActivity();
-    }
     PollEndpointDiscovery(result);
     if (m_timeProvider.Now() >= m_nextMaintenance)
     {
@@ -578,6 +573,10 @@ void SessionImpl::Dispatch(
 void SessionImpl::ProcessProtocolEvents(tailgate::wgengine::EngineWaitResult engineResult,
                                         tailgate::wgengine::SessionWaitResult& result)
 {
+    if (!engineResult.Datagrams.empty() || !engineResult.Packets.empty())
+    {
+        MarkActivity();
+    }
     result.Packets = std::move(engineResult.Packets);
     result.Failures = std::move(engineResult.Failures);
     if (!result.Failures.empty() && m_discovery)
@@ -619,6 +618,10 @@ void SessionImpl::ProcessProtocolEvents(tailgate::wgengine::EngineWaitResult eng
                 continue;
             }
             handled = true;
+            if (!derp.Packets.empty())
+            {
+                MarkActivity();
+            }
             for (tailgate::derp::DerpClient::Packet& packet : derp.Packets)
             {
                 if (!ProcessDiscoPacket(

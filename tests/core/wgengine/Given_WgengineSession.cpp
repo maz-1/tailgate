@@ -552,6 +552,11 @@ TEST(Given_WgengineSession,
         .Peers = {peer},
         .ExitNode = {},
     });
+    auto& time = dynamic_cast<FakeTimeProvider&>(injector.create<tailgate::base::TimeProvider&>());
+    time.Advance(std::chrono::seconds(10));
+    eventLoop->Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    ASSERT_TRUE(session.Wait(1, 8, 4096).MaintenanceDue);
+    eventLoop->Next.Status = tailgate::base::EventWaitStatus::Events;
     eventLoop->Next.Events.push_back(tailgate::base::Event{
         .Token = DerpToken,
         .Readiness = tailgate::base::EventReadiness::Readable,
@@ -564,6 +569,9 @@ TEST(Given_WgengineSession,
     EXPECT_EQ(derpState->Sent.front().Destination, peerPublicKey);
     EXPECT_EQ(derpState->Sent.front().Priority, tailgate::derp::DerpSendQueue::Priority::Control);
     EXPECT_FALSE(derpState->Sent.front().Payload.empty());
+    time.Advance(std::chrono::seconds(1));
+    eventLoop->Next.Status = tailgate::base::EventWaitStatus::DeadlineReached;
+    EXPECT_TRUE(session.Wait(1, 8, 4096).MaintenanceDue);
 }
 
 } // namespace
