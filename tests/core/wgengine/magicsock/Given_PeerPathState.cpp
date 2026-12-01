@@ -82,6 +82,31 @@ TEST(Given_PeerPathState, When_SelectedEndpointIsValidatedAgain_Then_PathDoesNot
     EXPECT_FALSE(changed);
 }
 
+TEST(Given_PeerPathState, When_DirectReplyIsLate_Then_PathBecomesSuspectBeforeExpiry)
+{
+    FakeTimeProvider clock;
+    tailgate::wgengine::magicsock::PeerPathState state;
+    ASSERT_TRUE(state.MarkDirect(MakeEndpoint(1)));
+    state.MarkDirectSend(clock.Now());
+    clock.Advance(tailgate::wgengine::magicsock::PeerPathState::DirectSuspectAfter);
+
+    EXPECT_TRUE(state.DirectPathSuspect(clock.Now()));
+    EXPECT_TRUE(state.HasDirectPath());
+    EXPECT_FALSE(state.ExpireDirectPath(clock.Now()));
+}
+
+TEST(Given_PeerPathState, When_DirectReplyArrives_Then_PathIsNoLongerSuspect)
+{
+    FakeTimeProvider clock;
+    tailgate::wgengine::magicsock::PeerPathState state;
+    ASSERT_TRUE(state.MarkDirect(MakeEndpoint(1)));
+    state.MarkDirectSend(clock.Now());
+    clock.Advance(tailgate::wgengine::magicsock::PeerPathState::DirectSuspectAfter);
+    state.MarkDirectReceive();
+
+    EXPECT_FALSE(state.DirectPathSuspect(clock.Now()));
+}
+
 TEST(Given_PeerPathState, When_DirectTimeoutBoundaryIsReached_Then_PathRemainsSelected)
 {
     FakeTimeProvider clock;

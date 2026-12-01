@@ -465,7 +465,8 @@ void SessionImpl::SendTransport(PeerState& peer,
                                 tailgate::derp::DerpSendQueue::Priority priority)
 {
     peer.TransmittedBytes += payload.size();
-    if (m_connection.HasDirectPath(peer.PublicKey))
+    if (m_connection.HasDirectPath(peer.PublicKey) &&
+        !m_connection.DirectPathSuspect(peer.PublicKey))
     {
         const tailgate::wgengine::magicsock::Connection::DirectSendResult sent =
             m_connection.Send(peer.PublicKey, payload, expectResponse);
@@ -478,6 +479,8 @@ void SessionImpl::SendTransport(PeerState& peer,
             peer.PublicKey,
             tailgate::wgengine::magicsock::PeerPathState::ResetMode::PreserveVerifiedEndpoints);
     }
+    // A suspect direct path is kept for probing, but new traffic goes through DERP until it
+    // receives again. This bounds a NAT black-hole to about a second instead of the full timeout.
     SendRelay(peer, payload, priority);
 }
 

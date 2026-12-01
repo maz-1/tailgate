@@ -24,6 +24,9 @@ public:
 
     static constexpr std::size_t MaximumVerifiedEndpoints = 32;
     static constexpr auto DirectProbeInterval = std::chrono::seconds(5);
+    // A direct send with no reply for this long is treated as suspect: keep the path for probing,
+    // but move new data to DERP so a NAT black-hole does not cost the full expiry timeout.
+    static constexpr auto DirectSuspectAfter = std::chrono::seconds(3);
     static constexpr auto DirectPathTimeout = std::chrono::seconds(15);
 
     [[nodiscard]] bool HasDirectPath() const noexcept;
@@ -35,6 +38,7 @@ public:
     [[nodiscard]] bool MarkDirect(const tailgate::net::Endpoint& endpoint);
     void MarkDirectSend(TimePoint now) noexcept;
     void MarkDirectReceive() noexcept;
+    [[nodiscard]] bool DirectPathSuspect(TimePoint now) noexcept;
     [[nodiscard]] bool ExpireDirectPath(TimePoint now) noexcept;
     void Reset(ResetMode mode) noexcept;
 

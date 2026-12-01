@@ -78,6 +78,7 @@ public:
     [[nodiscard]] virtual bool TryBeginProbe(const tailgate::crypto::Bytes32& peer) noexcept = 0;
     [[nodiscard]] virtual bool MarkDirect(const tailgate::crypto::Bytes32& peer,
                                           const tailgate::net::Endpoint& endpoint) = 0;
+    [[nodiscard]] virtual bool DirectPathSuspect(const tailgate::crypto::Bytes32& peer) noexcept = 0;
     [[nodiscard]] virtual bool ExpireDirectPath(const tailgate::crypto::Bytes32& peer) noexcept = 0;
     virtual void
     ResetPath(const tailgate::crypto::Bytes32& peer,

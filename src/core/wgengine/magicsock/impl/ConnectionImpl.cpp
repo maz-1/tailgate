@@ -209,6 +209,12 @@ bool ConnectionImpl::MarkDirect(const tailgate::crypto::Bytes32& peer,
     return found != m_peers.end() && found->second.Path.MarkDirect(endpoint);
 }
 
+bool ConnectionImpl::DirectPathSuspect(const tailgate::crypto::Bytes32& peer) noexcept
+{
+    const auto found = m_peers.find(peer);
+    return found != m_peers.end() && found->second.Path.DirectPathSuspect(m_timeProvider.Now());
+}
+
 bool ConnectionImpl::ExpireDirectPath(const tailgate::crypto::Bytes32& peer) noexcept
 {
     const auto found = m_peers.find(peer);

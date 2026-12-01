@@ -56,6 +56,7 @@ public:
     [[nodiscard]] bool TryBeginProbe(const tailgate::crypto::Bytes32& peer) noexcept override;
     [[nodiscard]] bool MarkDirect(const tailgate::crypto::Bytes32& peer,
                                   const tailgate::net::Endpoint& endpoint) override;
+    [[nodiscard]] bool DirectPathSuspect(const tailgate::crypto::Bytes32& peer) noexcept override;
     [[nodiscard]] bool ExpireDirectPath(const tailgate::crypto::Bytes32& peer) noexcept override;
     void ResetPath(const tailgate::crypto::Bytes32& peer,
                    tailgate::wgengine::magicsock::PeerPathState::ResetMode mode) noexcept override;

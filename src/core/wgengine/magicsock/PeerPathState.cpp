@@ -58,6 +58,12 @@ void PeerPathState::MarkDirectReceive() noexcept
     m_firstUnansweredDirectSend.reset();
 }
 
+bool PeerPathState::DirectPathSuspect(TimePoint now) noexcept
+{
+    return m_directEndpoint && m_firstUnansweredDirectSend &&
+           now - *m_firstUnansweredDirectSend >= DirectSuspectAfter;
+}
+
 bool PeerPathState::ExpireDirectPath(TimePoint now) noexcept
 {
     if (!m_directEndpoint || !m_firstUnansweredDirectSend ||
