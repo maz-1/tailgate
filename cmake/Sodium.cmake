@@ -31,4 +31,30 @@ function(tailgate_add_sodium source_dir)
     if(WIN32)
         target_link_libraries(sodium PRIVATE advapi32)
     endif()
+
+    # libsodium expands all 24 Keccak-f1600 rounds through macros, which is ~56 KiB of code on
+    # mipsel. That overflows the 32 KiB L1 instruction cache of the MT7621 (1004Kc) and makes one
+    # permutation cost ~2.3 k cycles per round instead of ~600. The generated assembly keeps the
+    # round body small enough to stay resident; it replaces only the permutation entry points, so
+    # SHA3/SHAKE and ML-KEM-768 all pick it up.
+    if(TAILGATE_MIPS32R2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
+        target_sources(
+            sodium PRIVATE
+            "${PROJECT_SOURCE_DIR}/src/core/crypto/impl/Keccak1600Mips32r2.S")
+        set_source_files_properties(
+            "${src}/crypto_core/keccak1600/keccak1600.c"
+            PROPERTIES
+                COMPILE_DEFINITIONS
+                "_sodium_keccak1600_ref_permute_24=tailgate_keccak1600_mips_permute_24;_sodium_keccak1600_ref_permute_12=tailgate_keccak1600_mips_permute_12"
+        )
+
+        # Curve25519 was measured too: an fe25519_mul built on mult/madd chains needs a load per
+        # product (only ~10 of the 19 g/19g operands fit in registers), which cancels the gain.
+        # GCC's ~415 cycles per multiplication already sit at the same limit, so ref10 stays.
+    endif()
 endfunction()
+
+# enable_language() is only allowed at file scope, so it cannot live inside the function above.
+if(TAILGATE_MIPS32R2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
+    enable_language(ASM)
+endif()
