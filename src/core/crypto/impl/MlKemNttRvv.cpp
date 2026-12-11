@@ -68,3 +68,80 @@ extern "C" void TailgateMlKemNttRvv(std::int16_t* coeffs) noexcept
     ScalarLayer(coeffs, zp, 4);
     ScalarLayer(coeffs, zp, 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Inverse NTT. barrett_reduce(s) = s - ((s * 20159) >> 26) * q stays inside 16-bit lanes:
+// (s * 20159) >> 26 is just the signed high half shifted by 10, and the final product is only
+// needed modulo 2^16 because the reduced value fits in int16.
+namespace
+{
+
+__attribute__((optimize("no-tree-vectorize"))) void InvScalarLayer(std::int16_t* r,
+                                                                    const std::int16_t*& zp,
+                                                                    int len) noexcept
+{
+    for (int start = 0; start < 256; start += 2 * len) {
+        const std::int16_t zeta = *zp--;
+        for (int j = start; j < start + len; j++) {
+            const std::int16_t t = r[j];
+            const std::int32_t sum = static_cast<std::int32_t>(t) + r[j + len];
+            std::int16_t       bt = static_cast<std::int16_t>((sum * 20159) >> 26);
+            bt = static_cast<std::int16_t>(sum - static_cast<std::int32_t>(bt) * 3329);
+            const std::int32_t prod = static_cast<std::int32_t>(zeta) * (r[j + len] - t);
+            std::int16_t       m = static_cast<std::int16_t>(static_cast<std::uint16_t>(prod) * 62209U);
+            m = static_cast<std::int16_t>((prod - static_cast<std::int32_t>(m) * 3329) >> 16);
+            r[j] = bt;
+            r[j + len] = m;
+        }
+    }
+}
+
+template <int Len>
+__attribute__((noinline)) void InvVectorLayer(std::int16_t* r, const std::int16_t*& zp) noexcept
+{
+    constexpr std::size_t vl = 8;
+    for (int start = 0; start < 256; start += 2 * Len) {
+        const std::int16_t zeta = *zp--;
+        for (int j = 0; j < Len; j += 8) {
+            const vint16m1_t t = __riscv_vle16_v_i16m1(r + start + j, vl);
+            const vint16m1_t u = __riscv_vle16_v_i16m1(r + start + j + Len, vl);
+            const vint16m1_t s = __riscv_vadd_vv_i16m1(t, u, vl);
+            const vint16m1_t bt =
+                __riscv_vsra_vx_i16m1(__riscv_vmulh_vx_i16m1(s, 20159, vl), 10, vl);
+            const vint16m1_t b = __riscv_vsub_vv_i16m1(s, __riscv_vmul_vx_i16m1(bt, Q, vl), vl);
+
+            const vint16m1_t d = __riscv_vsub_vv_i16m1(u, t, vl);
+            const vint16m1_t lo = __riscv_vmul_vx_i16m1(d, zeta, vl);
+            const vint16m1_t hi = __riscv_vmulh_vx_i16m1(d, zeta, vl);
+            const vint16m1_t tt = __riscv_vmul_vx_i16m1(lo, QInv, vl);
+            const vint16m1_t m = __riscv_vsub_vv_i16m1(hi, __riscv_vmulh_vx_i16m1(tt, Q, vl), vl);
+
+            __riscv_vse16_v_i16m1(r + start + j, b, vl);
+            __riscv_vse16_v_i16m1(r + start + j + Len, m, vl);
+        }
+    }
+}
+
+} // namespace
+
+extern "C" void TailgateMlKemInvNttRvv(std::int16_t* coeffs) noexcept
+{
+    const std::int16_t* zp = Zetas + 127;
+    InvScalarLayer(coeffs, zp, 2);
+    InvScalarLayer(coeffs, zp, 4);
+    InvVectorLayer<8>(coeffs, zp);
+    InvVectorLayer<16>(coeffs, zp);
+    InvVectorLayer<32>(coeffs, zp);
+    InvVectorLayer<64>(coeffs, zp);
+    InvVectorLayer<128>(coeffs, zp);
+
+    constexpr std::size_t vl = 8;
+    for (int j = 0; j < 256; j += 8) {
+        const vint16m1_t a = __riscv_vle16_v_i16m1(coeffs + j, vl);
+        const vint16m1_t lo = __riscv_vmul_vx_i16m1(a, 1441, vl);
+        const vint16m1_t hi = __riscv_vmulh_vx_i16m1(a, 1441, vl);
+        const vint16m1_t tt = __riscv_vmul_vx_i16m1(lo, QInv, vl);
+        __riscv_vse16_v_i16m1(coeffs + j,
+                              __riscv_vsub_vv_i16m1(hi, __riscv_vmulh_vx_i16m1(tt, Q, vl), vl), vl);
+    }
+}

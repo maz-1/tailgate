@@ -33,6 +33,12 @@ function(tailgate_add_sodium source_dir)
             "    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
             "    ${tailgate_mlkem_ntt_call}(r->coeffs);\n    return;\n    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
             mlkem_text "${mlkem_text}")
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv" AND NOT TAILGATE_RVV_VERSION STREQUAL "off")
+            string(REPLACE
+                "    k = 127;\n    for (len = 2; len <= 128; len <<= 1) {"
+                "    TailgateMlKemInvNttRvv(r->coeffs);\n    return;\n    k = 127;\n    for (len = 2; len <= 128; len <<= 1) {"
+                mlkem_text "${mlkem_text}")
+        endif()
         set(mlkem_patched "${CMAKE_CURRENT_BINARY_DIR}/kem_mlkem768_ref_patched.c")
         file(WRITE "${mlkem_patched}" "${mlkem_text}")
         set_source_files_properties(
