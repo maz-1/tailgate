@@ -37,9 +37,11 @@ def replace_instruction(line, linenum, args):
 
     opcode_name_change_dict = {
         # V1.0 -> V0.7
+        "vle64.v"    : "vle.v",
         "vle32.v"    : "vlw.v",
         "vle16.v"    : "vlh.v",
         "vle8.v"     : "vlb.v",
+        "vse64.v"    : "vse.v",
         "vse32.v"    : "vsw.v",
         "vse16.v"    : "vsh.v",
         "vse8.v"     : "vsb.v",
