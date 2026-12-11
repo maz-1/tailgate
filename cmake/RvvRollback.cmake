@@ -5,7 +5,8 @@
 # path:
 #   TAILGATE_RVV_ROLLBACK_EMIT_CXX  a C++ compiler that can emit RVV 1.0 assembly
 #                                   (any GCC >= 13 or clang >= 14 with `-march=rv64gcv`)
-#   TAILGATE_RVV_ROLLBACK_SCRIPT    path to rvv-rollback.py
+#   TAILGATE_RVV_ROLLBACK_SCRIPT    path to rvv-rollback.py; defaults to the vendored copy in
+#                                   third_party/rvv-rollback (see its README for the local fixes)
 #   TAILGATE_RVV_ROLLBACK_AS        an assembler that still accepts `-march=rv64gcv0p7`
 #                                   (T-Head Xuantie GCC 10.2 or the rvv-0.7.1 binutils branch)
 #
@@ -16,8 +17,9 @@ set(TAILGATE_RVV_ROLLBACK_ARCH "rv64gcv0p7" CACHE STRING
     "Assembler -march value for the RVV 0.7.1 draft")
 set(TAILGATE_RVV_ROLLBACK_EMIT_CXX "" CACHE FILEPATH
     "Compiler used to emit RVV 1.0 assembly for the rvv-rollback pipeline")
-set(TAILGATE_RVV_ROLLBACK_SCRIPT "" CACHE FILEPATH
-    "Path to rvv-rollback.py")
+set(TAILGATE_RVV_ROLLBACK_SCRIPT
+    "${CMAKE_CURRENT_LIST_DIR}/../third_party/rvv-rollback/rvv-rollback.py"
+    CACHE FILEPATH "Path to rvv-rollback.py")
 set(TAILGATE_RVV_ROLLBACK_AS "" CACHE FILEPATH
     "Assembler that accepts -march=${TAILGATE_RVV_ROLLBACK_ARCH}")
 
