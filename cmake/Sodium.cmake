@@ -8,6 +8,28 @@ function(tailgate_add_sodium source_dir)
         message(FATAL_ERROR "Tailgate needs libsodium 1.0.22 with the raw ML-KEM-768 API; check the CPM Sodium source override")
     endif()
     file(GLOB_RECURSE sources "${src}/*.c")  # immutable, hash-pinned release tree
+
+    # poly_ntt is static inside the ML-KEM reference translation unit, so it cannot be redirected
+    # with a compile definition the way the Keccak dispatch can. Build a patched copy of that one
+    # file instead: the replacement call is inserted ahead of the original loop, which stays as
+    # dead code so the edit is a single textual marker.
+    if(TAILGATE_MIPS32R2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
+        set(mlkem_ref "${src}/crypto_kem/mlkem768/ref/kem_mlkem768_ref.c")
+        list(REMOVE_ITEM sources "${mlkem_ref}")
+        file(READ "${mlkem_ref}" mlkem_text)
+        string(REPLACE
+            "    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
+            "    tailgate_mlkem_ntt(r->coeffs);\n    return;\n    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
+            mlkem_text "${mlkem_text}")
+        set(mlkem_patched "${CMAKE_CURRENT_BINARY_DIR}/kem_mlkem768_ref_mips.c")
+        file(WRITE "${mlkem_patched}" "${mlkem_text}")
+        set_source_files_properties(
+            "${mlkem_patched}" PROPERTIES INCLUDE_DIRECTORIES
+                                         "${src}/crypto_kem/mlkem768/ref")
+        list(APPEND sources "${mlkem_patched}"
+             "${PROJECT_SOURCE_DIR}/src/core/crypto/impl/MlKemNttMips32r2.S")
+    endif()
+
     tailgate_add_third_party_library(sodium STATIC ${sources})
 
     # The release's prebuilt version header is platform-independent (upstream Zig uses it
