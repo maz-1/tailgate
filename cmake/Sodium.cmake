@@ -13,21 +13,32 @@ function(tailgate_add_sodium source_dir)
     # with a compile definition the way the Keccak dispatch can. Build a patched copy of that one
     # file instead: the replacement call is inserted ahead of the original loop, which stays as
     # dead code so the edit is a single textual marker.
+    set(tailgate_mlkem_ntt_call "")
     if(TAILGATE_MIPS32R2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^mips")
+        set(tailgate_mlkem_ntt_call "tailgate_mlkem_ntt")
+        list(APPEND sources "${PROJECT_SOURCE_DIR}/src/core/crypto/impl/MlKemNttMips32r2.S")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv" AND NOT TAILGATE_RVV_VERSION STREQUAL "off")
+        set(tailgate_mlkem_ntt_call "TailgateMlKemNttRvv")
+        tailgate_add_rvv_rollback_object(
+            TAILGATE_MLKEM_NTT_RVV_OBJECT
+            "${PROJECT_SOURCE_DIR}/src/core/crypto/impl/MlKemNttRvv.cpp")
+        list(APPEND sources "${TAILGATE_MLKEM_NTT_RVV_OBJECT}")
+    endif()
+
+    if(tailgate_mlkem_ntt_call)
         set(mlkem_ref "${src}/crypto_kem/mlkem768/ref/kem_mlkem768_ref.c")
         list(REMOVE_ITEM sources "${mlkem_ref}")
         file(READ "${mlkem_ref}" mlkem_text)
         string(REPLACE
             "    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
-            "    tailgate_mlkem_ntt(r->coeffs);\n    return;\n    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
+            "    ${tailgate_mlkem_ntt_call}(r->coeffs);\n    return;\n    k = 1;\n    for (len = 128; len >= 2; len >>= 1) {"
             mlkem_text "${mlkem_text}")
-        set(mlkem_patched "${CMAKE_CURRENT_BINARY_DIR}/kem_mlkem768_ref_mips.c")
+        set(mlkem_patched "${CMAKE_CURRENT_BINARY_DIR}/kem_mlkem768_ref_patched.c")
         file(WRITE "${mlkem_patched}" "${mlkem_text}")
         set_source_files_properties(
             "${mlkem_patched}" PROPERTIES INCLUDE_DIRECTORIES
                                          "${src}/crypto_kem/mlkem768/ref")
-        list(APPEND sources "${mlkem_patched}"
-             "${PROJECT_SOURCE_DIR}/src/core/crypto/impl/MlKemNttMips32r2.S")
+        list(APPEND sources "${mlkem_patched}")
     endif()
 
     tailgate_add_third_party_library(sodium STATIC ${sources})
