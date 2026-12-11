@@ -37,6 +37,7 @@ C_BASE = 200
 D_BASE = 240
 FRAME = 304
 RA_OFF = 300
+S3_OFF = 280
 S0_OFF = 288
 S1_OFF = 292
 S2_OFF = 296
@@ -143,8 +144,8 @@ def emit_row(y_out):
         emit("and  a3, a3, %s" % h2)
         emit("xor  a0, %s, a2" % l0)
         emit("xor  a1, %s, a3" % h0)
-        emit("sw   a0, %d($sp)" % (B_BASE + (x_out + 5 * y_out) * 8))
-        emit("sw   a1, %d($sp)" % (B_BASE + (x_out + 5 * y_out) * 8 + 4))
+        emit("sw   a0, %d($s3)" % ((x_out + 5 * y_out) * 8))
+        emit("sw   a1, %d($s3)" % ((x_out + 5 * y_out) * 8 + 4))
 
     for x_out in (2, 3, 4):
         l0, h0 = regs[x_out]
@@ -156,8 +157,8 @@ def emit_row(y_out):
         emit("and  a3, a3, %s" % h2)
         emit("xor  %s, %s, a2" % (l0, l0))
         emit("xor  %s, %s, a3" % (h0, h0))
-        emit("sw   %s, %d($sp)" % (l0, B_BASE + (x_out + 5 * y_out) * 8))
-        emit("sw   %s, %d($sp)" % (h0, B_BASE + (x_out + 5 * y_out) * 8 + 4))
+        emit("sw   %s, %d($s3)" % (l0, (x_out + 5 * y_out) * 8))
+        emit("sw   %s, %d($s3)" % (h0, (x_out + 5 * y_out) * 8 + 4))
 
 
 def main():
@@ -189,8 +190,10 @@ def main():
     emit("    sw      s0, %d(sp)" % S0_OFF)
     emit("    sw      s1, %d(sp)" % S1_OFF)
     emit("    sw      s2, %d(sp)" % S2_OFF)
+    emit("    sw      s3, %d(sp)" % S3_OFF)
     emit("    move    s0, a0")
     emit("    move    s2, a2")
+    emit("    move    s3, sp")
     emit("    lui     s1, %hi(tailgate_keccak_rc)")
     emit("    addiu   s1, s1, %lo(tailgate_keccak_rc)")
     emit("    addu    s1, s1, a1")
@@ -199,12 +202,10 @@ def main():
     emit_theta()
     for y in range(5):
         emit_row(y)
-    # Copy the permuted buffer back over the state, then apply iota.
-    for i in range(25):
-        emit("    lw      t0, %d(sp)" % (B_BASE + i * 8))
-        emit("    lw      t1, %d(sp)" % (B_BASE + i * 8 + 4))
-        emit("    sw      t0, %s" % lo(i))
-        emit("    sw      t1, %s" % hi(i))
+    # Ping-pong: the next round reads what this one wrote and writes over the old state.
+    emit("    move    t0, s0")
+    emit("    move    s0, s3")
+    emit("    move    s3, t0")
     emit("    lw      t0, 0(s0)")
     emit("    lw      t1, 4(s0)")
     emit("    lw      v0, 0(s1)")
@@ -222,6 +223,7 @@ def main():
     emit("    lw      s0, %d(sp)" % S0_OFF)
     emit("    lw      s1, %d(sp)" % S1_OFF)
     emit("    lw      s2, %d(sp)" % S2_OFF)
+    emit("    lw      s3, %d(sp)" % S3_OFF)
     # Restore the frame before the jump: with reorder enabled GAS will not move the stack
     # adjustment into the jr delay slot, so emitting it after the jr leaves it dead code.
     emit("    addiu   sp, sp, %d" % FRAME)

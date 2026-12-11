@@ -26,8 +26,10 @@ tailgate_keccak1600_mips_core:
     sw      $s0, 288($sp)
     sw      $s1, 292($sp)
     sw      $s2, 296($sp)
+    sw      $s3, 280($sp)
     move    $s0, $a0
     move    $s2, $a2
+    move    $s3, $sp
     lui     $s1, %hi(tailgate_keccak_rc)
     addiu   $s1, $s1, %lo(tailgate_keccak_rc)
     addu    $s1, $s1, $a1
@@ -272,40 +274,40 @@ and  $a2, $a2, $t4
 and  $a3, $a3, $t5
 xor  $a0, $t0, $a2
 xor  $a1, $t1, $a3
-sw   $a0, 0($sp)
-sw   $a1, 4($sp)
+sw   $a0, 0($s3)
+sw   $a1, 4($s3)
 nor  $a2, $t4, $zero
 nor  $a3, $t5, $zero
 and  $a2, $a2, $t6
 and  $a3, $a3, $t7
 xor  $a0, $t2, $a2
 xor  $a1, $t3, $a3
-sw   $a0, 8($sp)
-sw   $a1, 12($sp)
+sw   $a0, 8($s3)
+sw   $a1, 12($s3)
 nor  $a2, $t6, $zero
 nor  $a3, $t7, $zero
 and  $a2, $a2, $t8
 and  $a3, $a3, $t9
 xor  $t4, $t4, $a2
 xor  $t5, $t5, $a3
-sw   $t4, 16($sp)
-sw   $t5, 20($sp)
+sw   $t4, 16($s3)
+sw   $t5, 20($s3)
 nor  $a2, $t8, $zero
 nor  $a3, $t9, $zero
 and  $a2, $a2, $t0
 and  $a3, $a3, $t1
 xor  $t6, $t6, $a2
 xor  $t7, $t7, $a3
-sw   $t6, 24($sp)
-sw   $t7, 28($sp)
+sw   $t6, 24($s3)
+sw   $t7, 28($s3)
 nor  $a2, $t0, $zero
 nor  $a3, $t1, $zero
 and  $a2, $a2, $t2
 and  $a3, $a3, $t3
 xor  $t8, $t8, $a2
 xor  $t9, $t9, $a3
-sw   $t8, 32($sp)
-sw   $t9, 36($sp)
+sw   $t8, 32($s3)
+sw   $t9, 36($s3)
 lw   $t0, 24($s0)
 lw   $t1, 28($s0)
 lw   $v0, 264($sp)
@@ -377,40 +379,40 @@ and  $a2, $a2, $t4
 and  $a3, $a3, $t5
 xor  $a0, $t0, $a2
 xor  $a1, $t1, $a3
-sw   $a0, 40($sp)
-sw   $a1, 44($sp)
+sw   $a0, 40($s3)
+sw   $a1, 44($s3)
 nor  $a2, $t4, $zero
 nor  $a3, $t5, $zero
 and  $a2, $a2, $t6
 and  $a3, $a3, $t7
 xor  $a0, $t2, $a2
 xor  $a1, $t3, $a3
-sw   $a0, 48($sp)
-sw   $a1, 52($sp)
+sw   $a0, 48($s3)
+sw   $a1, 52($s3)
 nor  $a2, $t6, $zero
 nor  $a3, $t7, $zero
 and  $a2, $a2, $t8
 and  $a3, $a3, $t9
 xor  $t4, $t4, $a2
 xor  $t5, $t5, $a3
-sw   $t4, 56($sp)
-sw   $t5, 60($sp)
+sw   $t4, 56($s3)
+sw   $t5, 60($s3)
 nor  $a2, $t8, $zero
 nor  $a3, $t9, $zero
 and  $a2, $a2, $t0
 and  $a3, $a3, $t1
 xor  $t6, $t6, $a2
 xor  $t7, $t7, $a3
-sw   $t6, 64($sp)
-sw   $t7, 68($sp)
+sw   $t6, 64($s3)
+sw   $t7, 68($s3)
 nor  $a2, $t0, $zero
 nor  $a3, $t1, $zero
 and  $a2, $a2, $t2
 and  $a3, $a3, $t3
 xor  $t8, $t8, $a2
 xor  $t9, $t9, $a3
-sw   $t8, 72($sp)
-sw   $t9, 76($sp)
+sw   $t8, 72($s3)
+sw   $t9, 76($s3)
 lw   $t0, 8($s0)
 lw   $t1, 12($s0)
 lw   $v0, 248($sp)
@@ -482,40 +484,40 @@ and  $a2, $a2, $t4
 and  $a3, $a3, $t5
 xor  $a0, $t0, $a2
 xor  $a1, $t1, $a3
-sw   $a0, 80($sp)
-sw   $a1, 84($sp)
+sw   $a0, 80($s3)
+sw   $a1, 84($s3)
 nor  $a2, $t4, $zero
 nor  $a3, $t5, $zero
 and  $a2, $a2, $t6
 and  $a3, $a3, $t7
 xor  $a0, $t2, $a2
 xor  $a1, $t3, $a3
-sw   $a0, 88($sp)
-sw   $a1, 92($sp)
+sw   $a0, 88($s3)
+sw   $a1, 92($s3)
 nor  $a2, $t6, $zero
 nor  $a3, $t7, $zero
 and  $a2, $a2, $t8
 and  $a3, $a3, $t9
 xor  $t4, $t4, $a2
 xor  $t5, $t5, $a3
-sw   $t4, 96($sp)
-sw   $t5, 100($sp)
+sw   $t4, 96($s3)
+sw   $t5, 100($s3)
 nor  $a2, $t8, $zero
 nor  $a3, $t9, $zero
 and  $a2, $a2, $t0
 and  $a3, $a3, $t1
 xor  $t6, $t6, $a2
 xor  $t7, $t7, $a3
-sw   $t6, 104($sp)
-sw   $t7, 108($sp)
+sw   $t6, 104($s3)
+sw   $t7, 108($s3)
 nor  $a2, $t0, $zero
 nor  $a3, $t1, $zero
 and  $a2, $a2, $t2
 and  $a3, $a3, $t3
 xor  $t8, $t8, $a2
 xor  $t9, $t9, $a3
-sw   $t8, 112($sp)
-sw   $t9, 116($sp)
+sw   $t8, 112($s3)
+sw   $t9, 116($s3)
 lw   $t0, 32($s0)
 lw   $t1, 36($s0)
 lw   $v0, 272($sp)
@@ -587,40 +589,40 @@ and  $a2, $a2, $t4
 and  $a3, $a3, $t5
 xor  $a0, $t0, $a2
 xor  $a1, $t1, $a3
-sw   $a0, 120($sp)
-sw   $a1, 124($sp)
+sw   $a0, 120($s3)
+sw   $a1, 124($s3)
 nor  $a2, $t4, $zero
 nor  $a3, $t5, $zero
 and  $a2, $a2, $t6
 and  $a3, $a3, $t7
 xor  $a0, $t2, $a2
 xor  $a1, $t3, $a3
-sw   $a0, 128($sp)
-sw   $a1, 132($sp)
+sw   $a0, 128($s3)
+sw   $a1, 132($s3)
 nor  $a2, $t6, $zero
 nor  $a3, $t7, $zero
 and  $a2, $a2, $t8
 and  $a3, $a3, $t9
 xor  $t4, $t4, $a2
 xor  $t5, $t5, $a3
-sw   $t4, 136($sp)
-sw   $t5, 140($sp)
+sw   $t4, 136($s3)
+sw   $t5, 140($s3)
 nor  $a2, $t8, $zero
 nor  $a3, $t9, $zero
 and  $a2, $a2, $t0
 and  $a3, $a3, $t1
 xor  $t6, $t6, $a2
 xor  $t7, $t7, $a3
-sw   $t6, 144($sp)
-sw   $t7, 148($sp)
+sw   $t6, 144($s3)
+sw   $t7, 148($s3)
 nor  $a2, $t0, $zero
 nor  $a3, $t1, $zero
 and  $a2, $a2, $t2
 and  $a3, $a3, $t3
 xor  $t8, $t8, $a2
 xor  $t9, $t9, $a3
-sw   $t8, 152($sp)
-sw   $t9, 156($sp)
+sw   $t8, 152($s3)
+sw   $t9, 156($s3)
 lw   $t0, 16($s0)
 lw   $t1, 20($s0)
 lw   $v0, 256($sp)
@@ -692,140 +694,43 @@ and  $a2, $a2, $t4
 and  $a3, $a3, $t5
 xor  $a0, $t0, $a2
 xor  $a1, $t1, $a3
-sw   $a0, 160($sp)
-sw   $a1, 164($sp)
+sw   $a0, 160($s3)
+sw   $a1, 164($s3)
 nor  $a2, $t4, $zero
 nor  $a3, $t5, $zero
 and  $a2, $a2, $t6
 and  $a3, $a3, $t7
 xor  $a0, $t2, $a2
 xor  $a1, $t3, $a3
-sw   $a0, 168($sp)
-sw   $a1, 172($sp)
+sw   $a0, 168($s3)
+sw   $a1, 172($s3)
 nor  $a2, $t6, $zero
 nor  $a3, $t7, $zero
 and  $a2, $a2, $t8
 and  $a3, $a3, $t9
 xor  $t4, $t4, $a2
 xor  $t5, $t5, $a3
-sw   $t4, 176($sp)
-sw   $t5, 180($sp)
+sw   $t4, 176($s3)
+sw   $t5, 180($s3)
 nor  $a2, $t8, $zero
 nor  $a3, $t9, $zero
 and  $a2, $a2, $t0
 and  $a3, $a3, $t1
 xor  $t6, $t6, $a2
 xor  $t7, $t7, $a3
-sw   $t6, 184($sp)
-sw   $t7, 188($sp)
+sw   $t6, 184($s3)
+sw   $t7, 188($s3)
 nor  $a2, $t0, $zero
 nor  $a3, $t1, $zero
 and  $a2, $a2, $t2
 and  $a3, $a3, $t3
 xor  $t8, $t8, $a2
 xor  $t9, $t9, $a3
-sw   $t8, 192($sp)
-sw   $t9, 196($sp)
-    lw      $t0, 0($sp)
-    lw      $t1, 4($sp)
-    sw      $t0, 0($s0)
-    sw      $t1, 4($s0)
-    lw      $t0, 8($sp)
-    lw      $t1, 12($sp)
-    sw      $t0, 8($s0)
-    sw      $t1, 12($s0)
-    lw      $t0, 16($sp)
-    lw      $t1, 20($sp)
-    sw      $t0, 16($s0)
-    sw      $t1, 20($s0)
-    lw      $t0, 24($sp)
-    lw      $t1, 28($sp)
-    sw      $t0, 24($s0)
-    sw      $t1, 28($s0)
-    lw      $t0, 32($sp)
-    lw      $t1, 36($sp)
-    sw      $t0, 32($s0)
-    sw      $t1, 36($s0)
-    lw      $t0, 40($sp)
-    lw      $t1, 44($sp)
-    sw      $t0, 40($s0)
-    sw      $t1, 44($s0)
-    lw      $t0, 48($sp)
-    lw      $t1, 52($sp)
-    sw      $t0, 48($s0)
-    sw      $t1, 52($s0)
-    lw      $t0, 56($sp)
-    lw      $t1, 60($sp)
-    sw      $t0, 56($s0)
-    sw      $t1, 60($s0)
-    lw      $t0, 64($sp)
-    lw      $t1, 68($sp)
-    sw      $t0, 64($s0)
-    sw      $t1, 68($s0)
-    lw      $t0, 72($sp)
-    lw      $t1, 76($sp)
-    sw      $t0, 72($s0)
-    sw      $t1, 76($s0)
-    lw      $t0, 80($sp)
-    lw      $t1, 84($sp)
-    sw      $t0, 80($s0)
-    sw      $t1, 84($s0)
-    lw      $t0, 88($sp)
-    lw      $t1, 92($sp)
-    sw      $t0, 88($s0)
-    sw      $t1, 92($s0)
-    lw      $t0, 96($sp)
-    lw      $t1, 100($sp)
-    sw      $t0, 96($s0)
-    sw      $t1, 100($s0)
-    lw      $t0, 104($sp)
-    lw      $t1, 108($sp)
-    sw      $t0, 104($s0)
-    sw      $t1, 108($s0)
-    lw      $t0, 112($sp)
-    lw      $t1, 116($sp)
-    sw      $t0, 112($s0)
-    sw      $t1, 116($s0)
-    lw      $t0, 120($sp)
-    lw      $t1, 124($sp)
-    sw      $t0, 120($s0)
-    sw      $t1, 124($s0)
-    lw      $t0, 128($sp)
-    lw      $t1, 132($sp)
-    sw      $t0, 128($s0)
-    sw      $t1, 132($s0)
-    lw      $t0, 136($sp)
-    lw      $t1, 140($sp)
-    sw      $t0, 136($s0)
-    sw      $t1, 140($s0)
-    lw      $t0, 144($sp)
-    lw      $t1, 148($sp)
-    sw      $t0, 144($s0)
-    sw      $t1, 148($s0)
-    lw      $t0, 152($sp)
-    lw      $t1, 156($sp)
-    sw      $t0, 152($s0)
-    sw      $t1, 156($s0)
-    lw      $t0, 160($sp)
-    lw      $t1, 164($sp)
-    sw      $t0, 160($s0)
-    sw      $t1, 164($s0)
-    lw      $t0, 168($sp)
-    lw      $t1, 172($sp)
-    sw      $t0, 168($s0)
-    sw      $t1, 172($s0)
-    lw      $t0, 176($sp)
-    lw      $t1, 180($sp)
-    sw      $t0, 176($s0)
-    sw      $t1, 180($s0)
-    lw      $t0, 184($sp)
-    lw      $t1, 188($sp)
-    sw      $t0, 184($s0)
-    sw      $t1, 188($s0)
-    lw      $t0, 192($sp)
-    lw      $t1, 196($sp)
-    sw      $t0, 192($s0)
-    sw      $t1, 196($s0)
+sw   $t8, 192($s3)
+sw   $t9, 196($s3)
+    move    $t0, $s0
+    move    $s0, $s3
+    move    $s3, $t0
     lw      $t0, 0($s0)
     lw      $t1, 4($s0)
     lw      $v0, 0($s1)
@@ -843,6 +748,7 @@ sw   $t9, 196($sp)
     lw      $s0, 288($sp)
     lw      $s1, 292($sp)
     lw      $s2, 296($sp)
+    lw      $s3, 280($sp)
     addiu   $sp, $sp, 304
     jr      $ra
     nop
