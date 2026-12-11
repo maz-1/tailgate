@@ -115,7 +115,10 @@ void ConnectionImpl::StartReconnect()
                 }
                 const int preferredDerp = registration.Network->DerpRegion();
                 result.Session->UpdateHostInfo(preferredDerp);
-                result.Session->SetPreferredDerp(preferredDerp);
+                if (!registration.NetworkMapStreaming)
+                {
+                    result.Session->SetPreferredDerp(preferredDerp);
+                }
                 result.Network = std::move(registration.Network);
             }
             catch (...)

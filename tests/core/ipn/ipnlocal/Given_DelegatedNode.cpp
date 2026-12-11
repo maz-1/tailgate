@@ -1,5 +1,8 @@
+#include <cstdint>
 #include <memory>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -64,12 +67,14 @@ protected:
         return dynamic_cast<tests::fakes::FakeEventLoop&>(Injector.create<base::EventLoop&>());
     }
 
-    void Send(const crypto::Bytes32& peer, bool control)
+    void Send(const crypto::Bytes32& peer,
+              bool control,
+              std::vector<std::uint8_t> payload = {1, 2, 3})
     {
         Injector.create<tests::fakes::FakeDevice&>().Incoming.push_back(
             {.Result = wgengine::tstun::DeviceIoResult::Complete,
              .Packet = hosted::ProtocolCodec::EncodePeerPacket(
-                 hosted::PeerPacket(peer, {1, 2, 3}, control, false))});
+                 hosted::PeerPacket(peer, std::move(payload), control, false))});
         Events().Next.Events.push_back(
             {.Token = DeviceToken, .Readiness = base::EventReadiness::Readable});
         (void)Subject->Wait(16, 16, 4096);
@@ -104,6 +109,51 @@ TEST_F(Given_DelegatedNode, When_ControlPacketArrives_Then_DerpControlPriorityIs
 
     EXPECT_EQ(Relay->Sent.size(), 1U);
     EXPECT_EQ(Relay->Sent.at(0).Priority, derp::DerpSendQueue::Priority::Control);
+}
+
+TEST_F(Given_DelegatedNode, When_HostedHybridHandshakeRetries_Then_OnlyRetriesMirrorToDerp)
+{
+    const auto key = crypto::PrefixedKey::TryParse(Peer.Key(), "nodekey:");
+    ASSERT_TRUE(key);
+    auto& udp = Injector.create<wgengine::magicsock::Connection&>();
+    ASSERT_TRUE(udp.Open({.BindEndpoint = {},
+                          .NetworkInterface = std::nullopt,
+                          .ReadinessToken = {.Value = 42}}));
+    const net::Endpoint destination(net::Ipv4Address::FromOctets(192, 0, 2, 9), 41641);
+    ASSERT_TRUE(udp.MarkDirect(*key, destination));
+    auto& sockets = dynamic_cast<tests::fakes::FakeUdpSocketFactory&>(
+        Injector.create<types::nettype::UdpSocketFactory&>());
+    ASSERT_EQ(sockets.States.size(), 1U);
+    auto& socket = *sockets.States.front();
+
+    // The delegate handles opaque packets, so no actual KEM keys are required here.
+    std::vector<std::uint8_t> initiation(1348, 0);
+    initiation[0] = 1;
+    std::vector<std::uint8_t> response(1196, 0);
+    response[0] = 2;
+    Send(*key, true, initiation);
+    Send(*key, true, response);
+    Send(*key, false);
+    EXPECT_EQ(socket.Sent.size(), 3U);
+    EXPECT_TRUE(Relay->Sent.empty());
+
+    initiation[3] = 0x80;
+    response[3] = 0x80;
+    Send(*key, true, initiation);
+    Send(*key, true, response);
+    ASSERT_EQ(socket.Sent.size(), 5U);
+    EXPECT_EQ(socket.Sent[3].Payload, initiation);
+    EXPECT_EQ(socket.Sent[4].Payload, response);
+    ASSERT_EQ(Relay->Sent.size(), 2U);
+    EXPECT_EQ(Relay->Sent[0].Payload, initiation);
+    EXPECT_EQ(Relay->Sent[1].Payload, response);
+    EXPECT_EQ(Relay->Sent[1].Priority, derp::DerpSendQueue::Priority::Control);
+
+    // A failed UDP write must not suppress the DERP copy either.
+    socket.SendResult = types::nettype::SocketIoResult::Unavailable;
+    Send(*key, true, initiation);
+    ASSERT_EQ(Relay->Sent.size(), 3U);
+    EXPECT_EQ(Relay->Sent[2].Payload, initiation);
 }
 
 TEST_F(Given_DelegatedNode, When_UnknownPeerIsRequested_Then_NoPacketIsForwarded)

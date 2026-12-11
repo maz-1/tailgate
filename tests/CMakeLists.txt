@@ -41,4 +41,6 @@ target_link_libraries(
 
 if(TAILGATE_BUILD_LINUX)
     add_subdirectory(linux)
+    # Explicit target used by the optional upstream WireGuard compatibility harness.
+    add_subdirectory(interop/pq EXCLUDE_FROM_ALL)
 endif()

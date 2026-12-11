@@ -122,6 +122,16 @@ std::string MapStreamResponse::DecodeMap(const std::vector<std::uint8_t>& body,
     return std::move(*map);
 }
 
+std::optional<std::string>
+MapStreamResponse::DecodeReadOnlyMap(const std::vector<std::uint8_t>& body, std::size_t maximumSize)
+{
+    if (body.empty())
+    {
+        return std::nullopt;
+    }
+    return DecodeMap(body, maximumSize);
+}
+
 void MapStreamResponse::Start(std::uint32_t streamId) noexcept
 {
     m_streamId = streamId;

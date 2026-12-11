@@ -10,6 +10,7 @@
 #include <tailgate/net/IpAddress.h>
 #include <tailgate/net/packet/IpPrefix.h>
 #include <tailgate/net/packet/Ipv4.h>
+#include <tailgate/types/CapabilityVersion.h>
 #include <tailgate/types/netmap/Capabilities.h>
 #include <tailgate/types/netmap/PacketFilter.h>
 #include <tailgate/types/netmap/SshPolicy.h>
@@ -46,6 +47,34 @@ struct DerpRegionInfo
 class PeerConfig final
 {
 public:
+    // Node.Cap and the node's disable-hybrid attribute describe protocol support.
+    // Keep them separate from Capabilities(), which holds application grants.
+    void CapabilityVersion(std::int64_t version) noexcept
+    {
+        m_capabilityVersion = version;
+    }
+
+    [[nodiscard]] std::int64_t CapabilityVersion() const noexcept
+    {
+        return m_capabilityVersion;
+    }
+
+    void HybridHandshakesDisabled(bool disabled) noexcept
+    {
+        m_hybridHandshakesDisabled = disabled;
+    }
+
+    [[nodiscard]] bool HybridHandshakesDisabled() const noexcept
+    {
+        return m_hybridHandshakesDisabled;
+    }
+
+    [[nodiscard]] bool UsesHybridHandshake() const noexcept
+    {
+        return m_capabilityVersion >= HybridHandshakeCapabilityVersion &&
+               !m_hybridHandshakesDisabled;
+    }
+
     void Capabilities(std::vector<std::string> capabilities)
     {
         m_capabilities = std::move(capabilities);
@@ -302,6 +331,8 @@ public:
     [[nodiscard]] std::string DisplayName() const;
 
 private:
+    std::int64_t m_capabilityVersion = 0;
+    bool m_hybridHandshakesDisabled = false;
     std::uint64_t m_nodeId = 0;
     std::uint64_t m_ownerId = 0;
     std::string m_name;

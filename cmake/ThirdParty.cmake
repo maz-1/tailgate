@@ -93,10 +93,13 @@ CPMAddPackage(
 
 CPMAddPackage(
     NAME Sodium
-    GIT_REPOSITORY https://github.com/robinlinden/libsodium-cmake.git
-    GIT_TAG e5b985ad0dd235d8c4307ea3a385b45e76c74c6a
-    OPTIONS "SODIUM_DISABLE_TESTS ON"
+    VERSION 1.0.22
+    URL https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz
+    URL_HASH SHA256=adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349
+    DOWNLOAD_ONLY YES
 )
+include("${CMAKE_CURRENT_LIST_DIR}/Sodium.cmake")
+tailgate_add_sodium("${Sodium_SOURCE_DIR}")
 
 # Upstream requires this include even though the opaque handle types come from definitions.
 # Keep the dependency independent of Tailgate source headers.
@@ -267,7 +270,9 @@ tailgate_add_third_party_library(
     ${WireGuardLwip_SOURCE_DIR}/src/crypto/refc/chacha20poly1305.c
     ${WireGuardLwip_SOURCE_DIR}/src/crypto/refc/poly1305-donna.c
     ${WireGuardLwip_SOURCE_DIR}/src/crypto/refc/x25519.c
-    ${WireGuardLwip_SOURCE_DIR}/src/wireguard.c
+    # The adapter includes the pinned wireguard.c; compiling it separately would
+    # duplicate the classic entry points.
+    ${PROJECT_SOURCE_DIR}/src/core/wgengine/wireguard/hybrid/WireGuardHybrid.c
 )
 target_include_directories(
     tailgate_wireguard_crypto

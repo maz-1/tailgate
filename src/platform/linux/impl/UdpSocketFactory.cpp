@@ -194,19 +194,8 @@ public:
         {
             return tailgate::types::nettype::SocketIoResult::Complete;
         }
-        if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS))
-        {
-            return tailgate::types::nettype::SocketIoResult::WouldBlock;
-        }
-        if (sent < 0 && (errno == EBADF || errno == ENOTSOCK))
-        {
-            return tailgate::types::nettype::SocketIoResult::Closed;
-        }
-        if (sent >= 0 || IsUnavailableSendError(errno))
-        {
-            return tailgate::types::nettype::SocketIoResult::Unavailable;
-        }
-        throw std::system_error(errno, std::generic_category());
+        return sent < 0 ? ClassifySendError(errno)
+                        : tailgate::types::nettype::SocketIoResult::Unavailable;
     }
 
     tailgate::types::nettype::UdpReceiveResult TryReceive(std::size_t maximumSize) override
@@ -538,7 +527,9 @@ private:
         {
             return tailgate::types::nettype::SocketIoResult::Closed;
         }
-        if (IsUnavailableSendError(error))
+        // Linux returns EINVAL for a destination matched by a blackhole policy route.
+        // Only this UDP path is unavailable; do not restart the node and tear down DERP.
+        if (error == EINVAL || IsUnavailableSendError(error))
         {
             return tailgate::types::nettype::SocketIoResult::Unavailable;
         }

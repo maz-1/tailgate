@@ -5,6 +5,7 @@
 #include <system_error>
 #include <utility>
 
+#include <tailgate/crypto/PrefixedKey.h>
 #include <tailgate/hosted/DiscoProbes.h>
 #include <tailgate/ipn/ipnlocal/NodeError.h>
 #include <tailgate/ipn/ipnlocal/NodeStatus.h>
@@ -501,6 +502,13 @@ void HostedNode::SetShieldsUp(bool enabled) noexcept
 void HostedNode::UpdateStatus(Status& status) const
 {
     NodeStatus(status).ApplyNetwork(m_network);
+    for (auto& peer : status.Peers)
+    {
+        const auto key = crypto::PrefixedKey::TryParse(peer.Key, "nodekey:");
+        const auto hybrid = key ? m_client.SessionHybrid(*key) : std::nullopt;
+        peer.SetSessionProtocol(hybrid);
+        peer.Active = peer.Online && hybrid.has_value();
+    }
 }
 
 void HostedNode::PublishEndpoints(const net::Endpoint&, std::optional<net::Endpoint>)

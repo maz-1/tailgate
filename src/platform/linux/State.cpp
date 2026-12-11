@@ -749,6 +749,7 @@ std::optional<DaemonStatus> DecodeDaemonStatusJson(const std::string& encoded)
                              .HandshakeAttempts =
                                  peer.value("HandshakeAttempts", std::uint32_t{0}),
                              .LastHandshake = peer.value("LastHandshake", ""),
+                             .Protocol = peer.value("Protocol", ""),
                              .NodeId = peer.value("NodeId", std::uint64_t{0}),
                              .DnsName = peer.value("DnsName", ""),
                              .Owner = peer.value("Owner", ""),
@@ -801,6 +802,10 @@ std::string EncodeDaemonStatusJson(const DaemonStatus& status)
             {"HandshakeAttempts", peer.HandshakeAttempts},
             {"LastHandshake", peer.LastHandshake},
         });
+        if (status.Online && !peer.Protocol.empty())
+        {
+            peers.back()["Protocol"] = peer.Protocol;
+        }
     }
     nlohmann::json selfIps = status.Addresses;
     if (selfIps.empty() && !status.Address.empty())

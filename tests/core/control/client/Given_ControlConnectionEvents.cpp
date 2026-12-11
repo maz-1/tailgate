@@ -161,6 +161,7 @@ TEST(Given_ControlConnectionEvents,
 {
     ControlConnectionContext context;
     ConfigureStreamingRegistration(context, 5);
+    context.State->Registration.NetworkMapStreaming = false; // One-shot initial map, no poll yet.
     context.Connection.SetPreferredDerp(5);
     context.Connection.StartStreaming();
     (void)context.Connection.ProcessEvent(tailgate::base::Event{
@@ -198,7 +199,7 @@ TEST(Given_ControlConnectionEvents,
     ASSERT_EQ(updates.size(), 1U);
     EXPECT_EQ(context.State->Operations,
               (std::vector<std::string>{
-                  "register", "update-host-info", "set-preferred-derp", "enable-nonblocking"}));
+                  "register", "update-host-info", "enable-nonblocking"}));
 }
 
 TEST(Given_ControlConnectionEvents,
@@ -252,7 +253,7 @@ TEST(Given_ControlConnectionEvents, When_ReconnectedStreamBecomesReadable_Then_B
     EXPECT_EQ(domain, "reconnected.example.ts.net");
     EXPECT_EQ(context.State->Operations,
               (std::vector<std::string>{
-                  "register", "update-host-info", "set-preferred-derp", "enable-nonblocking"}));
+                  "register", "update-host-info", "enable-nonblocking"}));
     EXPECT_EQ(context.State->PollCalls, 2U);
 }
 

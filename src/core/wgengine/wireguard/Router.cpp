@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <deque>
 #include <format>
+#include <limits>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -132,7 +133,22 @@ public:
                 found->Config = config;
                 found->Active = true;
             }
+            // Configure both new and retained peers. This selects the next handshake;
+            // existing traffic continues with the keys from the last completed handshake.
+            Tunnel.SetPeerAllowed(found->TunnelPeer, true);
+            Tunnel.SetHybridHandshake(found->TunnelPeer, config.UsesHybridHandshake());
             Routes.push_back(&*found);
+        }
+        for (Peer& peer : Peers)
+        {
+            if (!peer.Active)
+            {
+                // A removed slot is retained for stable handles but no longer owns secrets,
+                // queued traffic, or permission to participate in an inbound handshake.
+                Tunnel.SetPeerAllowed(peer.TunnelPeer, false);
+                peer.Pending.clear();
+                peer.PendingBytes = 0;
+            }
         }
 #if TAILGATE_EMBEDDED_FASTPATH
         RebuildRouteCache();
@@ -328,8 +344,14 @@ public:
             .Outbound = {},
             .Plaintext = {},
             .SessionEstablished = received.SessionEstablished,
-            .Accepted = true,
+            .Accepted = received.Authenticated,
         };
+        if (!received.Authenticated)
+        {
+            // A cookie (if any) must go back on this ingress, unlike a recovery handshake.
+            result.StatelessReply = std::move(received.Reply);
+            return result;
+        }
         if (!received.Reply.empty())
         {
             result.Outbound.push_back(WrapFrame(peer, std::move(received.Reply), true, false));
@@ -337,6 +359,11 @@ public:
         if (received.SessionEstablished)
         {
             Log(LogLevel::Debug, "wireguard", "session established peer=" + peer.Config.Name());
+        }
+        // On a responder, sending the handshake response alone does not promote the new
+        // keypair. The first authenticated transport (often an empty keepalive) does.
+        if (!peer.Pending.empty() && Tunnel.HasSession(peer.TunnelPeer))
+        {
             std::vector<TransportPacket> pending = Flush(peer);
             result.Outbound.insert(result.Outbound.end(),
                                    std::make_move_iterator(pending.begin()),
@@ -378,6 +405,11 @@ void WireGuardRouter::UpdatePeers(const std::vector<tailgate::types::netmap::Pee
                                   std::string exitNode)
 {
     m_impl->UpdatePeers(peers, std::move(exitNode));
+}
+
+void WireGuardRouter::SetUnderLoad(bool underLoad) noexcept
+{
+    m_impl->Tunnel.SetUnderLoad(underLoad);
 }
 
 std::vector<WireGuardRouter::TransportPacket>
@@ -507,6 +539,15 @@ WireGuardRouter::Receive(std::span<const std::uint8_t> packet,
     {
         return {};
     }
+    if (received->Peer == std::numeric_limits<WireGuardTunnel::PeerId>::max())
+    {
+        ReceiveResult result;
+        if (!sourceEndpoint.empty())
+        {
+            result.StatelessReply = std::move(received->Reply);
+        }
+        return result;
+    }
     Impl::Peer* peer = m_impl->FindPeer(received->Peer);
     return peer == nullptr ? ReceiveResult{} : m_impl->Receive(*peer, std::move(*received));
 }
@@ -536,6 +577,12 @@ bool WireGuardRouter::HasSession(const Bytes32& peer) const
 {
     Impl::Peer* found = m_impl->FindPeer(peer);
     return found != nullptr && m_impl->Tunnel.HasSession(found->TunnelPeer);
+}
+
+std::optional<bool> WireGuardRouter::SessionHybrid(const Bytes32& peer) const
+{
+    const Impl::Peer* found = m_impl->FindPeer(peer);
+    return found ? m_impl->Tunnel.SessionHybrid(found->TunnelPeer) : std::nullopt;
 }
 
 } // namespace tailgate::wgengine::wireguard

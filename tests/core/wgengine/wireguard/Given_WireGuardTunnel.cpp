@@ -1,3 +1,6 @@
+#include <chrono>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 #include <tailgate/crypto/Crypto.h>
@@ -58,7 +61,191 @@ RestartExchangeResult ExchangeAfterRestart(const WireGuardTunnel::Key& initiator
     return RestartExchangeResult{.SessionEstablished = true, .Plaintext = received->Plaintext};
 }
 
+struct HybridPeerPair
+{
+    WireGuardTunnel::Key firstKey = tailgate::crypto::GeneratePrivateKey();
+    WireGuardTunnel::Key secondKey = tailgate::crypto::GeneratePrivateKey();
+    WireGuardTunnel first{firstKey};
+    WireGuardTunnel second{secondKey};
+    WireGuardTunnel::PeerId remote =
+        first.AddPeer(tailgate::crypto::X25519PublicFromPrivate(secondKey));
+    WireGuardTunnel::PeerId local =
+        second.AddPeer(tailgate::crypto::X25519PublicFromPrivate(firstKey));
+
+    HybridPeerPair()
+    {
+        first.SetHybridHandshake(remote, true);
+        second.SetHybridHandshake(local, true);
+    }
+};
+
 } // namespace
+
+TEST(Given_WireGuardTunnel, When_HybridHandshakeCompletes_Then_OnlyConfirmedKeypairsReportHybrid)
+{
+    HybridPeerPair pair;
+    EXPECT_FALSE(pair.first.SessionHybrid(pair.remote).has_value());
+    auto initial = pair.first.CreateHandshake(pair.remote);
+    ASSERT_EQ(initial.size(), 1348U);
+    EXPECT_TRUE(WireGuardTunnel::IsPacket(initial));
+    EXPECT_FALSE(WireGuardTunnel::IsHandshakeRetry(initial));
+    auto retry = pair.first.CreateHandshake(pair.remote);
+    EXPECT_TRUE(WireGuardTunnel::IsHandshakeRetry(retry));
+    EXPECT_NE(initial, retry);
+    auto truncated = retry;
+    truncated.pop_back();
+    EXPECT_FALSE(WireGuardTunnel::IsPacket(truncated));
+    EXPECT_FALSE(WireGuardTunnel::IsHandshakeRetry(truncated));
+    auto badHeader = retry;
+    badHeader[2] = 1;
+    EXPECT_FALSE(WireGuardTunnel::IsPacket(badHeader));
+    const auto response = pair.second.ProcessPacket(retry); // roaming source; decrypt identity
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->Peer, pair.local);
+    ASSERT_EQ(response->Reply.size(), 1196U);
+    EXPECT_TRUE(WireGuardTunnel::IsHandshakeRetry(response->Reply));
+    EXPECT_FALSE(pair.second.SessionHybrid(pair.local).has_value());
+    auto bad = response->Reply;
+    bad[100] ^= 1;
+    EXPECT_FALSE(pair.first.ProcessPacket(pair.remote, bad));
+    EXPECT_FALSE(pair.first.SessionHybrid(pair.remote).has_value());
+    const auto confirmation = pair.first.ProcessPacket(response->Reply);
+    ASSERT_TRUE(confirmation);
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), true);
+    ASSERT_TRUE(pair.second.ProcessPacket(confirmation->Reply));
+    EXPECT_EQ(pair.second.SessionHybrid(pair.local), true);
+    EXPECT_FALSE(WireGuardTunnel::IsHandshakeRetry(pair.first.CreateHandshake(pair.remote)));
+    const std::vector<std::uint8_t> plain{0x45, 0, 0, 4};
+    const auto data = pair.first.ProcessPacket(pair.second.Encrypt(pair.local, plain));
+    ASSERT_TRUE(data);
+    EXPECT_EQ(data->Plaintext, plain);
+}
+
+TEST(Given_WireGuardTunnel, When_PeerModeChanges_Then_OnlyTheNextSessionChanges)
+{
+    HybridPeerPair pair;
+    pair.first.SetHybridHandshake(pair.remote, false);
+    pair.second.SetHybridHandshake(pair.local, false);
+    ASSERT_TRUE(EstablishSession(pair.first, pair.remote, pair.second, pair.local));
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), false);
+    const auto oldInitiation = pair.first.CreateHandshake(pair.remote);
+    pair.first.SetHybridHandshake(pair.remote, true);
+    const auto hybridInit = pair.first.CreateHandshake(pair.remote);
+    EXPECT_FALSE(pair.second.ProcessPacket(pair.local, hybridInit));
+    pair.second.SetHybridHandshake(pair.local, true);
+    EXPECT_FALSE(pair.second.ProcessPacket(oldInitiation));
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), false);
+    EXPECT_EQ(pair.second.SessionHybrid(pair.local), false);
+    ASSERT_TRUE(pair.second.ProcessPacket(pair.first.Encrypt(pair.remote, {})));
+    // Hybrid responder respects upstream's 20 ms initiation rate limit on the same peer.
+    std::this_thread::sleep_for(std::chrono::milliseconds(21));
+    auto response = pair.second.ProcessPacket(hybridInit);
+    ASSERT_TRUE(response);
+    EXPECT_EQ(pair.second.SessionHybrid(pair.local), false);
+    auto confirm = pair.first.ProcessPacket(pair.remote, response->Reply);
+    ASSERT_TRUE(confirm);
+    ASSERT_TRUE(pair.second.ProcessPacket(pair.local, confirm->Reply));
+    EXPECT_EQ(pair.second.SessionHybrid(pair.local), true);
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), true);
+    pair.first.SetHybridHandshake(pair.remote, false);
+    pair.second.SetHybridHandshake(pair.local, false);
+    ASSERT_TRUE(EstablishSession(pair.first, pair.remote, pair.second, pair.local));
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), false);
+    EXPECT_EQ(pair.second.SessionHybrid(pair.local), false);
+}
+
+TEST(Given_WireGuardTunnel,
+     When_HybridResponderIsUnderLoad_Then_CookieBindsToSourceAndRetrySucceeds)
+{
+    for (const bool viaRelay : {false, true})
+    {
+        SCOPED_TRACE(viaRelay);
+        HybridPeerPair pair;
+        pair.second.SetUnderLoad(true);
+        const std::array<std::uint8_t, 6> source{192, 0, 2, 10, 0xA2, 0xA9};
+        auto receive = [&](std::span<const std::uint8_t> packet)
+        {
+            return viaRelay ? pair.second.ProcessPacket(pair.local, packet)
+                            : pair.second.ProcessPacket(packet, source);
+        };
+        const auto init = pair.first.CreateHandshake(pair.remote);
+        EXPECT_FALSE(pair.second.ProcessPacket(init)); // neither endpoint nor relay identity
+        auto invalid = init;
+        invalid[init.size() - 32] ^= 1;
+        EXPECT_FALSE(receive(invalid));
+        const auto challenge = receive(init);
+        ASSERT_TRUE(challenge);
+        ASSERT_EQ(challenge->Reply.size(), 64U);
+        EXPECT_FALSE(challenge->SessionEstablished);
+        EXPECT_FALSE(challenge->Authenticated);
+        EXPECT_FALSE(pair.second.SessionHybrid(pair.local).has_value());
+        const auto consumedCookie = pair.first.ProcessPacket(challenge->Reply);
+        ASSERT_TRUE(consumedCookie);
+        EXPECT_FALSE(consumedCookie->Authenticated);
+        const auto retry = pair.first.CreateHandshake(pair.remote);
+        EXPECT_TRUE(WireGuardTunnel::IsHandshakeRetry(retry));
+        const std::array<std::uint8_t, 6> otherSource{192, 0, 2, 10, 0xA2, 0xAA};
+        const auto otherChallenge = pair.second.ProcessPacket(retry, otherSource);
+        ASSERT_TRUE(otherChallenge);
+        EXPECT_EQ(otherChallenge->Reply.size(), 64U);
+        EXPECT_FALSE(otherChallenge->SessionEstablished);
+        const auto response = receive(retry);
+        ASSERT_TRUE(response);
+        ASSERT_TRUE(WireGuardTunnel::IsHandshakeRetry(response->Reply));
+        const auto confirm = pair.first.ProcessPacket(response->Reply);
+        ASSERT_TRUE(confirm);
+        ASSERT_TRUE(receive(confirm->Reply));
+        EXPECT_EQ(pair.second.SessionHybrid(pair.local), true);
+    }
+}
+
+TEST(Given_WireGuardTunnel, When_ModeChangesMidHandshake_Then_StaleResponseCannotEstablish)
+{
+    HybridPeerPair pair;
+    const auto init = pair.first.CreateHandshake(pair.remote);
+    const auto other = pair.second.AddPeer(
+        tailgate::crypto::X25519PublicFromPrivate(tailgate::crypto::GeneratePrivateKey()));
+    pair.second.SetHybridHandshake(other, true);
+    EXPECT_FALSE(pair.second.ProcessPacket(other, init));
+    const auto response = pair.second.ProcessPacket(pair.local, init);
+    ASSERT_TRUE(response);
+    pair.first.SetHybridHandshake(pair.remote, false);
+    EXPECT_FALSE(pair.first.ProcessPacket(pair.remote, response->Reply));
+    pair.first.SetHybridHandshake(pair.remote, true);
+    EXPECT_FALSE(pair.first.ProcessPacket(pair.remote, response->Reply));
+    EXPECT_FALSE(pair.first.SessionHybrid(pair.remote).has_value());
+    EXPECT_FALSE(WireGuardTunnel::IsHandshakeRetry(pair.first.CreateHandshake(pair.remote)));
+}
+
+TEST(Given_WireGuardTunnel, When_PeerIsRevokedAndReadded_Then_OnlyFreshHandshakesRestoreTraffic)
+{
+    HybridPeerPair pair;
+    ASSERT_TRUE(EstablishSession(pair.first, pair.remote, pair.second, pair.local));
+    const auto oldData = pair.second.Encrypt(pair.local, {});
+    const auto pending = pair.first.CreateHandshake(pair.remote);
+    std::this_thread::sleep_for(std::chrono::milliseconds(21));
+    const auto delayed = pair.second.ProcessPacket(pair.local, pending);
+    ASSERT_TRUE(delayed);
+    pair.first.SetPeerAllowed(pair.remote, false);
+    EXPECT_FALSE(pair.first.SessionHybrid(pair.remote).has_value());
+    EXPECT_FALSE(pair.first.ProcessPacket(oldData));
+    EXPECT_FALSE(pair.first.ProcessPacket(delayed->Reply));
+    const auto inbound = pair.second.CreateHandshake(pair.local);
+    EXPECT_FALSE(pair.first.ProcessPacket(inbound));
+    EXPECT_FALSE(pair.first.ProcessPacket(pair.remote, inbound));
+    pair.first.ActivatePeer(pair.remote);
+    pair.first.RequestHandshake(pair.remote);
+    EXPECT_EQ(pair.first.UpdateTimers(pair.remote), WireGuardTunnel::TimerAction::None);
+
+    pair.first.SetPeerAllowed(pair.remote, true);
+    pair.first.SetHybridHandshake(pair.remote, true);
+    EXPECT_FALSE(pair.first.SessionHybrid(pair.remote).has_value());
+    EXPECT_FALSE(pair.first.ProcessPacket(oldData));
+    EXPECT_FALSE(pair.first.ProcessPacket(delayed->Reply));
+    ASSERT_TRUE(EstablishSession(pair.second, pair.local, pair.first, pair.remote));
+    EXPECT_FALSE(pair.first.ProcessPacket(oldData));
+    EXPECT_EQ(pair.first.SessionHybrid(pair.remote), true);
+}
 
 TEST(Given_WireGuardTunnel, When_HandshakeIsComplete_Then_FramingIsRecognized)
 {

@@ -66,6 +66,59 @@ TEST(Given_WireGuardRouter, When_OnePeerIsStarted_Then_OtherPeersRemainIdle)
     EXPECT_TRUE(maintenance.empty());
 }
 
+TEST(Given_WireGuardRouter, When_ClassicAndHybridPeersCoexist_Then_OnlyEstablishedKeysReportMode)
+{
+    using tailgate::wgengine::wireguard::WireGuardRouter;
+    tailgate::crypto::Bytes32 local{}, modern{}, legacy{};
+    local[1] = 1;
+    modern[1] = 2;
+    legacy[1] = 3;
+    auto toLocal = Peer(local, "100.64.0.1");
+    auto toModern = Peer(modern, "100.64.0.2");
+    auto toLegacy = Peer(legacy, "100.64.0.3");
+    toLocal.CapabilityVersion(152);
+    toModern.CapabilityVersion(152);
+    const auto modernKey = tailgate::crypto::X25519PublicFromPrivate(modern);
+    const auto legacyKey = tailgate::crypto::X25519PublicFromPrivate(legacy);
+    const auto localKey = tailgate::crypto::X25519PublicFromPrivate(local);
+    WireGuardRouter router(local, {toModern, toLegacy});
+    WireGuardRouter modernRouter(modern, {toLocal});
+    // A legacy implementation does not support hybrid even if our node does.
+    WireGuardRouter legacyRouter(legacy, {Peer(local, "100.64.0.1")});
+    EXPECT_FALSE(router.SessionHybrid(modernKey).has_value());
+    const auto handshake = [&](WireGuardRouter& remote, const auto& key, bool hybrid) {
+        const auto init = router.Start(key);
+        ASSERT_EQ(init.size(), 1U);
+        EXPECT_EQ(init[0].Payload.size(), hybrid ? 1348U : 148U);
+        EXPECT_FALSE(router.SessionHybrid(key).has_value());
+        const auto resp = remote.Receive(init[0].Payload);
+        ASSERT_EQ(resp.Outbound.size(), 1U);
+        const auto done = router.Receive(key, resp.Outbound[0].Payload);
+        ASSERT_TRUE(done.Accepted);
+        ASSERT_EQ(done.Outbound.size(), 1U);
+        ASSERT_TRUE(remote.Receive(done.Outbound[0].Payload).Accepted);
+        EXPECT_EQ(router.SessionHybrid(key), std::optional{hybrid});
+        EXPECT_EQ(remote.SessionHybrid(localKey), std::optional{hybrid});
+    };
+    handshake(modernRouter, modernKey, true);
+    handshake(legacyRouter, legacyKey, false);
+
+    // Netmap changes do not retroactively change the mode of a live keypair.
+    toModern.HybridHandshakesDisabled(true);
+    router.UpdatePeers({toModern, toLegacy});
+    EXPECT_EQ(router.SessionHybrid(modernKey), std::optional{true});
+    EXPECT_EQ(router.SessionHybrid(legacyKey), std::optional{false});
+    router.UpdatePeers({toLegacy});
+    EXPECT_FALSE(router.SessionHybrid(modernKey).has_value());
+    // Re-admission of the same key must not resurrect pre-removal transport keys.
+    router.UpdatePeers({toLegacy, toModern});
+    EXPECT_FALSE(router.HasSession(modernKey));
+    EXPECT_FALSE(router.SessionHybrid(modernKey).has_value());
+    const auto readmitted = router.Start(modernKey);
+    ASSERT_EQ(readmitted.size(), 1U);
+    EXPECT_EQ(readmitted.front().Payload.size(), 148U);
+}
+
 TEST(Given_WireGuardRouter, When_ForcedHandshakeIsRequested_Then_IdlePeerSendsInitiation)
 {
     tailgate::crypto::Bytes32 privateKey{};

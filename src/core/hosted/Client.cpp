@@ -239,6 +239,20 @@ public:
         tailgate::wgengine::wireguard::WireGuardRouter::ReceiveResult received =
             hasDirectSource ? Protocol.Router().Receive(packet.Payload())
                             : Protocol.Router().Receive(packet.Peer(), packet.Payload());
+        if (!received.StatelessReply.empty())
+        {
+            // Only a known DERP peer has a safe return route through the delegate. Never
+            // turn an unauthenticated request into a send to an arbitrary UDP endpoint.
+            if (!hasDirectSource)
+            {
+                AppendFrame(result.RemoteOutput,
+                            Frame(MessageType::ClientPacket,
+                                  ProtocolCodec::EncodePeerPacket(
+                                      PeerPacket(received.Source, std::move(received.StatelessReply),
+                                                 true, false, 0, 0, packet.DerpIngressRoute()))));
+            }
+            return;
+        }
         if (hasDirectSource && received.Accepted)
         {
             RecordDirectEndpoint(
@@ -469,6 +483,11 @@ void Client::Stop() noexcept
 bool Client::Active() const noexcept
 {
     return m_impl->Active;
+}
+
+std::optional<bool> Client::SessionHybrid(const crypto::Bytes32& peer) const
+{
+    return m_impl->Active ? m_impl->Protocol.Router().SessionHybrid(peer) : std::nullopt;
 }
 
 std::uint64_t Client::MapRevision() const noexcept

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <tailgate/crypto/Crypto.h>
+#include <tailgate/types/CapabilityVersion.h>
 
 namespace tailgate::control::base
 {
@@ -18,7 +19,7 @@ struct NoiseKeys
 class NoiseInitiator
 {
 public:
-    static constexpr std::uint16_t ProtocolVersion = 131;
+    static constexpr std::uint16_t ProtocolVersion = types::CurrentCapabilityVersion;
 
     [[nodiscard]] static tailgate::crypto::Bytes32 DefaultServerPublicKey() noexcept;
 

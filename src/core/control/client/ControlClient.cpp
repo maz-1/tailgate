@@ -389,6 +389,39 @@ public:
         return Server.Authority.empty() ? DefaultAuthority : Server.Authority;
     }
 
+    // A lightweight update can be outstanding while the map poll streams on this same H2
+    // connection. Preserve map frames rather than discarding a peer update during bootstrap.
+    bool ConsumeMapFrame(const tailgate::control::base::H2Frame& frame)
+    {
+        using namespace tailgate::control::base;
+        if (!MapResponse.Handles(frame.StreamId))
+        {
+            return false;
+        }
+        if (frame.Type == H2FrameType::Headers)
+        {
+            if (auto headers = HeaderDecoder.Decode(frame.Payload))
+            {
+                MapResponse.ReceiveHeaders(*headers);
+            }
+        }
+        else if (frame.Type == H2FrameType::Data)
+        {
+            MapResponse.ReceiveData(frame.Payload);
+            if (!frame.Payload.empty())
+            {
+                const auto size = static_cast<std::uint32_t>(frame.Payload.size());
+                Transport->Send(H2Codec::BuildWindowUpdate(0, size));
+                Transport->Send(H2Codec::BuildWindowUpdate(frame.StreamId, size));
+            }
+        }
+        if ((frame.Flags & H2EndOrAckFlag) != 0)
+        {
+            MapResponse.Finish();
+        }
+        return true;
+    }
+
     std::vector<std::uint8_t> Request(std::uint32_t streamId,
                                       const std::string& path,
                                       const std::vector<std::uint8_t>& body,
@@ -422,9 +455,14 @@ public:
                 continue;
             }
             H2Buffer.insert(H2Buffer.end(), plaintext.begin(), plaintext.end());
+            bool finished = false;
             for (const tailgate::control::base::H2Frame& frame :
                  tailgate::control::base::H2Codec::TakeCompleteFrames(H2Buffer))
             {
+                if (ConsumeMapFrame(frame))
+                {
+                    continue;
+                }
                 if (frame.Type == tailgate::control::base::H2FrameType::Settings &&
                     (frame.Flags & H2EndOrAckFlag) == 0)
                 {
@@ -450,15 +488,23 @@ public:
                 }
                 if (frame.StreamId == streamId && (frame.Flags & H2EndOrAckFlag) != 0)
                 {
-                    if (status && *status >= 300)
+                    if (!status || *status < 200)
+                    {
+                        throw std::runtime_error("Control response ended without a final HTTP status.");
+                    }
+                    if (*status >= 300)
                     {
                         throw ControlHttpError(path,
                                                *status,
                                                std::string(response.begin(), response.end()),
                                                ControlRetryAfterSeconds(responseHeaders));
                     }
-                    return response;
+                    finished = true;
                 }
+            }
+            if (finished)
+            {
+                return response;
             }
         }
         throw std::runtime_error("Control response did not finish.");
@@ -543,31 +589,14 @@ public:
             {
                 throw std::runtime_error("Control server closed the HTTP/2 connection.");
             }
-            else if (frame.Type == tailgate::control::base::H2FrameType::Headers &&
-                     MapResponse.Handles(frame.StreamId))
+            else
             {
-                const auto headers = HeaderDecoder.Decode(frame.Payload);
-                if (headers)
-                {
-                    MapResponse.ReceiveHeaders(*headers);
-                }
+                (void)ConsumeMapFrame(frame);
             }
-            else if (frame.Type == tailgate::control::base::H2FrameType::Data &&
-                     MapResponse.Handles(frame.StreamId))
-            {
-                MapResponse.ReceiveData(frame.Payload);
-                if (!frame.Payload.empty())
-                {
-                    Transport->Send(tailgate::control::base::H2Codec::BuildWindowUpdate(
-                        0, static_cast<std::uint32_t>(frame.Payload.size())));
-                    Transport->Send(tailgate::control::base::H2Codec::BuildWindowUpdate(
-                        frame.StreamId, static_cast<std::uint32_t>(frame.Payload.size())));
-                }
-            }
-            if (MapResponse.Handles(frame.StreamId) && (frame.Flags & H2EndOrAckFlag) != 0)
-            {
-                MapResponse.Finish();
-            }
+        }
+        if (!MapResponse.Accepted())
+        {
+            return std::nullopt;
         }
         while (std::optional<std::string> json = MapResponse.TakeMap(MaximumStreamingMapSize))
         {
@@ -581,14 +610,19 @@ public:
                     "control",
                     std::format("failed to answer control ping request: {}", error.what()));
             }
-            if (std::optional<std::string> incremental = DescribeIncrementalNetworkMap(*json))
+            // An initial full map for a one-node tailnet can omit Peers entirely. Only
+            // interpret such a frame as a delta once we actually have a base snapshot.
+            if (CurrentMap)
             {
-                Log(LogLevel::Debug, "control", *incremental);
-                if (CurrentMap && NetworkMapParser::ApplyUpdate(*CurrentMap, *json))
+                if (auto incremental = DescribeIncrementalNetworkMap(*json))
                 {
-                    return CurrentMap;
+                    Log(LogLevel::Debug, "control", *incremental);
+                    if (NetworkMapParser::ApplyUpdate(*CurrentMap, *json))
+                    {
+                        return CurrentMap;
+                    }
+                    continue;
                 }
-                continue;
             }
             try
             {
@@ -720,7 +754,8 @@ RegistrationResult ControlClient::Register(const std::string& authKey,
                            ? std::string{}
                            : tailgate::control::client::MachineApprovalUrl(
                                  network.SelfAddress(), Implementation->Server.Url),
-        .Network = std::move(network)};
+        .Network = std::move(network),
+        .NetworkMapStreaming = Implementation->MapResponse.Active()};
 }
 
 RegistrationResult ControlClient::RegisterUntilAuthorized(const std::string& authKey,
@@ -813,8 +848,11 @@ RegistrationResult ControlClient::RegisterUntilAuthorized(const std::string& aut
         {
             throw std::runtime_error("Machine approval requires a network map.");
         }
-        SetPreferredDerp(registration.Network->DerpRegion());
-        registration.NetworkMapStreaming = true;
+        if (!registration.NetworkMapStreaming)
+        {
+            SetPreferredDerp(registration.Network->DerpRegion());
+            registration.NetworkMapStreaming = true;
+        }
         while (!registration.Network->SelfMachineAuthorized())
         {
             registration.Network = WaitForNetworkMap();
@@ -863,8 +901,17 @@ NetworkConfig ControlClient::RequestNetworkMap()
         }
     }
 
-    NetworkConfig config =
-        NetworkMapParser::Parse(MapStreamResponse::DecodeMap(body, MaximumStreamingMapSize));
+    const auto snapshot = MapStreamResponse::DecodeReadOnlyMap(body, MaximumStreamingMapSize);
+    if (!snapshot)
+    {
+        // Headscale 0.29 acknowledges non-streaming map requests with an empty HTTP 200;
+        // the first actual snapshot is sent only on the long-lived authenticated stream.
+        // Do not reinterpret a non-empty but malformed map as permission to retry.
+        Implementation->CurrentMap.reset();
+        SetPreferredDerp(Implementation->PreferredDerp);
+        return WaitForNetworkMap();
+    }
+    NetworkConfig config = NetworkMapParser::Parse(*snapshot);
     LogMapResponse(config, "network map received");
     Implementation->CurrentMap = config;
     return config;

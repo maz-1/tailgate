@@ -13,6 +13,7 @@
 #include <tailgate/crypto/PrefixedKey.h>
 #include <tailgate/disco/Disco.h>
 #include <tailgate/net/stun/Stun.h>
+#include <tailgate/wgengine/wireguard/Tunnel.h>
 
 namespace tailgate::wgengine::impl
 {
@@ -379,12 +380,14 @@ SessionImpl::PeerStats(const tailgate::crypto::Bytes32& peer) const noexcept
     {
         return std::nullopt;
     }
+    const auto hybrid = m_configured ? m_protocol.Router().SessionHybrid(peer) : std::nullopt;
     return tailgate::wgengine::SessionPeerStats{
         .TransmittedBytes = state->TransmittedBytes,
         .ReceivedBytes = state->ReceivedBytes,
         .HandshakeAttempts = state->HandshakeAttempts,
         .LastHandshake = state->LastHandshake,
-        .WireGuardSession = m_configured && m_protocol.Router().HasSession(peer),
+        .WireGuardSession = hybrid.has_value(),
+        .SessionHybrid = hybrid,
         .DirectEndpoint = m_connection.DirectEndpoint(peer),
     };
 }
@@ -780,13 +783,29 @@ bool SessionImpl::ProcessWireGuardPacket(
     tailgate::wgengine::wireguard::WireGuardRouter::ReceiveResult received =
         source == nullptr ? m_protocol.Router().Receive(packet, endpointSpan)
                           : m_protocol.Router().Receive(*source, packet, endpointSpan);
-    if (received.Source == tailgate::crypto::Bytes32{} && source == nullptr && directSource)
+    if (received.StatelessReply.empty() && received.Source == tailgate::crypto::Bytes32{} &&
+        source == nullptr && directSource)
     {
         if (const std::optional<tailgate::crypto::Bytes32> verifiedPeer =
                 m_connection.AcceptDirectSource(*directSource))
         {
             received = m_protocol.Router().Receive(*verifiedPeer, packet, endpointSpan);
         }
+    }
+    if (!received.StatelessReply.empty())
+    {
+        // MAC1 allowed a challenge, not a source identity or proof of reachability. The
+        // challenger must see the follow-up on the same path; never select a preferred one.
+        if (directSource)
+        {
+            (void)m_connection.TrySendProbe(*directSource, received.StatelessReply);
+        }
+        else if (source && derpConnection && *derpConnection < m_derps.size())
+        {
+            m_derps[*derpConnection].Connection->Send(
+                *source, received.StatelessReply, derp::DerpSendQueue::Priority::Control);
+        }
+        return true;
     }
     if (received.Source == tailgate::crypto::Bytes32{})
     {
@@ -826,17 +845,27 @@ bool SessionImpl::ProcessWireGuardPacket(
         {
             peer->TransmittedBytes += outbound.Payload.size();
         }
+        const auto priority = outbound.Control ? derp::DerpSendQueue::Priority::Control
+                                               : derp::DerpSendQueue::Priority::Data;
+        // Only mirror a retried hybrid handshake, not data flushed alongside the reply. A
+        // verified UDP path can pass small probes while dropping larger handshake datagrams.
+        const bool mirror =
+            outbound.Control && wireguard::WireGuardTunnel::IsHandshakeRetry(outbound.Payload);
         if (directSource)
         {
+            if (mirror && peer != nullptr)
+            {
+                SendRelay(*peer, outbound.Payload, priority);
+            }
             (void)m_connection.SendDirect(received.Source, *directSource, outbound.Payload);
         }
         else if (derpConnection && *derpConnection < m_derps.size())
         {
-            m_derps[*derpConnection].Connection->Send(
-                received.Source,
-                outbound.Payload,
-                outbound.Control ? tailgate::derp::DerpSendQueue::Priority::Control
-                                 : tailgate::derp::DerpSendQueue::Priority::Data);
+            m_derps[*derpConnection].Connection->Send(received.Source, outbound.Payload, priority);
+            if (mirror && m_connection.HasDirectPath(received.Source))
+            {
+                (void)m_connection.Send(received.Source, outbound.Payload, outbound.ExpectResponse);
+            }
         }
     }
     result.WireGuardEvents.push_back(tailgate::wgengine::SessionWireGuardEvent{

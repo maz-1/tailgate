@@ -77,7 +77,10 @@ void NodeStatus::ApplyNetwork(const types::netmap::NetworkConfig& network)
         }
         const auto previous =
             std::ranges::find(m_status.Peers, peer.Address(), &PeerStatus::Address);
-        PeerStatus status = previous == m_status.Peers.end() ? PeerStatus{} : *previous;
+        // A reused Tailscale IP does not carry the previous node key's session.
+        PeerStatus status = previous != m_status.Peers.end() && previous->Key == peer.Key()
+                                ? *previous
+                                : PeerStatus{};
         status.NodeId = peer.NodeId();
         status.Address = peer.Address();
         status.Addresses = peer.Addresses();
@@ -102,6 +105,7 @@ void NodeStatus::ApplyNetwork(const types::netmap::NetworkConfig& network)
             status.Active = false;
             status.Direct = false;
             status.Endpoint.clear();
+            status.Protocol.clear();
             status.TxBytes = 0;
             status.RxBytes = 0;
         }
@@ -151,7 +155,13 @@ void NodeStatus::UpdateStatistics(const wgengine::Session& session,
         const auto key = crypto::PrefixedKey::TryParse(peer.Key(), "nodekey:");
         const auto stats = key ? session.PeerStats(*key) : std::nullopt;
         const auto status = std::ranges::find(m_status.Peers, peer.Address(), &PeerStatus::Address);
-        if (stats && status != m_status.Peers.end() && peer.Online())
+        if (status == m_status.Peers.end() || status->Key != peer.Key())
+        {
+            continue;
+        }
+        // Control's presence flag can lag direct traffic; only the keypair determines the mode.
+        status->SetSessionProtocol(stats ? stats->SessionHybrid : std::nullopt);
+        if (stats && peer.Online())
         {
             status->Active = stats->WireGuardSession;
             status->TxBytes = stats->TransmittedBytes;

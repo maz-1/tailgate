@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,12 +23,27 @@ struct PeerStatus
     std::uint64_t RxBytes = 0;
     std::uint32_t HandshakeAttempts = 0;
     std::string LastHandshake;
+    // Empty when no authenticated keypair is available (including older status snapshots).
+    std::string Protocol{};
     std::uint64_t NodeId = 0;
     std::string DnsName;
     std::string Owner;
     std::string Key;
     std::vector<std::string> Addresses;
     std::vector<std::string> Capabilities;
+
+    static constexpr const char* HybridProtocol = "wg-v1-ts-pqh-v1";
+    void SetSessionProtocol(std::optional<bool> hybrid)
+    {
+        if (hybrid.has_value())
+        {
+            Protocol = *hybrid ? HybridProtocol : "wg-v1";
+        }
+        else
+        {
+            Protocol.clear();
+        }
+    }
 
     bool operator==(const PeerStatus&) const = default;
 };

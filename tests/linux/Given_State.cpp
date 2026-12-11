@@ -412,6 +412,29 @@ TEST(Given_State, When_SwitchingBetweenNamedProfiles_Then_IdentitiesAndSettingsA
     tailgate::linux_frontend::ResetStorageForTesting();
 }
 
+TEST(Given_State, When_SessionProtocolIsKnown_Then_LocalApiAndCacheRoundTripOnlyKnownValues)
+{
+    tailgate::linux_frontend::DaemonStatus status;
+    status.Online = true;
+    status.Peers.resize(3);
+    status.Peers[0].SetSessionProtocol(true);
+    status.Peers[1].SetSessionProtocol(false);
+
+    const auto json = tailgate::linux_frontend::EncodeDaemonStatusJson(status);
+    const auto peers = nlohmann::json::parse(json).at("Peer");
+    EXPECT_EQ(peers.at(0).at("Protocol"), "wg-v1-ts-pqh-v1");
+    EXPECT_EQ(peers.at(1).at("Protocol"), "wg-v1");
+    EXPECT_FALSE(peers.at(2).contains("Protocol")); // Also the format of older snapshots.
+    const auto restored = tailgate::linux_frontend::DecodeDaemonStatusJson(json);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->Peers, status.Peers);
+
+    status.Online = false;
+    const auto stopped =
+        nlohmann::json::parse(tailgate::linux_frontend::EncodeDaemonStatusJson(status));
+    EXPECT_FALSE(stopped.at("Peer").at(0).contains("Protocol"));
+}
+
 TEST(Given_State, When_DaemonStatusHasCertDomains_Then_JsonRoundTrips)
 {
     tailgate::linux_frontend::DaemonStatus status;

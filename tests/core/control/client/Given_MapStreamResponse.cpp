@@ -89,6 +89,15 @@ TEST_F(Given_MapStreamResponse, When_CompleteMapHasLeadingWhitespace_Then_Entire
     EXPECT_EQ(decoded, json);
 }
 
+TEST_F(Given_MapStreamResponse, When_ReadOnlyPollReturnsEmpty_Then_SnapshotRequiresStreaming)
+{
+    using tailgate::control::client::MapStreamResponse;
+    EXPECT_FALSE(MapStreamResponse::DecodeReadOnlyMap({}, 128));
+    EXPECT_EQ(MapStreamResponse::DecodeReadOnlyMap({2, 0, 0, 0, '{', '}'}, 128), "{}");
+    EXPECT_THROW((void)MapStreamResponse::DecodeReadOnlyMap({3, 0, 0, 0, '{', '}'}, 128),
+                 tailgate::control::client::InvalidMapResponse);
+}
+
 TEST_P(Given_MapStreamResponse, When_DecodingInvalidFrame_Then_ResponseIsRejected)
 {
     const auto& body = GetParam();

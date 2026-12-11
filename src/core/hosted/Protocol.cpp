@@ -613,6 +613,8 @@ ProtocolCodec::EncodeNetworkConfig(const tailgate::types::netmap::NetworkConfig&
             {"PeerApi4Port", peer.PeerApi4Port()},
             {"PeerApi6Port", peer.PeerApi6Port()},
             {"Capabilities", peer.Capabilities()},
+            {"Cap", peer.CapabilityVersion()},
+            {"DisableHybridHandshakes", peer.HybridHandshakesDisabled()},
             {"Owner", peer.Owner()},
             {"Online", peer.Online()},
             {"ExitNodeOption", peer.ExitNodeOption()},
@@ -710,6 +712,8 @@ ProtocolCodec::DecodeNetworkConfig(const std::vector<std::uint8_t>& payload)
         peer.PeerApi4Port(source.value("PeerApi4Port", 0));
         peer.PeerApi6Port(source.value("PeerApi6Port", 0));
         peer.Capabilities(source.value("Capabilities", std::vector<std::string>{}));
+        peer.CapabilityVersion(source.value("Cap", std::int64_t{0}));
+        peer.HybridHandshakesDisabled(source.value("DisableHybridHandshakes", false));
         peer.Owner(source.value("Owner", ""));
         peer.Online(source.value("Online", false));
         peer.ExitNodeOption(source.value("ExitNodeOption", false));

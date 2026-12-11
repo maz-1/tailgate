@@ -92,7 +92,10 @@ int AuthoritativeHomeRegion(const nlohmann::json& map)
             return region;
         }
     }
-    return 0;
+    // Modern control servers publish the local node's chosen relay on the Node itself.
+    const auto& self = ObjectField(map, "Node");
+    const auto region = self.find("HomeDERP");
+    return region != self.end() && region->is_number_integer() ? region->get<int>() : 0;
 }
 
 std::optional<std::string> KeyText(const nlohmann::json& value, const char* prefix)
@@ -475,12 +478,34 @@ void ApplyHostInfoMetadata(NetworkConfig& config, const nlohmann::json& node)
     }
 }
 
+// Apply to a fresh PeerConfig for a full node and to an existing one for a PeerChange.
+// In a patch, zero/nil is a no-op, but a present CapMap replaces (not merges) the map.
+void ApplyPeerHandshakeCapabilities(PeerConfig& peer, const nlohmann::json& node)
+{
+    const auto cap = node.find("Cap");
+    if (cap != node.end() && cap->is_number_integer())
+    {
+        const auto version = cap->get<std::int64_t>();
+        if (version != 0)
+        {
+            peer.CapabilityVersion(version);
+        }
+    }
+    const auto attributes = node.find("CapMap");
+    if (attributes != node.end() && attributes->is_object())
+    {
+        peer.HybridHandshakesDisabled(
+            attributes->contains("https://tailscale.com/cap/disable-hybrid-handshakes"));
+    }
+}
+
 PeerConfig Peer(const nlohmann::json& node,
                 const nlohmann::json& regions,
                 const std::vector<UserProfile>& profiles)
 {
     const auto addressTexts = StringArray(node, "Addresses");
     PeerConfig peer;
+    ApplyPeerHandshakeCapabilities(peer, node);
     peer.NodeId(NodeId(node));
     peer.Name(node.value("Name", ""));
     peer.OwnerId(node.value("User", 0ULL));
@@ -529,13 +554,21 @@ PeerConfig Peer(const nlohmann::json& node,
             }
         }
     }
-    const std::string derp = node.value("DERP", "");
-    const std::size_t colon = derp.rfind(':');
-    if (colon != std::string::npos)
+    const auto home = node.find("HomeDERP");
+    if (home != node.end() && home->is_number_integer() && home->get<int>() > 0)
     {
-        peer.DerpRegion(std::stoi(derp.substr(colon + 1)));
-        ApplyDerpMetadata(peer, regions);
+        peer.DerpRegion(home->get<int>());
     }
+    else
+    {
+        const std::string derp = node.value("DERP", "");
+        const std::size_t colon = derp.rfind(':');
+        if (colon != std::string::npos)
+        {
+            peer.DerpRegion(std::stoi(derp.substr(colon + 1)));
+        }
+    }
+    ApplyDerpMetadata(peer, regions);
     std::vector<std::string> endpoints;
     for (const std::string& endpoint : StringArray(node, "Endpoints"))
     {
@@ -735,7 +768,10 @@ NetworkConfig NetworkMapParser::Parse(const std::string& text)
                             }))
             {
                 result.DnsResolver(resolverText);
-                result.DerpRegion(peer.DerpRegion());
+                if (result.DerpRegion() == 0)
+                {
+                    result.DerpRegion(peer.DerpRegion());
+                }
                 break;
             }
         }
@@ -1016,8 +1052,8 @@ bool NetworkMapParser::ApplyUpdate(NetworkConfig& config, const std::string& tex
             {
                 peer->KeyExpiry(TimeText(patch.at("KeyExpiry")));
             }
-            // Peer attributes do not confer application grants. Effective peer capabilities
-            // are derived from the packet-filter grants below, not this node's CapMap.
+            // Node attributes affect the handshake only; they do not confer application grants.
+            ApplyPeerHandshakeCapabilities(*peer, patch);
             changed = true;
         }
     }

@@ -295,6 +295,67 @@ TEST(Given_NetworkMapParser,
     EXPECT_EQ(config.Peers()[0].Endpoints()[0], "203.0.113.7:41641");
 }
 
+TEST(Given_NetworkMapParser, When_HomeDerpIsProvided_Then_ModernNodeRegionsArePreferred)
+{
+    const auto config = tailgate::control::client::NetworkMapParser::Parse(R"({
+        "Node":{"Addresses":["100.64.0.1/32"],"HomeDERP":2},
+        "Peers":[{"ID":7,"Addresses":["100.64.0.7/32"],"HomeDERP":3,"DERP":"127.3.3.40:1"},
+                 {"ID":8,"Addresses":["100.64.0.8/32"],"DERP":"127.3.3.40:1"}],
+        "DNSConfig":{"Routes":{"example.":[{"Addr":"100.64.0.7"}]}},
+        "DERPMap":{"Regions":{
+            "1":{"Nodes":[{"HostName":"one.example.com"}]},
+            "2":{"Nodes":[{"HostName":"two.example.com"}]},
+            "3":{"Nodes":[{"HostName":"three.example.com"}]}}}
+    })");
+    EXPECT_EQ(config.DerpRegion(), 2);
+    ASSERT_EQ(config.Peers().size(), 2U);
+    EXPECT_EQ(config.Peers()[0].DerpHost(), "three.example.com");
+    EXPECT_EQ(config.Peers()[1].DerpHost(), "one.example.com");
+}
+
+TEST(Given_NetworkMapParser, When_HandshakeCapabilitiesChange_Then_NodeAndPatchSemanticsDiffer)
+{
+    using tailgate::control::client::NetworkMapParser;
+    auto config = NetworkMapParser::Parse(R"({
+        "Node":{"Addresses":["100.64.0.1/32"]},
+        "Peers":[{"ID":7,"Cap":152,"Addresses":["100.64.0.7/32"]},
+                 {"ID":8,"Cap":151,"Addresses":["100.64.0.8/32"],"Hostinfo":{"IPNVersion":"1.106.4"}},
+                 {"ID":9,"Cap":153,"Addresses":["100.64.0.9/32"],
+                  "CapMap":{"https://tailscale.com/cap/disable-hybrid-handshakes":[]}}],
+        "DERPMap":{"Regions":{"1":{"Nodes":[{"HostName":"derp.example.com"}]}}}
+    })");
+    ASSERT_EQ(config.Peers().size(), 3U);
+    EXPECT_TRUE(config.Peers()[0].UsesHybridHandshake());
+    EXPECT_FALSE(config.Peers()[1].UsesHybridHandshake());
+    EXPECT_FALSE(config.Peers()[2].UsesHybridHandshake());
+    EXPECT_TRUE(config.Peers()[2].Capabilities().empty()); // Node attributes are not ACL grants.
+
+    const auto patch = [&](const std::string& fields)
+    {
+        return NetworkMapParser::ApplyUpdate(config, R"({"PeersChangedPatch":[{"NodeID":7,)" +
+                                                      fields + "}]}");
+    };
+    ASSERT_TRUE(patch(R"("Endpoints":[])"));
+    EXPECT_TRUE(config.Peers()[0].UsesHybridHandshake());
+    ASSERT_TRUE(patch(R"("CapMap":{"https://tailscale.com/cap/disable-hybrid-handshakes":null})"));
+    EXPECT_FALSE(config.Peers()[0].UsesHybridHandshake());
+    ASSERT_TRUE(patch(R"("Cap":0,"CapMap":null)"));
+    EXPECT_EQ(config.Peers()[0].CapabilityVersion(), 152);
+    EXPECT_TRUE(config.Peers()[0].HybridHandshakesDisabled());
+    ASSERT_TRUE(patch(R"("Cap":null,"CapMap":{})"));
+    EXPECT_TRUE(config.Peers()[0].UsesHybridHandshake());
+    ASSERT_TRUE(patch(R"("Cap":151)"));
+    EXPECT_FALSE(config.Peers()[0].UsesHybridHandshake());
+    ASSERT_TRUE(patch(R"("Cap":153,"CapMap":{"https://tailscale.com/cap/disable-hybrid-handshakes":[]})"));
+    ASSERT_TRUE(patch(R"("CapMap":{"unrelated":[]})"));
+    EXPECT_TRUE(config.Peers()[0].UsesHybridHandshake()); // Replace, do not merge.
+
+    ASSERT_TRUE(NetworkMapParser::ApplyUpdate(config, R"({"PeersChanged":[{"ID":7}]})"));
+    EXPECT_EQ(config.Peers()[0].CapabilityVersion(), 0);
+    EXPECT_FALSE(config.Peers()[0].HybridHandshakesDisabled());
+    EXPECT_FALSE(config.Peers()[0].UsesHybridHandshake());
+}
+
 TEST(Given_NetworkMapParser,
      When_IncrementalPeerRemovalAndApplyingNetworkMapUpdate_Then_PeerIsRemoved)
 {

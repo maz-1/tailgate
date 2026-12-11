@@ -47,6 +47,8 @@ public:
         tailgate::types::nettype::PacketBuffer Plaintext;
         std::vector<std::uint8_t> Reply;
         bool SessionEstablished;
+        // Cookie traffic is handled, but proves neither node identity nor ownership of a path.
+        bool Authenticated = true;
     };
 
     explicit WireGuardTunnel(const Key& privateKey);
@@ -61,6 +63,14 @@ public:
                    std::uint16_t keepalive = 10,
                    bool initiateAutomatically = false);
     void ActivatePeer(PeerId peer);
+    // Revocation immediately erases transport and handshake state but reserves the identity slot.
+    // A re-added peer must establish fresh keys. Unlike ActivatePeer, this also controls ingress.
+    void SetPeerAllowed(PeerId peer, bool allowed);
+    // Changes the mode required for future handshakes, not established transport keys.
+    void SetHybridHandshake(PeerId peer, bool hybrid);
+    // The protocol of the currently usable sending keypair; empty before confirmation or after
+    // expiry.
+    [[nodiscard]] std::optional<bool> SessionHybrid(PeerId peer) const;
     // Marks the peer for a new handshake. UpdateTimers still applies the usual REKEY_TIMEOUT
     // pacing, so forcing this on every rejected packet cannot cause a handshake storm.
     void RequestHandshake(PeerId peer) noexcept;
@@ -69,6 +79,8 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> CreateHandshake(PeerId peer);
     // Checks framing only. ProcessPacket must still authenticate the message.
     [[nodiscard]] static bool IsPacket(std::span<const std::uint8_t> packet) noexcept;
+    // Unauthenticated framing hint for path selection, never a peer identity or mode signal.
+    [[nodiscard]] static bool IsHandshakeRetry(std::span<const std::uint8_t> packet) noexcept;
     [[nodiscard]] std::optional<ReceivedPacket>
     ProcessPacket(PeerId peer, std::span<const std::uint8_t> packet);
     [[nodiscard]] std::optional<ReceivedPacket>

@@ -110,6 +110,7 @@ struct StatusOptions
 {
     bool Json = false;
     bool Active = false;
+    bool Verbose = false;
 };
 
 struct PingOptions

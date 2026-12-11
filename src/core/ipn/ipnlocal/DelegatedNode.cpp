@@ -16,6 +16,8 @@ namespace
 // The standard disco envelope starts with the six-byte magic followed by the sender key.
 constexpr std::size_t DiscoMagicSize = 6;
 constexpr std::size_t DiscoSenderSize = crypto::Bytes32{}.size();
+constexpr std::uint8_t WireGuardInitiation = 1;
+constexpr std::uint8_t WireGuardCookie = 3;
 
 } // namespace
 
@@ -135,16 +137,40 @@ void DelegatedNode::HandleOutbound(const hosted::PeerPacket& packet)
         return;
     }
     peer->TxBytes += packet.Payload().size();
-    if (m_udp.HasDirectPath(peer->PublicKey))
+    if (packet.Control() && !packet.Payload().empty() && packet.Payload()[0] == WireGuardCookie &&
+        wgengine::wireguard::WireGuardTunnel::IsPacket(packet.Payload()))
     {
-        (void)m_udp.Send(peer->PublicKey, packet.Payload(), true);
+        // The hosted client cannot bind a cookie to an anonymous UDP source. A challenge here
+        // is for a known DERP identity; honor the opaque ingress token, never a supplied address.
+        if (const auto& ingress = packet.DerpIngressRoute())
+        {
+            if (auto* route = m_derps.ForRoute(*ingress))
+            {
+                route->Send(peer->PublicKey, packet.Payload(), Priority::Control);
+            }
+        }
+        else // Older hosted peers do not echo the ingress token.
+        {
+            m_derps.ForRegion(peer->Config.DerpRegion())
+                .Send(peer->PublicKey, packet.Payload(), Priority::Control);
+        }
+        return;
     }
-    else
+    const bool direct = m_udp.HasDirectPath(peer->PublicKey);
+    // Hosted clients send opaque WireGuard frames. The retry bit is only a routing hint;
+    // send the relay copy even if the direct socket believes its write succeeded.
+    const bool mirror = packet.Control() &&
+                        wgengine::wireguard::WireGuardTunnel::IsHandshakeRetry(packet.Payload());
+    if (!direct || mirror)
     {
         m_derps.ForRegion(peer->Config.DerpRegion())
             .Send(peer->PublicKey,
                   packet.Payload(),
                   packet.Control() ? Priority::Control : Priority::Data);
+    }
+    if (direct)
+    {
+        (void)m_udp.Send(peer->PublicKey, packet.Payload(), true);
     }
 }
 
@@ -239,7 +265,18 @@ wgengine::SessionWaitResult DelegatedNode::Wait(std::size_t maximumEvents,
         }
         else
         {
-            Deliver(peer->PublicKey, packet.Payload, false, std::nullopt, std::nullopt);
+            std::optional<hosted::DerpRoute> ingress;
+            if (!packet.Payload.empty() && packet.Payload[0] == WireGuardInitiation &&
+                wgengine::wireguard::WireGuardTunnel::IsPacket(packet.Payload))
+            {
+                const auto& derps = m_derps.Entries();
+                const auto route = std::ranges::find(derps, received.Connection, &DerpRuntime::Connection);
+                if (route != derps.end())
+                {
+                    ingress = route->Route;
+                }
+            }
+            Deliver(peer->PublicKey, packet.Payload, false, std::nullopt, ingress);
         }
     }
     if (result.MaintenanceDue)

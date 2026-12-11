@@ -5,6 +5,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -15,8 +17,10 @@
 #include <tailgate/net/Ipv4Address.h>
 #include <tailgate/net/packet/Ipv4.h>
 #include <tailgate/types/nettype/UdpSocket.h>
+#include <tailgate/wgengine/PeerProtocol.h>
 #include <tailgate/wgengine/Session.h>
 #include <tailgate/wgengine/magicsock/Connection.h>
+#include <tailgate/wgengine/wireguard/Tunnel.h>
 
 #include "fakes/derp/FakeConnection.h"
 #include "fakes/di/FakeNetworkBindings.h"
@@ -514,6 +518,121 @@ TEST(Given_WgengineSession,
     ASSERT_FALSE(socketFactory->States.front()->Sent.empty());
     EXPECT_EQ(socketFactory->States.front()->Sent.front().Destination, lanEndpoint);
 }
+
+// Exercise both ingress routes with actual handshake messages. The response must keep its
+// ingress route and only the retry case gets the second copy, even on an already trusted path.
+class Given_HybridReplyRouting : public testing::TestWithParam<std::tuple<bool, bool, bool>>
+{
+};
+
+TEST_P(Given_HybridReplyRouting, When_HybridInitiationArrives_Then_OnlyRetryReplyUsesBothPaths)
+{
+    using namespace tailgate;
+    using Tunnel = wgengine::wireguard::WireGuardTunnel;
+    const auto [viaDerp, retry, underLoad] = GetParam();
+    crypto::Bytes32 ownPrivate{}, remotePrivate{};
+    ownPrivate[1] = 41;
+    remotePrivate[1] = 42;
+    const auto ownKey = crypto::X25519PublicFromPrivate(ownPrivate);
+    const auto remoteKey = crypto::X25519PublicFromPrivate(remotePrivate);
+    Tunnel remote(remotePrivate);
+    const auto id = remote.AddPeer(ownKey);
+    remote.SetHybridHandshake(id, true);
+    auto initiation = remote.CreateHandshake(id);
+    if (retry)
+    {
+        initiation = remote.CreateHandshake(id); // the first initiation was lost
+    }
+    ASSERT_EQ(Tunnel::IsHandshakeRetry(initiation), retry);
+
+    di::Injector injector;
+    tests::fakes::InstallFakeNetworkBindings(injector);
+    auto& session = injector.create<wgengine::Session&>();
+    auto& udp = injector.create<wgengine::magicsock::Connection&>();
+    ASSERT_TRUE(udp.Open({.BindEndpoint = {},
+                          .NetworkInterface = std::nullopt,
+                          .ReadinessToken = MagicsockToken}));
+    auto& factory = dynamic_cast<FakeUdpSocketFactory&>(
+        injector.create<types::nettype::UdpSocketFactory&>());
+    ASSERT_EQ(factory.States.size(), 1U);
+    auto& socket = *factory.States.front();
+    auto home = std::make_unique<FakeConnection>(PlatformToken, derp::DerpClient::Packet{});
+    auto& homeState = *home;
+    (void)session.AddDerpConnection(1, std::move(home));
+    auto ingress = std::make_unique<FakeConnection>(
+        DerpToken, derp::DerpClient::Packet{.Source = remoteKey, .Payload = initiation});
+    auto& ingressState = *ingress;
+    (void)session.AddDerpConnection(2, std::move(ingress));
+    const auto& relayState = viaDerp ? ingressState : homeState;
+    types::netmap::PeerConfig peer;
+    peer.Key("nodekey:" + crypto::BytesToHex(remoteKey.data(), remoteKey.size()));
+    peer.CapabilityVersion(152);
+    peer.DerpRegion(1);
+    session.Configure({.NodePrivateKey = ownPrivate,
+                       .NodePublicKey = ownKey,
+                       .DiscoPrivateKey = {},
+                       .AdvertisedEndpoint = {},
+                       .HomeDerpRegion = 1,
+                       .Peers = {peer},
+                       .ExitNode = {}});
+    auto& protocol = injector.create<wgengine::PeerProtocol&>();
+    protocol.Router().SetUnderLoad(underLoad);
+    const net::Endpoint endpoint(net::Ipv4Address::FromOctets(192, 0, 2, 9), 41641);
+    // For direct cookies this is a fresh endpoint, which must not be marked trusted; for
+    // DERP cookies a competing trusted UDP route must not steal the response.
+    if (!underLoad || viaDerp)
+    {
+        ASSERT_TRUE(udp.MarkDirect(remoteKey, endpoint));
+    }
+    if (!viaDerp)
+    {
+        socket.Incoming.push_back({.Result = types::nettype::SocketIoResult::Complete,
+                                    .Datagram = {.Source = endpoint, .Payload = initiation}});
+    }
+    auto& events = dynamic_cast<FakeEventLoop&>(injector.create<base::EventLoop&>());
+    events.Next.Events.push_back({.Token = viaDerp ? DerpToken : MagicsockToken,
+                                  .Readiness = base::EventReadiness::Readable});
+    const auto result = session.Wait(MaximumEvents, MaximumPackets, MaximumPacketSize);
+    EXPECT_TRUE((viaDerp ? homeState : ingressState).Sent.empty());
+    if (underLoad)
+    {
+        EXPECT_TRUE(result.WireGuardEvents.empty());
+        EXPECT_TRUE(result.PathEvents.empty());
+        EXPECT_FALSE(protocol.Router().SessionHybrid(remoteKey).has_value());
+        EXPECT_EQ(udp.HasDirectPath(remoteKey), viaDerp);
+        ASSERT_EQ(socket.Sent.size(), viaDerp ? 0U : 1U);
+        ASSERT_EQ(relayState.Sent.size(), viaDerp ? 1U : 0U);
+        if (viaDerp)
+        {
+            EXPECT_EQ(relayState.Sent.front().Destination, remoteKey);
+        }
+        else
+        {
+            EXPECT_EQ(socket.Sent.front().Destination, endpoint);
+        }
+        const auto& cookie = viaDerp ? relayState.Sent.front().Payload : socket.Sent.front().Payload;
+        ASSERT_EQ(cookie.size(), 64U);
+        ASSERT_EQ(cookie[0], 3U);
+        const auto consumed = remote.ProcessPacket(id, cookie);
+        ASSERT_TRUE(consumed);
+        EXPECT_FALSE(consumed->Authenticated);
+        return;
+    }
+    ASSERT_EQ(result.WireGuardEvents.size(), 1U);
+    ASSERT_TRUE(result.WireGuardEvents.front().SessionEstablished);
+    ASSERT_EQ(socket.Sent.size(), (!viaDerp || retry) ? 1U : 0U);
+    ASSERT_EQ(relayState.Sent.size(), (viaDerp || retry) ? 1U : 0U);
+    const auto& response = viaDerp ? relayState.Sent.front().Payload : socket.Sent.front().Payload;
+    if (retry)
+    {
+        EXPECT_EQ(relayState.Sent.front().Payload, socket.Sent.front().Payload);
+    }
+    EXPECT_EQ(Tunnel::IsHandshakeRetry(response), retry);
+    ASSERT_TRUE(remote.ProcessPacket(id, response).has_value());
+}
+
+INSTANTIATE_TEST_SUITE_P(DirectAndDerp, Given_HybridReplyRouting,
+                         testing::Combine(testing::Bool(), testing::Bool(), testing::Bool()));
 
 TEST(Given_WgengineSession,
      When_RejectedTransportDataArrivesOverDerpWithoutSession_Then_DispatchesRecoveryHandshake)

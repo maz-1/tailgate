@@ -73,6 +73,8 @@ struct SessionPeerStats
     std::uint32_t HandshakeAttempts = 0;
     std::optional<base::TimeProvider::TimePoint> LastHandshake;
     bool WireGuardSession = false;
+    // Mode of the current session keypair, not the next handshake's configuration.
+    std::optional<bool> SessionHybrid{};
     std::optional<tailgate::net::Endpoint> DirectEndpoint;
 };
 

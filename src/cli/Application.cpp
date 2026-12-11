@@ -75,6 +75,10 @@ void PrintStatusJson(const Status& status, bool activeOnly)
             {"HandshakeAttempts", peer.HandshakeAttempts},
             {"LastHandshake", peer.LastHandshake},
         });
+        if (status.Online && !peer.Protocol.empty())
+        {
+            peers.back()["Protocol"] = peer.Protocol;
+        }
     }
     nlohmann::json selfIps = nlohmann::json::array();
     for (const std::string& addr : status.Addresses)
@@ -188,7 +192,12 @@ void PrintStatus(const Status& status, const cli::StatusOptions& options)
     {
         if (!options.Active || peer.Active)
         {
-            row(peer.Address, peer.Hostname, peer.OperatingSystem, PeerDetail(peer));
+            std::string detail = PeerDetail(peer);
+            if (options.Verbose && peer.Protocol == PeerStatus::HybridProtocol)
+            {
+                detail += "; hybrid-pq";
+            }
+            row(peer.Address, peer.Hostname, peer.OperatingSystem, detail);
         }
     }
 }

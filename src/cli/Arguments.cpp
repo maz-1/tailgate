@@ -548,6 +548,7 @@ void Configure(CLI::App& app, Arguments& result, ParserScratch& scratch)
     CLI::App* status = app.add_subcommand("status", "Show tailnet status");
     status->add_flag("--json", result.Status.Json, "Output JSON");
     status->add_flag("--active", result.Status.Active, "Show only active peers");
+    status->add_flag("--verbose", result.Status.Verbose, "Show additional session details");
     status->callback(
         [&result]()
         {

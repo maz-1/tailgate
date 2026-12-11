@@ -3,10 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <tailgate/crypto/PrefixedKey.h>
 #include <tailgate/ipn/ipnlocal/HostedNode.h>
 #include <tailgate/ipn/ipnlocal/NodeError.h>
 #include <tailgate/net/dns/Dns.h>
 #include <tailgate/net/packet/Ipv4.h>
+#include <tailgate/wgengine/wireguard/Tunnel.h>
 
 #include "fakes/di/FakeNetworkBindings.h"
 #include "fakes/ipn/ipnlocal/FakeLocalServices.h"
@@ -86,6 +88,53 @@ protected:
         std::make_shared<tests::fakes::FakeTcpSocketState>();
     std::unique_ptr<ipn::ipnlocal::HostedNode> Subject;
 };
+
+TEST_F(Given_HostedNode, When_HybridSessionIsConfirmed_Then_StatusReportsKeypairNotNetmap)
+{
+    const auto privateKey = crypto::GeneratePrivateKey();
+    const auto publicKey = crypto::X25519PublicFromPrivate(privateKey);
+    types::netmap::PeerConfig peer;
+    peer.Key("nodekey:" + crypto::BytesToHex(publicKey.data(), publicKey.size()));
+    peer.Name("peer.example.ts.net");
+    peer.Address("100.64.0.2");
+    peer.Online(true);
+    peer.CapabilityVersion(152);
+    Network.Peers({peer});
+    Subject->UpdateNetwork(Network);
+    Status status;
+    Subject->UpdateStatus(status);
+    ASSERT_EQ(status.Peers.size(), 1U);
+    EXPECT_TRUE(status.Peers.front().Protocol.empty());
+
+    auto& client = Injector.create<hosted::Client&>();
+    const auto receive = [&](const std::vector<std::uint8_t>& payload)
+    {
+        return client.Process(hosted::Frame(
+            hosted::MessageType::ServerPacket,
+            hosted::ProtocolCodec::EncodePeerPacket(hosted::PeerPacket(publicKey, payload))));
+    };
+    wgengine::wireguard::WireGuardTunnel remote(privateKey);
+    const auto local = crypto::PrefixedKey::TryParse(Network.SelfKey(), "nodekey:");
+    ASSERT_TRUE(local);
+    const auto remotePeer = remote.AddPeer(*local);
+    remote.SetHybridHandshake(remotePeer, true);
+    hosted::Decoder decoder;
+    decoder.Feed(receive(remote.CreateHandshake(remotePeer)).RemoteOutput);
+    const auto response = decoder.Next();
+    ASSERT_TRUE(response);
+    const auto confirmation = remote.ProcessPacket(
+        remotePeer, hosted::ProtocolCodec::DecodePeerPacket(response->Payload()).Payload());
+    ASSERT_TRUE(confirmation);
+    (void)receive(confirmation->Reply);
+
+    // Netmap requests classic on the NEXT handshake, but the live keypair is still hybrid.
+    peer.HybridHandshakesDisabled(true);
+    Network.Peers({peer});
+    Subject->UpdateNetwork(Network);
+    Subject->UpdateStatus(status);
+    EXPECT_EQ(status.Peers.front().Protocol, "wg-v1-ts-pqh-v1");
+    EXPECT_TRUE(status.Peers.front().Active);
+}
 
 TEST_F(Given_HostedNode, When_RelayConfirmsDataPath_Then_BackendBecomesReady)
 {

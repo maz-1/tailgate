@@ -33,6 +33,7 @@ TEST_F(Given_NodeStatus, When_PeerGoesOffline_Then_StaleTransportStateIsCleared)
     State.Peers.front().Direct = true;
     State.Peers.front().Active = true;
     State.Peers.front().Endpoint = "192.0.2.2:41641";
+    State.Peers.front().SetSessionProtocol(true);
     State.Peers.front().TxBytes = 100;
     Peer.Online(false);
     Network.Peers({Peer});
@@ -42,6 +43,7 @@ TEST_F(Given_NodeStatus, When_PeerGoesOffline_Then_StaleTransportStateIsCleared)
     EXPECT_FALSE(State.Peers.front().Direct);
     EXPECT_FALSE(State.Peers.front().Active);
     EXPECT_TRUE(State.Peers.front().Endpoint.empty());
+    EXPECT_TRUE(State.Peers.front().Protocol.empty());
     EXPECT_EQ(State.Peers.front().TxBytes, 0U);
 }
 
@@ -57,6 +59,20 @@ TEST_F(Given_NodeStatus, When_PeerMetadataChanges_Then_CurrentPathStatisticsRema
     EXPECT_TRUE(State.Peers.front().Direct);
     EXPECT_EQ(State.Peers.front().TxBytes, 100U);
     EXPECT_EQ(State.Peers.front().Hostname, "renamed");
+}
+
+TEST_F(Given_NodeStatus, When_NodeKeyChangesAtSameAddress_Then_NoPreviousSessionIsReported)
+{
+    State.Peers.front().SetSessionProtocol(true);
+    State.Peers.front().Active = true;
+    Subject.ApplyNetwork(Network);
+    EXPECT_EQ(State.Peers.front().Protocol, "wg-v1-ts-pqh-v1");
+
+    Peer.Key("nodekey:" + std::string(64, '2'));
+    Network.Peers({Peer});
+    Subject.ApplyNetwork(Network);
+    EXPECT_TRUE(State.Peers.front().Protocol.empty());
+    EXPECT_FALSE(State.Peers.front().Active);
 }
 
 TEST_F(Given_NodeStatus, When_PeerIsRemoved_Then_OnlyThatStatusIsRemoved)

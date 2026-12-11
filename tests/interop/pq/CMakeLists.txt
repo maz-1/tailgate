@@ -1,0 +1,3 @@
+# Protocol-level WSL/Linux interoperability helper, intentionally opt-in.
+tailgate_add_executable(tailgate_pq_interop_peer EXCLUDE_FROM_ALL TailgatePeer.cpp)
+target_link_libraries(tailgate_pq_interop_peer PRIVATE tailgate_core_wgengine_wireguard)

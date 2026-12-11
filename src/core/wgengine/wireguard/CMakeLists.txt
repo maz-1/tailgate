@@ -12,6 +12,7 @@ target_link_libraries(
         tailgate_core_crypto
         tailgate_core_net_dns
         tailgate_core_types_netmap
+        tailgate_core_types_nettype
     PRIVATE
         sodium
         tailgate_core_base

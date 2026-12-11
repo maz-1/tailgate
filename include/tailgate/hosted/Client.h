@@ -85,6 +85,7 @@ public:
     void Stop() noexcept;
 
     [[nodiscard]] bool Active() const noexcept;
+    [[nodiscard]] std::optional<bool> SessionHybrid(const crypto::Bytes32& peer) const;
     [[nodiscard]] std::uint64_t MapRevision() const noexcept;
     [[nodiscard]] const tailgate::types::netmap::NetworkConfig& Network() const;
     [[nodiscard]] tailgate::disco::Disco& Disco();

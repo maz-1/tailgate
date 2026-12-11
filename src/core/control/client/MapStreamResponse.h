@@ -30,7 +30,13 @@ public:
     [[nodiscard]] static std::string DecodeMap(const std::vector<std::uint8_t>& body,
                                                std::size_t maximumSize);
 
+    // Non-streaming /map may acknowledge the request without providing a snapshot.
+    [[nodiscard]] static std::optional<std::string>
+    DecodeReadOnlyMap(const std::vector<std::uint8_t>& body, std::size_t maximumSize);
+
     void Start(std::uint32_t streamId) noexcept;
+    [[nodiscard]] bool Active() const noexcept { return m_streamId != 0; }
+    [[nodiscard]] bool Accepted() const noexcept { return m_status == 200; }
     [[nodiscard]] bool Handles(std::uint32_t streamId) const noexcept;
     void ReceiveHeaders(const tailgate::control::base::H2Headers& headers);
     void ReceiveData(const std::vector<std::uint8_t>& data);

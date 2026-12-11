@@ -514,6 +514,8 @@ TEST(Given_RelayProtocol, When_RelayNetworkMapAndRoundTripping_Then_SelfIdentity
     peer.NodeId(101);
     peer.OwnerId(7);
     peer.Owner("Tagged Devices");
+    peer.CapabilityVersion(152);
+    peer.HybridHandshakesDisabled(true);
     source.Peers({peer});
 
     const std::vector<std::uint8_t> encoded =
@@ -529,6 +531,21 @@ TEST(Given_RelayProtocol, When_RelayNetworkMapAndRoundTripping_Then_SelfIdentity
     EXPECT_EQ(decoded.UserProfiles().front().DisplayName, "Tagged Devices");
     EXPECT_EQ(decoded.Peers().front().OwnerId(), 7U);
     EXPECT_EQ(decoded.Peers().front().Owner(), "Tagged Devices");
+    EXPECT_EQ(decoded.Peers().front().CapabilityVersion(), 152);
+    EXPECT_TRUE(decoded.Peers().front().HybridHandshakesDisabled());
+    EXPECT_FALSE(decoded.Peers().front().UsesHybridHandshake());
+}
+
+TEST(Given_RelayProtocol, When_OlderRelayOmitsHandshakeCapabilities_Then_PeerIsClassical)
+{
+    const std::string json = R"({"SelfNodeId":42,"SelfKey":"nodekey:0102","SelfAddress":"100.64.0.42",
+        "SelfName":"watch.example.ts.net","Domain":"example.ts.net","Peers":[{"NodeId":7}]})";
+    const auto config = tailgate::hosted::ProtocolCodec::DecodeNetworkConfig(
+        std::vector<std::uint8_t>(json.begin(), json.end()));
+    ASSERT_EQ(config.Peers().size(), 1U);
+    EXPECT_EQ(config.Peers()[0].CapabilityVersion(), 0);
+    EXPECT_FALSE(config.Peers()[0].HybridHandshakesDisabled());
+    EXPECT_FALSE(config.Peers()[0].UsesHybridHandshake());
 }
 
 TEST(Given_RelayProtocol, When_LargeRelayNetworkMapAndRoundTripping_Then_ItIsNotTruncated)

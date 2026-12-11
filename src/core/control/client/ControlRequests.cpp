@@ -9,6 +9,7 @@
 
 #include <tailgate/base/Strings.h>
 #include <tailgate/control/base/ControlServerUrl.h>
+#include <tailgate/types/CapabilityVersion.h>
 
 namespace tailgate::control::client
 {
@@ -235,7 +236,7 @@ const std::string& HostInfo::NetInfoFirewallMode() const noexcept
 namespace
 {
 
-constexpr int ControlCapabilityVersion = 141;
+using tailgate::types::CurrentCapabilityVersion;
 
 nlohmann::json EncodeHost(const HostInfo& host, int preferredDerp)
 {
@@ -325,7 +326,7 @@ nlohmann::json EncodeMapRequest(const std::string& nodeKey,
                                 std::string_view compress)
 {
     nlohmann::json request = {
-        {"Version", ControlCapabilityVersion},
+        {"Version", CurrentCapabilityVersion},
         {"NodeKey", nodeKey},
         {"DiscoKey", discoKey},
         {"Hostinfo", EncodeHost(host, preferredDerp)},
@@ -380,7 +381,7 @@ std::vector<std::uint8_t> ControlRequest::BuildRegister(const std::string& nodeK
                                                         const HostInfo& host)
 {
     nlohmann::json request = {
-        {"Version", ControlCapabilityVersion},
+        {"Version", CurrentCapabilityVersion},
         {"NodeKey", nodeKey},
         {"Hostinfo", EncodeHost(host, 0)},
     };
@@ -581,7 +582,7 @@ std::vector<std::uint8_t> ControlRequest::BuildLogout(const std::string& nodeKey
                                                       const HostInfo& host)
 {
     return Encode({
-        {"Version", ControlCapabilityVersion},
+        {"Version", CurrentCapabilityVersion},
         {"NodeKey", nodeKey},
         {"Expiry", "1970-01-01T00:02:03Z"},
         {"Hostinfo", EncodeHost(host, 0)},
@@ -632,7 +633,7 @@ std::vector<std::uint8_t> ControlRequest::BuildSetDns(const std::string& nodeKey
                                                       const std::string& name,
                                                       const std::string& value)
 {
-    return Encode({{"Version", ControlCapabilityVersion},
+    return Encode({{"Version", CurrentCapabilityVersion},
                    {"NodeKey", nodeKey},
                    {"Name", name},
                    {"Type", "TXT"},

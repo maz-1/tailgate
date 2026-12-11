@@ -688,6 +688,31 @@ TEST_F(Given_HostedClient,
     EXPECT_EQ(response->Type(), hosted::MessageType::ClientPacket);
 }
 
+TEST_F(Given_HostedClient, When_DerpInitiationNeedsCookie_Then_ChallengeKeepsIngressWithoutEndpointProof)
+{
+    m_clientProtocol.Router().SetUnderLoad(true);
+    const auto initiation = m_peer.CreateHandshake(m_peerId);
+    const hosted::DerpRoute ingress(321, 2);
+    const hosted::PeerPacket incoming(m_peerPublic, initiation, false, false, 0, 0, ingress);
+    const auto reply = m_client.Process(hosted::Frame(
+        hosted::MessageType::ServerPacket, hosted::ProtocolCodec::EncodePeerPacket(incoming)));
+    hosted::Decoder decoder;
+    decoder.Feed(reply.RemoteOutput);
+    const auto frame = decoder.Next();
+    ASSERT_TRUE(frame);
+    ASSERT_EQ(frame->Type(), hosted::MessageType::ClientPacket);
+    EXPECT_FALSE(decoder.Next()); // in particular no PeerEndpoint announcement
+    const auto packet = hosted::ProtocolCodec::DecodePeerPacket(frame->Payload());
+    EXPECT_EQ(packet.Peer(), m_peerPublic);
+    EXPECT_EQ(packet.DerpIngressRoute(), ingress);
+    EXPECT_EQ(packet.EndpointPort(), 0);
+    EXPECT_TRUE(packet.Control());
+    ASSERT_EQ(packet.Payload().size(), 64U);
+    const auto cookie = m_peer.ProcessPacket(m_peerId, packet.Payload());
+    ASSERT_TRUE(cookie);
+    EXPECT_FALSE(cookie->Authenticated);
+}
+
 TEST_F(Given_HostedClient, When_HostSendsIpv6ToNode_Then_CoreResolvesPeerWithoutExplicitHint)
 {
     ASSERT_NO_FATAL_FAILURE(Establish());

@@ -56,6 +56,14 @@ TEST(Given_Arguments, When_ParsingStatusJson_Then_StatusOptionsAreTyped)
     EXPECT_TRUE(arguments.Status.Json);
 }
 
+TEST(Given_Arguments, When_ParsingVerboseStatus_Then_StatusVerbosityIsIndependentOfLogs)
+{
+    const auto arguments = tailgate::cli::Arguments::Parse({"--verbose=2", "status", "--verbose"});
+    EXPECT_TRUE(arguments.Status.Verbose);
+    EXPECT_EQ(arguments.Global.Verbosity, 2);
+    EXPECT_FALSE(tailgate::cli::Arguments::Parse({"status"}).Status.Verbose);
+}
+
 TEST(Given_Arguments, When_VerbosityIsNotSet_Then_DefaultIsZero)
 {
     const auto arguments = tailgate::cli::Arguments::Parse({"status"});

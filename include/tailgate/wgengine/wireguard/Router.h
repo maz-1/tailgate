@@ -37,6 +37,9 @@ public:
         tailgate::types::nettype::PacketBuffer Plaintext;
         bool SessionEstablished = false;
         bool Accepted = false;
+        // A cookie challenge is not an authenticated handshake. Reply only on the exact
+        // ingress: the source UDP endpoint or the known peer's incoming DERP connection.
+        std::vector<std::uint8_t> StatelessReply{};
     };
 
     // `datapathWorkers` runs AEAD batches on a worker pool; 0 (the default) stays inline.
@@ -52,6 +55,8 @@ public:
 
     void UpdatePeers(const std::vector<tailgate::types::netmap::PeerConfig>& peers,
                      std::string exitNode = {});
+    // Request cookie challenges independently of the tunnel's automatic load detection.
+    void SetUnderLoad(bool underLoad) noexcept;
     [[nodiscard]] std::vector<TransportPacket> Send(std::span<const std::uint8_t> plaintext);
     // Reuses `outbound` so steady-state sends do not allocate a vector per packet.
     void Send(std::span<const std::uint8_t> plaintext, std::vector<TransportPacket>& outbound);
@@ -72,6 +77,8 @@ public:
                                         std::span<const std::uint8_t> sourceEndpoint);
     [[nodiscard]] std::vector<TransportPacket> UpdateTimers();
     [[nodiscard]] bool HasSession(const tailgate::crypto::Bytes32& peer) const;
+    // Mode of the currently usable sending keypair, not the configured mode of the next handshake.
+    [[nodiscard]] std::optional<bool> SessionHybrid(const tailgate::crypto::Bytes32& peer) const;
 
 private:
     class Impl;

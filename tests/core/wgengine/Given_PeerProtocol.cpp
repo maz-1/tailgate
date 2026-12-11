@@ -102,7 +102,10 @@ TEST_F(Given_PeerProtocol, When_HostedPathStops_Then_NativePathUsesEstablishedSe
     (void)session.AddDerpConnection(1, std::move(derp));
     const auto plaintext = Plaintext(false);
 
-    m_injector.create<hosted::Client&>().Stop();
+    auto& client = m_injector.create<hosted::Client&>();
+    EXPECT_EQ(client.SessionHybrid(m_peerPublic), std::optional<bool>{false});
+    client.Stop();
+    EXPECT_FALSE(client.SessionHybrid(m_peerPublic).has_value());
     session.SendPacketTo(m_peerPublic, plaintext);
     ASSERT_EQ(transport.Sent.size(), 1U);
     const auto received = m_peer->ProcessPacket(m_peerId, transport.Sent.front().Payload);
@@ -110,7 +113,9 @@ TEST_F(Given_PeerProtocol, When_HostedPathStops_Then_NativePathUsesEstablishedSe
 
     EXPECT_EQ(received->Plaintext, plaintext);
     EXPECT_TRUE(received->Reply.empty());
+    ASSERT_TRUE(session.PeerStats(m_peerPublic));
     EXPECT_TRUE(session.PeerStats(m_peerPublic)->WireGuardSession);
+    EXPECT_EQ(session.PeerStats(m_peerPublic)->SessionHybrid, std::optional<bool>{false});
 }
 
 TEST_F(Given_PeerProtocol, When_PacketIsReplayedOnNativePath_Then_SharedReplayWindowRejectsIt)

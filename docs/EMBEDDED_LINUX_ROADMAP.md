@@ -19,7 +19,7 @@
 ## 2. Implemented Client Capabilities
 
 ### Control Plane & Identity
-- **Noise + HTTP/2 Netmap Sync:** Streaming updates with `zstd` (`1.5.7`) decompression, TLS 1.3 by default, automatic reconnect, `--login-server` support (Tailscale & Headscale via `/key?v=141`), auth-key login, `--advertise-tags`, interactive auth URLs, and optional QR code rendering ([SessionImpl.cpp](../src/core/control/client/impl/SessionImpl.cpp), [ConnectionImpl.cpp](../src/core/control/client/impl/ConnectionImpl.cpp), [MapStreamResponse.cpp](../src/core/control/client/MapStreamResponse.cpp)).
+- **Noise + HTTP/2 Netmap Sync:** Streaming updates with `zstd` (`1.5.7`) decompression, TLS 1.3 by default, automatic reconnect, `--login-server` support (Tailscale & Headscale via the versioned `/key` endpoint), auth-key login, `--advertise-tags`, interactive auth URLs, and optional QR code rendering ([SessionImpl.cpp](../src/core/control/client/impl/SessionImpl.cpp), [ConnectionImpl.cpp](../src/core/control/client/impl/ConnectionImpl.cpp), [MapStreamResponse.cpp](../src/core/control/client/MapStreamResponse.cpp)).
 - **Multi-Profile Isolation:** Profile-scoped state directories (`profiles/<name>/` and `active-profile` in [State.cpp](../src/platform/linux/State.cpp)) with `tailgate switch [<profile> | --list] [--json]` live switching.
 
 ### Dataplane, Routing & NAT Traversal

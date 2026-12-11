@@ -41,3 +41,29 @@ directory for debugging.
 `headscale-config.yaml` is pinned to the Headscale 0.22.3 schema; update it together with
 `HEADSCALE_IMAGE` when bumping the control server. `acl.hujson` is the policy used by the `acl`
 scenario.
+
+## Post-quantum interoperability (WSL2 / native Linux)
+
+There are two independent checks. The [WireGuard peer test](pq/README.md) exercises both roles and
+rekeying against the unmodified upstream Go device, without a coordination server. To check the
+control-plane selection and user-visible status too, run the real daemons in a private user, PID,
+mount and network namespace:
+
+```sh
+HEADSCALE_BINARY=/path/to/headscale-0.29.8 \
+TAILGATE_BINARY=/path/to/build/tailgate \
+TAILSCALE_MODERN_DIR=/path/to/tailscale_1.106.4_amd64 \
+TAILSCALE_LEGACY_DIR=/path/to/tailscale_1.104.7_amd64 \
+  bash scripts/interop/run-pq-headscale.sh
+```
+
+Use the full Linux build (userspace networking enabled). Both release directories must contain
+`tailscaled` and `tailscale`. The script needs unprivileged user namespaces, `ip`, `openssl`, `jq`
+and `unshare`; it uses no Docker, host TUN, real tailnet credentials or public relay. It creates
+its own CA and private Headscale with embedded DERP. The new and old peers send traffic to the
+same Tailgate daemon; the test checks the active protocols on Tailgate and on the modern official
+client. Set `DERP_ONLY=1` on the same command to block the three direct UDP ports within the
+namespace, keep STUN and TLS working, and also assert that the official peer has no direct endpoint
+and is using the test relay. `DERP_ONLY=reject` runs the same checks with a Linux blackhole
+policy route that rejects sends synchronously instead of silently dropping them. This separate
+fixture does not change the old Headscale schema used by the other scenarios.

@@ -36,6 +36,7 @@ TEST(Given_ControlRequests, When_ControlRequestAndBuildingHostInfo_Then_Platform
     EXPECT_TRUE(request.find("custom-version") != std::string::npos);
     EXPECT_TRUE(request.find("custom-architecture") != std::string::npos);
     EXPECT_TRUE(request.find("\"IPNVersion\":\"Tailgate\"") != std::string::npos);
+    EXPECT_NE(request.find("\"Version\":152"), std::string::npos);
 }
 
 TEST(Given_ControlRequests, When_RegisterRequestAndBuilding_Then_NodeIsNotForcedEphemeral)
@@ -234,6 +235,7 @@ TEST(Given_ControlRequests, When_MapRequestAndStreaming_Then_PresenceStreamIsReq
         "nodekey:test", "discokey:test", host, 1, true);
     const std::string request(bytes.begin(), bytes.end());
 
+    EXPECT_NE(request.find("\"Version\":152"), std::string::npos);
     EXPECT_TRUE(request.find("\"Stream\":true") != std::string::npos);
     EXPECT_TRUE(request.find("\"KeepAlive\":true") != std::string::npos);
 }
@@ -324,7 +326,7 @@ TEST(Given_ControlRequests, When_DnsChallengeAndBuildingRequest_Then_CurrentCapa
 
     const std::string request(encoded.begin(), encoded.end());
 
-    EXPECT_NE(request.find("\"Version\":141"), std::string::npos);
+    EXPECT_NE(request.find("\"Version\":152"), std::string::npos);
     EXPECT_NE(request.find("\"NodeKey\":\"nodekey:abc\""), std::string::npos);
     EXPECT_NE(request.find("\"Name\":\"_acme-challenge.node.ts.net\""), std::string::npos);
     EXPECT_NE(request.find("\"Type\":\"TXT\""), std::string::npos);

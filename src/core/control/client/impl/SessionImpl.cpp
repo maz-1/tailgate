@@ -18,6 +18,7 @@
 #include <tailgate/control/base/ControlHandshake.h>
 #include <tailgate/control/base/ControlServerUrl.h>
 #include <tailgate/crypto/PrefixedKey.h>
+#include <tailgate/types/CapabilityVersion.h>
 
 #include "ControlDialer.h"
 
@@ -148,8 +149,9 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
         });
 
     const std::string request = std::format(
-        "GET /key?v=141 HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: "
+        "GET /key?v={} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: "
         "close\r\n\r\n",
+        types::CurrentCapabilityVersion,
         server.HostHeader());
     socket->WriteAll(std::vector<std::uint8_t>(request.begin(), request.end()));
 
@@ -194,7 +196,7 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
 
     if (headerEnd == std::string::npos)
     {
-        throw std::runtime_error("Control server /key?v=141 returned malformed HTTP headers.");
+        throw std::runtime_error("Control server /key returned malformed HTTP headers.");
     }
     const std::string_view headers(raw.data(), headerEnd);
     const std::size_t firstCrLf = headers.find("\r\n");
@@ -203,7 +205,7 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
     if (statusLine.find(" 200") == std::string_view::npos)
     {
         throw std::runtime_error(
-            std::format("Control server /key?v=141 failed: {}.", statusLine));
+            std::format("Control server /key failed: {}.", statusLine));
     }
 
     std::string body = raw.substr(headerEnd + 4);
@@ -224,7 +226,7 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
         if (parsed.is_discarded() || !parsed.is_object() ||
             !parsed.contains("publicKey") || !parsed["publicKey"].is_string())
         {
-            throw std::runtime_error("Control server /key?v=141 JSON lacks publicKey.");
+            throw std::runtime_error("Control server /key JSON lacks publicKey.");
         }
         keyText = parsed["publicKey"].get<std::string>();
     }
@@ -237,7 +239,7 @@ FetchServerPublicKey(const tailgate::control::base::ControlServerUrl& server,
     if (!decoded)
     {
         throw std::runtime_error(
-            "Control server /key?v=141 returned an invalid Noise public key.");
+            "Control server /key returned an invalid Noise public key.");
     }
     return *decoded;
 }

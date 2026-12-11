@@ -97,7 +97,7 @@ void NoiseInitiator::Initialize()
         Blake2s256(reinterpret_cast<const std::uint8_t*>(protocolName.data()), protocolName.size());
     m_chainingKey = m_hash;
 
-    const std::string prologue = "Tailscale Control Protocol v131";
+    const std::string prologue = "Tailscale Control Protocol v" + std::to_string(ProtocolVersion);
     MixHash(reinterpret_cast<const std::uint8_t*>(prologue.data()), prologue.size());
     MixHash(m_serverPublicKey.data(), m_serverPublicKey.size());
     m_initialized = true;

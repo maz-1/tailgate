@@ -15,6 +15,7 @@ extern "C"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 #endif
+#include "hybrid/WireGuardHybrid.h"
 #include <wireguard.h>
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -45,6 +46,32 @@ constexpr std::size_t Ipv4MinimumHeaderSize = 4;
 constexpr std::size_t Ipv6MinimumHeaderSize = 6;
 constexpr std::size_t Ipv6HeaderSize = 40;
 constexpr std::size_t WireGuardNonceSize = crypto_aead_chacha20poly1305_ietf_NPUBBYTES;
+
+constexpr std::uint8_t HybridRetryFlag = 0x80; // bit 31 of the little-endian type
+
+bool IsHybridFrame(std::span<const std::uint8_t> packet) noexcept
+{
+    return (packet.size() == TG_WG_HYBRID_INIT_SIZE || packet.size() == TG_WG_HYBRID_RESP_SIZE) &&
+           packet[1] == 0 && packet[2] == 0 && (packet[3] == 0 || packet[3] == HybridRetryFlag) &&
+           ((packet[0] == MESSAGE_HANDSHAKE_INITIATION &&
+             packet.size() == TG_WG_HYBRID_INIT_SIZE) ||
+            (packet[0] == MESSAGE_HANDSHAKE_RESPONSE && packet.size() == TG_WG_HYBRID_RESP_SIZE));
+}
+
+std::uint8_t MessageType(std::span<const std::uint8_t> packet) noexcept
+{
+    return IsHybridFrame(packet) ? packet.front()
+                                 : wireguard_get_message_type(packet.data(), packet.size());
+}
+
+// Index fields are opaque four-byte tokens in wireguard-lwip. Preserve their exact byte
+// representation.
+std::uint32_t PacketIndex(std::span<const std::uint8_t> packet, std::size_t offset) noexcept
+{
+    std::uint32_t value;
+    std::memcpy(&value, packet.data() + offset, sizeof(value));
+    return value;
+}
 
 std::uint64_t ReadCounter(const std::uint8_t* bytes)
 {
@@ -286,6 +313,89 @@ public:
             return m_peer;
         }
 
+        struct KemDeleter
+        {
+            void operator()(tg_wg_kem_pending* pending) const noexcept
+            {
+                tg_wg_hybrid_free(pending);
+            }
+        };
+
+        bool Allowed = true;
+        bool HybridRequired = false;
+        std::unique_ptr<tg_wg_kem_pending, KemDeleter> PendingKem;
+        std::uint32_t LastMacIndex = 0;
+
+        void RememberMac(std::span<const std::uint8_t> message) noexcept
+        {
+            std::memcpy(m_peer->handshake_mac1,
+                        message.data() + message.size() - 2 * WIREGUARD_COOKIE_LEN,
+                        WIREGUARD_COOKIE_LEN);
+            m_peer->handshake_mac1_valid = true;
+            LastMacIndex = PacketIndex(message, 4);
+        }
+
+        void AbandonHandshake() noexcept
+        {
+            PendingKem.reset();
+            sodium_memzero(&m_peer->handshake, sizeof(m_peer->handshake));
+            m_peer->handshake_mac1_valid = false;
+        }
+
+        void Retire() noexcept
+        {
+            Allowed = false;
+            AbandonHandshake();
+            keypair_destroy(&m_peer->curr_keypair);
+            keypair_destroy(&m_peer->prev_keypair);
+            keypair_destroy(&m_peer->next_keypair);
+            sodium_memzero(m_peer->cookie, sizeof(m_peer->cookie));
+            sodium_memzero(m_peer->handshake_mac1, sizeof(m_peer->handshake_mac1));
+            m_peer->cookie_millis = 0;
+            m_peer->last_rx = m_peer->last_tx = 0;
+            m_peer->last_initiation_rx = m_peer->last_initiation_tx = 0;
+            m_peer->active = m_peer->send_handshake = false;
+            LastMacIndex = 0;
+            HybridRequired = false;
+            m_hybridIndices = {};
+            m_replaySessions.clear();
+            // Preserve the identity, its PSK and authenticated timestamp high-water mark:
+            // re-adding the same node key must not make an old initiation usable again.
+        }
+
+        void ExpirePendingKem() noexcept
+        {
+            if (PendingKem && wireguard_expired(m_peer->last_initiation_tx, REJECT_AFTER_TIME))
+            {
+                AbandonHandshake();
+            }
+        }
+
+        bool IsHybrid(const wireguard_keypair& keypair) const noexcept
+        {
+            return keypair.valid && keypair.local_index != 0 &&
+                   std::find(m_hybridIndices.begin(), m_hybridIndices.end(), keypair.local_index) !=
+                       m_hybridIndices.end();
+        }
+
+        void StartSession(bool initiator, bool hybrid) noexcept
+        {
+            const std::uint32_t newIndex = m_peer->handshake.local_index;
+            wireguard_start_session(m_peer, initiator);
+            PendingKem.reset();
+            // lwIP rotates whole keypairs between current, next and previous. Preserve the
+            // protocol with each live index rather than with a slot or the latest peer policy.
+            const auto hybridIndex = [&](const wireguard_keypair& pair) -> std::uint32_t
+            {
+                return pair.valid && (pair.local_index == newIndex ? hybrid : IsHybrid(pair))
+                           ? pair.local_index
+                           : 0;
+            };
+            m_hybridIndices = {hybridIndex(m_peer->curr_keypair),
+                               hybridIndex(m_peer->prev_keypair),
+                               hybridIndex(m_peer->next_keypair)};
+        }
+
         ReplayWindow& ReplayFor(const wireguard_keypair& keypair)
         {
             auto found = std::find_if(m_replaySessions.begin(),
@@ -320,6 +430,7 @@ public:
 
         wireguard_device* m_device;
         wireguard_peer* m_peer;
+        std::array<std::uint32_t, 3> m_hybridIndices{};
         std::vector<SessionReplay> m_replaySessions;
     };
 
@@ -327,6 +438,16 @@ public:
     {
         wireguard_init();
         AddDevice();
+    }
+
+    ~Impl()
+    {
+        // The C device contains ephemeral DH state and active transport keys as well as identity.
+        for (auto& device : Devices)
+        {
+            sodium_memzero(device.get(), sizeof(*device));
+        }
+        sodium_memzero(PrivateKey.data(), PrivateKey.size());
     }
 
     wireguard_device& AddDevice()
@@ -373,49 +494,134 @@ public:
         return ManualUnderLoad || HandshakeWindowCount > HandshakeRateThresholdPerSecond;
     }
 
-    [[nodiscard]] std::optional<std::vector<std::uint8_t>>
-    CheckUnderLoadAndBuildCookieReply(wireguard_device* device,
-                                      std::span<const std::uint8_t> packet,
-                                      const message_handshake_initiation& initiation,
-                                      std::span<const std::uint8_t> sourceEndpoint,
-                                      bool& mac1Valid) const
+    [[nodiscard]] std::optional<ReceivedPacket>
+    ReceiveInitiation(std::optional<PeerId> expected,
+                      std::span<const std::uint8_t> packet,
+                      std::span<const std::uint8_t> sourceEndpoint)
     {
-        constexpr std::size_t Mac1CoveredLength =
-            sizeof(message_handshake_initiation) - (2 * WIREGUARD_COOKIE_LEN);
-        constexpr std::size_t Mac2CoveredLength =
-            sizeof(message_handshake_initiation) - WIREGUARD_COOKIE_LEN;
-        mac1Valid = wireguard_check_mac1(
-            device, packet.data(), Mac1CoveredLength, initiation.mac1);
-        if (!mac1Valid)
+        const bool hybrid = packet.size() == TG_WG_HYBRID_INIT_SIZE;
+        PeerReference* reference = expected ? &GetPeer(*expected) : nullptr;
+        if (reference && (!reference->Allowed || reference->HybridRequired != hybrid))
         {
             return std::nullopt;
         }
-        std::array<std::uint8_t, 18> sourceStorage{};
-        std::size_t sourceLength = 6;
-        if (!sourceEndpoint.empty())
+        // Device shards share one node identity. Use a single cookie secret regardless of
+        // whether the path already knows the source peer or needs to discover it.
+        auto* cookieDevice = Devices.front().get();
+        const std::size_t mac1Offset = packet.size() - 2 * WIREGUARD_COOKIE_LEN;
+        const auto* mac1 = packet.data() + mac1Offset;
+        if (!wireguard_check_mac1(cookieDevice, packet.data(), mac1Offset, mac1))
         {
-            sourceLength = std::min(sourceEndpoint.size(), sourceStorage.size());
-            std::copy_n(sourceEndpoint.begin(), sourceLength, sourceStorage.begin());
+            return std::nullopt;
         }
-        if (wireguard_check_mac2(device,
-                                 packet.data(),
-                                 Mac2CoveredLength,
-                                 sourceStorage.data(),
-                                 sourceLength,
-                                 initiation.mac2))
+        if (RecordHandshakeAndIsUnderLoad())
         {
-            return std::vector<std::uint8_t>{};
+            // UDP challenges bind the IP and port. A relayed frame has a peer identity,
+            // not an IP: bind its challenge to that key in a disjoint (32-byte) domain.
+            std::array<std::uint8_t, WIREGUARD_PUBLIC_KEY_LEN> source{};
+            if (sourceEndpoint.empty() && reference)
+            {
+                sourceEndpoint = reference->Peer()->public_key;
+            }
+            else if (sourceEndpoint.size() != 6 && sourceEndpoint.size() != 18)
+            {
+                return std::nullopt;
+            }
+            std::copy(sourceEndpoint.begin(), sourceEndpoint.end(), source.begin());
+            const auto mac2Offset = packet.size() - WIREGUARD_COOKIE_LEN;
+            if (!wireguard_check_mac2(cookieDevice,
+                                      packet.data(),
+                                      mac2Offset,
+                                      source.data(),
+                                      sourceEndpoint.size(),
+                                      packet.data() + mac2Offset))
+            {
+                message_cookie_reply reply{};
+                wireguard_create_cookie_reply(cookieDevice,
+                                              &reply,
+                                              mac1,
+                                              PacketIndex(packet, 4),
+                                              source.data(),
+                                              sourceEndpoint.size());
+                const auto* begin = reinterpret_cast<const std::uint8_t*>(&reply);
+                return ReceivedPacket{.Peer = expected.value_or(std::numeric_limits<PeerId>::max()),
+                                      .Plaintext = {},
+                                      .Reply = {begin, begin + sizeof(reply)},
+                                      .SessionEstablished = false,
+                                      .Authenticated = false};
+            }
         }
-        message_cookie_reply reply{};
-        wireguard_create_cookie_reply(device,
-                                      &reply,
-                                      initiation.mac1,
-                                      initiation.sender,
-                                      sourceStorage.data(),
-                                      sourceLength);
-        return std::vector<std::uint8_t>(
-            reinterpret_cast<const std::uint8_t*>(&reply),
-            reinterpret_cast<const std::uint8_t*>(&reply) + sizeof(reply));
+
+        // Resolve the encrypted static identity before the legacy parser can mutate the
+        // peer's timestamp/handshake state. A DERP-supplied identity is only a hint.
+        if (reference)
+        {
+            if (!hybrid &&
+                tg_wg_lookup_initiator(reference->Device(), packet.data(), packet.size()) !=
+                    reference->Peer())
+            {
+                return std::nullopt;
+            }
+        }
+        else
+        {
+            for (const auto& device : Devices)
+            {
+                auto* peer = tg_wg_lookup_initiator(device.get(), packet.data(), packet.size());
+                if (!peer)
+                {
+                    continue;
+                }
+                const auto found = std::find_if(Peers.begin(),
+                                                Peers.end(),
+                                                [peer](const PeerReference& candidate)
+                                                {
+                                                    return candidate.Peer() == peer;
+                                                });
+                if (found != Peers.end())
+                {
+                    reference = &*found;
+                    expected = static_cast<PeerId>(found - Peers.begin());
+                }
+                break;
+            }
+            if (!reference || !reference->Allowed || reference->HybridRequired != hybrid)
+            {
+                return std::nullopt;
+            }
+        }
+        auto* device = reference->Device();
+        auto* peer = reference->Peer();
+        std::vector<std::uint8_t> response;
+        if (hybrid)
+        {
+            response.resize(TG_WG_HYBRID_RESP_SIZE);
+            if (!tg_wg_hybrid_respond(
+                    device, peer, packet.data(), packet.size(), response.data(), response.size()))
+            {
+                return std::nullopt;
+            }
+        }
+        else
+        {
+            message_handshake_initiation initiation{};
+            message_handshake_response reply{};
+            std::memcpy(&initiation, packet.data(), sizeof(initiation));
+            AvoidInitiationRateLimitCollision(*peer);
+            if (wireguard_process_initiation_message(device, &initiation) != peer ||
+                !wireguard_create_handshake_response(device, peer, &reply))
+            {
+                return std::nullopt;
+            }
+            const auto* begin = reinterpret_cast<const std::uint8_t*>(&reply);
+            response.assign(begin, begin + sizeof(reply));
+        }
+        reference->StartSession(false, hybrid);
+        reference->RememberMac(response);
+        return ReceivedPacket{.Peer = *expected,
+                              .Plaintext = {},
+                              .Reply = std::move(response),
+                              .SessionEstablished = true};
     }
 
     Key PrivateKey;
@@ -462,13 +668,54 @@ WireGuardTunnel::PeerId WireGuardTunnel::AddPeer(const Key& publicKey,
 
 void WireGuardTunnel::ActivatePeer(PeerId peerId)
 {
-    Implementation->GetPeer(peerId).Peer()->active = true;
+    auto& reference = Implementation->GetPeer(peerId);
+    if (reference.Allowed)
+    {
+        reference.Peer()->active = true;
+    }
+}
+
+void WireGuardTunnel::SetPeerAllowed(PeerId peerId, bool allowed)
+{
+    auto& reference = Implementation->GetPeer(peerId);
+    if (!allowed && reference.Allowed)
+    {
+        reference.Retire();
+        if (Implementation->RecentTransportPeer && Implementation->RecentTransportPeer->second == peerId)
+        {
+            Implementation->RecentTransportPeer.reset();
+        }
+    }
+    else if (allowed)
+    {
+        reference.Allowed = true;
+    }
+}
+
+void WireGuardTunnel::SetHybridHandshake(PeerId peerId, bool hybrid)
+{
+    auto& reference = Implementation->GetPeer(peerId);
+    if (reference.HybridRequired != hybrid)
+    {
+        // Don't let a delayed response from a replaced handshake establish the wrong mode.
+        // Existing transport keypairs continue unchanged until the next successful handshake.
+        reference.AbandonHandshake();
+        reference.HybridRequired = hybrid;
+    }
+}
+
+std::optional<bool> WireGuardTunnel::SessionHybrid(PeerId peerId) const
+{
+    const auto& reference = Implementation->GetPeer(peerId);
+    const wireguard_peer& peer = *reference.Peer();
+    const auto* sending = FindSendingKeypair(peer);
+    return sending ? std::optional<bool>(reference.IsHybrid(*sending)) : std::nullopt;
 }
 
 void WireGuardTunnel::RequestHandshake(PeerId peerId) noexcept
 {
     if (peerId >= Implementation->Peers.size() ||
-        Implementation->Peers[peerId].Peer() == nullptr)
+        !Implementation->Peers[peerId].Allowed || Implementation->Peers[peerId].Peer() == nullptr)
     {
         return;
     }
@@ -489,23 +736,51 @@ bool WireGuardTunnel::UnderLoad() const noexcept
 std::vector<std::uint8_t> WireGuardTunnel::CreateHandshake(PeerId peerId)
 {
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
-    wireguard_peer& peer = *reference.Peer();
-    message_handshake_initiation message{};
-    if (!wireguard_create_handshake_initiation(reference.Device(), &peer, &message))
+    if (!reference.Allowed)
     {
-        throw std::runtime_error("Failed to create WireGuard handshake.");
+        throw std::logic_error("WireGuard peer is no longer allowed.");
     }
-    std::memcpy(peer.handshake_mac1, message.mac1, WIREGUARD_COOKIE_LEN);
-    peer.handshake_mac1_valid = true;
+    wireguard_peer& peer = *reference.Peer();
+    std::vector<std::uint8_t> packet;
+    if (reference.HybridRequired)
+    {
+        reference.ExpirePendingKem();
+        packet.resize(TG_WG_HYBRID_INIT_SIZE);
+        auto* pending = tg_wg_hybrid_initiate(reference.Device(),
+                                              &peer,
+                                              reference.PendingKem != nullptr,
+                                              packet.data(),
+                                              packet.size());
+        if (!pending)
+        {
+            throw std::runtime_error("Failed to create hybrid WireGuard handshake.");
+        }
+        reference.PendingKem.reset(pending);
+    }
+    else
+    {
+        message_handshake_initiation message{};
+        if (!wireguard_create_handshake_initiation(reference.Device(), &peer, &message))
+        {
+            throw std::runtime_error("Failed to create WireGuard handshake.");
+        }
+        const auto* begin = reinterpret_cast<const std::uint8_t*>(&message);
+        packet.assign(begin, begin + sizeof(message));
+    }
+    reference.RememberMac(packet);
     peer.send_handshake = false;
     peer.last_initiation_tx = wireguard_sys_now();
-    return {reinterpret_cast<const std::uint8_t*>(&message),
-            reinterpret_cast<const std::uint8_t*>(&message) + sizeof(message)};
+    return packet;
 }
 
 bool WireGuardTunnel::IsPacket(std::span<const std::uint8_t> packet) noexcept
 {
-    return wireguard_get_message_type(packet.data(), packet.size()) != MESSAGE_INVALID;
+    return MessageType(packet) != MESSAGE_INVALID;
+}
+
+bool WireGuardTunnel::IsHandshakeRetry(std::span<const std::uint8_t> packet) noexcept
+{
+    return IsHybridFrame(packet) && packet[3] == HybridRetryFlag;
 }
 
 std::optional<WireGuardTunnel::ReceivedPacket>
@@ -525,63 +800,52 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
         *rejection = PacketRejection::Other;
     }
     Impl::PeerReference& reference = Implementation->GetPeer(peerId);
-    wireguard_peer& peer = *reference.Peer();
-    const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
-    if (type == MESSAGE_HANDSHAKE_INITIATION &&
-        packet.size() == sizeof(message_handshake_initiation))
+    if (!reference.Allowed)
     {
-        message_handshake_initiation initiation{};
-        std::memcpy(&initiation, packet.data(), sizeof(initiation));
-        if (Implementation->RecordHandshakeAndIsUnderLoad())
+        return std::nullopt;
+    }
+    wireguard_peer& peer = *reference.Peer();
+    const std::uint8_t type = MessageType(packet);
+    if (type == MESSAGE_HANDSHAKE_INITIATION)
+    {
+        return Implementation->ReceiveInitiation(peerId, packet, sourceEndpoint);
+    }
+    if (type == MESSAGE_HANDSHAKE_RESPONSE)
+    {
+        reference.ExpirePendingKem();
+        const bool hybrid = packet.size() == TG_WG_HYBRID_RESP_SIZE;
+        if (hybrid != reference.HybridRequired || hybrid != bool(reference.PendingKem) ||
+            !peer.handshake.valid || !peer.handshake.initiator ||
+            PacketIndex(packet, 8) != peer.handshake.local_index)
         {
-            bool mac1Valid = false;
-            std::optional<std::vector<std::uint8_t>> cookieReply =
-                Implementation->CheckUnderLoadAndBuildCookieReply(
-                    reference.Device(), packet, initiation, sourceEndpoint, mac1Valid);
-            if (!mac1Valid || !cookieReply)
+            return std::nullopt;
+        }
+        if (hybrid)
+        {
+            if (!tg_wg_hybrid_finish(reference.Device(),
+                                     &peer,
+                                     reference.PendingKem.get(),
+                                     packet.data(),
+                                     packet.size()))
             {
                 return std::nullopt;
             }
-            if (!cookieReply->empty())
+        }
+        else
+        {
+            message_handshake_response response{};
+            std::memcpy(&response, packet.data(), sizeof(response));
+            if (!wireguard_check_mac1(reference.Device(),
+                                      packet.data(),
+                                      packet.size() - 2 * WIREGUARD_COOKIE_LEN,
+                                      response.mac1) ||
+                !wireguard_process_handshake_response(reference.Device(), &peer, &response))
             {
-                return ReceivedPacket{
-                    .Peer = peerId,
-                    .Plaintext = {},
-                    .Reply = std::move(*cookieReply),
-                    .SessionEstablished = false,
-                };
+                return std::nullopt;
             }
         }
-        AvoidInitiationRateLimitCollision(peer);
-        wireguard_peer* initiatingPeer =
-            wireguard_process_initiation_message(reference.Device(), &initiation);
-        if (initiatingPeer != &peer)
-        {
-            return std::nullopt;
-        }
-
-        message_handshake_response response{};
-        if (!wireguard_create_handshake_response(reference.Device(), &peer, &response))
-        {
-            return std::nullopt;
-        }
-        wireguard_start_session(&peer, false);
-        return ReceivedPacket{
-            .Peer = peerId,
-            .Plaintext = {},
-            .Reply = {reinterpret_cast<const std::uint8_t*>(&response),
-                      reinterpret_cast<const std::uint8_t*>(&response) + sizeof(response)},
-            .SessionEstablished = true};
-    }
-    if (type == MESSAGE_HANDSHAKE_RESPONSE && packet.size() == sizeof(message_handshake_response))
-    {
-        message_handshake_response response{};
-        std::memcpy(&response, packet.data(), sizeof(response));
-        if (!wireguard_process_handshake_response(reference.Device(), &peer, &response))
-        {
-            return std::nullopt;
-        }
-        wireguard_start_session(&peer, true);
+        reference.StartSession(true, hybrid);
+        peer.handshake_mac1_valid = false;
         std::vector<std::uint8_t> confirmation = Encrypt(peerId, {});
         return ReceivedPacket{.Peer = peerId,
                               .Plaintext = {},
@@ -592,7 +856,8 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
     {
         message_cookie_reply reply{};
         std::memcpy(&reply, packet.data(), sizeof(reply));
-        if (!wireguard_process_cookie_message(reference.Device(), &peer, &reply))
+        if (reply.receiver != reference.LastMacIndex ||
+            !wireguard_process_cookie_message(reference.Device(), &peer, &reply))
         {
             return std::nullopt;
         }
@@ -602,6 +867,7 @@ WireGuardTunnel::ProcessPacket(PeerId peerId,
             .Plaintext = {},
             .Reply = {},
             .SessionEstablished = false,
+            .Authenticated = false,
         };
     }
     if (type != MESSAGE_TRANSPORT_DATA ||
@@ -701,74 +967,10 @@ std::optional<WireGuardTunnel::ReceivedPacket>
 WireGuardTunnel::ProcessPacket(std::span<const std::uint8_t> packet,
                                std::span<const std::uint8_t> sourceEndpoint)
 {
-    const std::uint8_t type = wireguard_get_message_type(packet.data(), packet.size());
-    if (type == MESSAGE_HANDSHAKE_INITIATION &&
-        packet.size() == sizeof(message_handshake_initiation))
+    const std::uint8_t type = MessageType(packet);
+    if (type == MESSAGE_HANDSHAKE_INITIATION)
     {
-        message_handshake_initiation initiation{};
-        std::memcpy(&initiation, packet.data(), sizeof(initiation));
-        if (Implementation->RecordHandshakeAndIsUnderLoad() && !Implementation->Devices.empty())
-        {
-            bool mac1Valid = false;
-            std::optional<std::vector<std::uint8_t>> cookieReply =
-                Implementation->CheckUnderLoadAndBuildCookieReply(Implementation->Devices.front().get(),
-                                                                  packet,
-                                                                  initiation,
-                                                                  sourceEndpoint,
-                                                                  mac1Valid);
-            if (!mac1Valid || !cookieReply)
-            {
-                return std::nullopt;
-            }
-            if (!cookieReply->empty())
-            {
-                return ReceivedPacket{
-                    .Peer = std::numeric_limits<PeerId>::max(),
-                    .Plaintext = {},
-                    .Reply = std::move(*cookieReply),
-                    .SessionEstablished = false,
-                };
-            }
-        }
-        for (const Impl::PeerReference& candidate : Implementation->Peers)
-        {
-            if (candidate.Peer() != nullptr)
-            {
-                AvoidInitiationRateLimitCollision(*candidate.Peer());
-            }
-        }
-        for (const std::unique_ptr<wireguard_device>& device : Implementation->Devices)
-        {
-            wireguard_peer* peer = wireguard_process_initiation_message(device.get(), &initiation);
-            if (peer == nullptr)
-            {
-                continue;
-            }
-            const auto reference = std::find_if(Implementation->Peers.begin(),
-                                                Implementation->Peers.end(),
-                                                [&](const Impl::PeerReference& candidate)
-                                                {
-                                                    return candidate.Device() == device.get() &&
-                                                           candidate.Peer() == peer;
-                                                });
-            if (reference == Implementation->Peers.end())
-            {
-                return std::nullopt;
-            }
-            message_handshake_response response{};
-            if (!wireguard_create_handshake_response(device.get(), peer, &response))
-            {
-                return std::nullopt;
-            }
-            wireguard_start_session(peer, false);
-            return ReceivedPacket{
-                .Peer = static_cast<PeerId>(reference - Implementation->Peers.begin()),
-                .Plaintext = {},
-                .Reply = {reinterpret_cast<const std::uint8_t*>(&response),
-                          reinterpret_cast<const std::uint8_t*>(&response) + sizeof(response)},
-                .SessionEstablished = true};
-        }
-        return std::nullopt;
+        return Implementation->ReceiveInitiation(std::nullopt, packet, sourceEndpoint);
     }
     std::optional<std::uint32_t> receiverIndex;
     std::optional<PeerId> attemptedPeer;
@@ -892,7 +1094,13 @@ void WireGuardTunnel::EncryptBatch(PeerId peerId,
 
 WireGuardTunnel::TimerAction WireGuardTunnel::UpdateTimers(PeerId peerId)
 {
-    wireguard_peer& peer = *Implementation->GetPeer(peerId).Peer();
+    auto& reference = Implementation->GetPeer(peerId);
+    if (!reference.Allowed)
+    {
+        return TimerAction::None;
+    }
+    reference.ExpirePendingKem();
+    wireguard_peer& peer = *reference.Peer();
     if (peer.curr_keypair.valid &&
         (wireguard_expired(peer.curr_keypair.keypair_millis, REJECT_AFTER_TIME) ||
          peer.curr_keypair.sending_counter >= REJECT_AFTER_MESSAGES))

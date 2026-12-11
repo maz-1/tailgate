@@ -108,6 +108,13 @@ end-to-end throughput stays bound by the public path. Released `riscv64` artifac
 - Presence
 3. Data & NAT Traversal
 - WireGuard direct (`recvmmsg`/`sendmmsg`, fixed `PacketPool`, under-load cookie replies, IPv6 underlay & STUN)
+- Tailscale 1.106-compatible hybrid key exchange (X25519 + ephemeral ML-KEM-768) for peer tunnels.
+  Selection is per peer: capability version 152 or later uses hybrid unless control disables it;
+  older or unknown peers use classic WireGuard. A failed hybrid handshake does not downgrade.
+  After sending traffic, use `tailgate status --verbose` (`hybrid-pq`) or `tailgate status --json`
+  (`Protocol: wg-v1-ts-pqh-v1` for hybrid, `wg-v1` for classic). No protocol is reported until
+  a sending keypair is usable. This protects recorded tunnel traffic, not the control channel,
+  node authentication, or application certificates. See [interop tests](tests/interop/pq/README.md).
 - Userspace networking (`--tun=userspace-networking`, SOCKS5 & HTTP outbound proxy listeners)
 - DERP, concurrent Netcheck, NAT-PMP/PCP/UPnP port mapping, symmetric NAT birthday probing, and HTTP proxy `CONNECT`
 - Ping
