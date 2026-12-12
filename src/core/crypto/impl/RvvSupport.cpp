@@ -1,5 +1,6 @@
 #include "RvvSupport.h"
 
+#include "Keccak1600Rvv.h"
 #include "MlKemNttRvv.h"
 
 #include <cstddef>
@@ -87,4 +88,22 @@ bool RvvAvailable() noexcept
 extern "C" int TailgateRvvAvailable() noexcept
 {
     return tailgate::crypto::detail::RvvAvailable();
+}
+
+extern "C" std::size_t TailgateKeccakVlen64() noexcept;
+
+extern "C" int TailgateKeccakRvvAvailable() noexcept
+{
+    // Do not execute even the e64 probe until the ISA version and OS agree.
+    // Draft lowering uses VLMAX, whereas standard RVV explicitly requests VL=2.
+    if (!TailgateRvvAvailable())
+    {
+        return false;
+    }
+    static thread_local const std::size_t lanes = TailgateKeccakVlen64();
+#if defined(TAILGATE_RVV_CONVERTED)
+    return lanes == 2;
+#else
+    return lanes >= 2;
+#endif
 }

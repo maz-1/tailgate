@@ -3,17 +3,54 @@
 
 # These functions are static in the pinned C source. Refuse drift rather than silently
 # building an unaccelerated or partially patched KEM after a source override or upgrade.
-function(_tailgate_hook_ntt function_name kernel)
-    set(marker "static void\n${function_name}(poly *r)\n{")
+function(_tailgate_patch_mlkem name marker replacement)
     string(FIND "${mlkem_text}" "${marker}" first)
     string(FIND "${mlkem_text}" "${marker}" last REVERSE)
     if(first EQUAL -1 OR NOT first EQUAL last)
-        message(FATAL_ERROR "Expected exactly one ${function_name} definition in ${mlkem_ref}")
+        message(FATAL_ERROR "Expected exactly one ${name} marker in ${mlkem_ref}")
     endif()
-    string(REPLACE "${marker}"
-        "${marker}\n    if (TailgateRvvAvailable()) {\n        ${kernel}(r->coeffs);\n        return;\n    }\n"
-        patched "${mlkem_text}")
+    string(REPLACE "${marker}" "${replacement}" patched "${mlkem_text}")
     set(mlkem_text "${patched}" PARENT_SCOPE)
+endfunction()
+
+function(_tailgate_hook_ntt function_name kernel)
+    set(marker "static void\n${function_name}(poly *r)\n{")
+    _tailgate_patch_mlkem("${function_name}" "${marker}"
+        "${marker}\n    if (TailgateRvvAvailable()) {\n        ${kernel}(r->coeffs);\n        return;\n    }\n")
+    set(mlkem_text "${mlkem_text}" PARENT_SCOPE)
+endfunction()
+
+function(_tailgate_hook_matrix)
+    # The paired sampler needs the private polyvec type and rej_uniform above gen_matrix.
+    set(entry "static void\ngen_matrix(polyvec *a, const unsigned char seed[32], int transposed)\n{")
+    _tailgate_patch_mlkem(gen_matrix "${entry}" "#include \"MlKemMatrixRvv.h\"\n\n${entry}")
+    # The first eight streams form four pairs. Start both reference loops at 2 for the
+    # singleton [2][2], or at 0 for the entire matrix when vector execution is unavailable.
+    set(loops [=[    memcpy(extseed, seed, 32);
+
+    for (i = 0; i < MLKEM768_K; i++) {
+        for (j = 0; j < MLKEM768_K; j++) {]=])
+    _tailgate_patch_mlkem(matrix_loops "${loops}" [=[    unsigned int first = 0;
+    if (TailgateKeccakRvvAvailable()) {
+        tailgate_matrix_pairs(a, seed, transposed);
+        first = MLKEM768_K - 1;
+    }
+    memcpy(extseed, seed, 32);
+
+    for (i = first; i < MLKEM768_K; i++) {
+        for (j = first; j < MLKEM768_K; j++) {]=])
+    set(mlkem_text "${mlkem_text}" PARENT_SCOPE)
+endfunction()
+
+function(tailgate_generate_mlkem mlkem_ref output)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mlkem_ref}")
+    file(READ "${mlkem_ref}" mlkem_text)
+    # Never enter a vector TU before the baseline probe has validated ISA and VLEN.
+    # If it declines, fall through to the original C implementation in both directions.
+    _tailgate_hook_ntt(poly_ntt TailgateMlKemNttRvv)
+    _tailgate_hook_ntt(poly_invntt TailgateMlKemInvNttRvv)
+    _tailgate_hook_matrix()
+    file(CONFIGURE OUTPUT "${output}" CONTENT "#include \"MlKemNttRvv.h\"\n@mlkem_text@" @ONLY)
 endfunction()
 
 function(tailgate_add_sodium source_dir)
@@ -27,14 +64,8 @@ function(tailgate_add_sodium source_dir)
     if(TAILGATE_RVV_ENABLED)
         set(mlkem_ref "${src}/crypto_kem/mlkem768/ref/kem_mlkem768_ref.c")
         list(REMOVE_ITEM sources "${mlkem_ref}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mlkem_ref}")
-        file(READ "${mlkem_ref}" mlkem_text)
-        # Never enter a vector TU before the baseline probe has validated ISA and VLEN.
-        # If it declines, fall through to the original C implementation in both directions.
-        _tailgate_hook_ntt(poly_ntt TailgateMlKemNttRvv)
-        _tailgate_hook_ntt(poly_invntt TailgateMlKemInvNttRvv)
         set(mlkem_patched "${CMAKE_CURRENT_BINARY_DIR}/kem_mlkem768_ref_patched.c")
-        file(CONFIGURE OUTPUT "${mlkem_patched}" CONTENT "#include \"MlKemNttRvv.h\"\n@mlkem_text@" @ONLY)
+        tailgate_generate_mlkem("${mlkem_ref}" "${mlkem_patched}")
         set_source_files_properties("${mlkem_patched}" PROPERTIES INCLUDE_DIRECTORIES
                                     "${src}/crypto_kem/mlkem768/ref;${impl}")
         list(APPEND sources "${mlkem_patched}")

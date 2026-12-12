@@ -40,7 +40,7 @@ class KernelBuild(unittest.TestCase):
         commands = self.configure("riscv64", "draft")
         self.assertIn("kem_mlkem768_ref_patched.c", commands)
         for step in ("rvv-rollback.py", "rvv-rollback-postprocess.py", "-march=rv64gcv0p7"):
-            self.assertEqual(commands.count(step), 3, step)
+            self.assertEqual(commands.count(step), 4, step)
 
     def test_scalar_and_mips(self):
         scalar = self.configure("riscv64")

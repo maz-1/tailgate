@@ -54,7 +54,7 @@ Key behaviour:
 
 ### Fixes and Optimizations for T-Head C906
 
-The following switches default off. Vector kernels are selected separately for RISC-V targets.
+Architecture-specific acceleration is opt-in. Vector kernels are selected separately for RISC-V targets.
 
 - **`TAILGATE_EMBEDDED_FASTPATH`** (on for `riscv64-linux-musl` in CI) uses four-block
   ChaCha20-Poly1305 with 64-bit-limb Poly1305, encrypts straight from the caller's buffer when the
@@ -73,7 +73,9 @@ The following switches default off. Vector kernels are selected separately for R
   `riscv_hwprobe` to identify RVV 1.0 safely. The draft pipeline currently targets 64-bit RISC-V;
   on older kernels without `riscv_hwprobe`, it trusts the kernel's V hardware flag, so select
   `draft` only for compatible processors. Incompatible detected processors or vector lengths use
-  scalar code.
+  scalar code. Both `draft` and `release` also enable two-way Keccak for eight of the nine
+  SHAKE128 streams in ML-KEM-768 public matrix generation. The ninth stream, secret noise
+  generation and standalone SHA3/SHAKE stay on libsodium.
 - **`TAILGATE_RISCV_NO_FENCE_TSO`** rewrites `fence.tso` to `fence rw,rw` in linked ELF files after
   the build. The C906 implements the pre-1.0 vector draft and does not offer the RVTSO extension, so
   toolchains emitting `fence.tso` for `-march=rv64gc` would generate an illegal instruction; enable

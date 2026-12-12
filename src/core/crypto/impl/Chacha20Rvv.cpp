@@ -38,7 +38,11 @@ inline void QuarterRound(vuint32m1_t& a,
 
 extern "C" std::size_t TailgateRvvVlen32() noexcept
 {
-    return __riscv_vsetvlmax_e32m1();
+    // GCC can fold vsetvlmax_e32m1 into e8/mf4. That has the same VLMAX on
+    // RVV 1.0, but the C906 has no fractional LMUL. Probe the actual shape.
+    std::size_t lanes;
+    asm volatile("vsetvli %0, zero, e32, m1, ta, ma" : "=r"(lanes));
+    return lanes;
 }
 
 // `state` holds the 16 ChaCha20 words, with state[12] set to the counter of the first block.
