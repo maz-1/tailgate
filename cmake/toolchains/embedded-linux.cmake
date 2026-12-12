@@ -15,7 +15,7 @@
 #
 # RISC-V can use vector kernels with -DTAILGATE_RVV_VERSION=release. For the draft implemented by
 # T-Head C906, use -DTAILGATE_RVV_VERSION=draft with -DTAILGATE_RVV_ROLLBACK_EMIT_CXX,
-# -DTAILGATE_RVV_ROLLBACK_SCRIPT and -DTAILGATE_RVV_ROLLBACK_AS. See cmake/RvvRollback.cmake.
+# -DTAILGATE_RVV_ROLLBACK_AS and the vendored translator. See cmake/RvvRollback.cmake.
 #
 # MT7621 (MIPS 1004Kc, 2C4T) preset with the OpenWrt SDK toolchain (soft-float musl):
 #   cmake -S . -B build-mt7621 -G Ninja \

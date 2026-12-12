@@ -1,32 +1,35 @@
-# Lowers `vsetivli rd, <AVL>, <sew>, <lmul>[, ta, ma]` to `vsetvli rd, x0, <sew>, <lmul>` before
-# rvv-rollback runs.
-#
-# rvv-rollback expands vsetivli into a sequence that parks t0/t1 at 0(sp) and 8(sp); inside a leaf
-# function with its own frame that clobbers the caller spills. With rs1=x0 the 0.7.1 assembler
-# encodes AVL=VLMAX, so the rewrite is correct and free only when the immediate AVL is exactly the
-# VLMAX of that shape on a VLEN=128 machine: 4 lanes for e32/m1 (ChaCha20, Poly1305) and 8 lanes
-# for e16/m1 (ML-KEM NTT). rd is kept because the compiler uses the returned vl. Any other shape
-# stops the build instead of silently producing a different vector length.
-
+# On the C906 (VLEN=128), 0.7.1 vsetvli with rs1=x0 requests VLMAX. Drop
+# policies only for proven full-length shapes. Preserve rd, labels and comments;
+# never truncate unknown operands or accidentally rewrite quoted assembly text.
 if(NOT DEFINED RVV_INPUT OR NOT DEFINED RVV_OUTPUT)
     message(FATAL_ERROR "LowerVsetivli.cmake needs -DRVV_INPUT=<file> -DRVV_OUTPUT=<file>")
 endif()
 
 file(READ "${RVV_INPUT}" rvv_content)
-
+# Anchor both ends of each statement. Two passes handle adjacent matches that
+# share a newline. Padding also covers a final line without a newline.
+set(rvv_content "\n${rvv_content}\n")
+set(prefix "\n([ \t]*([A-Za-z0-9_.$]+:[ \t]*)?)vsetivli[ \t]+([A-Za-z0-9]+),[ \t]*")
+set(suffix "([ \t]*,[ \t]*t[au][ \t]*,[ \t]*m[au])?([ \t]*(#[^\n]*)?)\n")
 macro(lower_shape avl sew lmul)
-    string(REGEX REPLACE
-           "([ \t]*)vsetivli[ \t]+([A-Za-z0-9]+),[ \t]*${avl}[ \t]*,[ \t]*${sew}[ \t]*,[ \t]*${lmul}[A-Za-z0-9, \t]*"
-           "\\1vsetvli \\2,x0,${sew},${lmul}"
-           rvv_content "${rvv_content}")
+    foreach(pass RANGE 1 2)
+        string(REGEX REPLACE
+            "${prefix}${avl}[ \t]*,[ \t]*${sew}[ \t]*,[ \t]*${lmul}${suffix}"
+            "\n\\1vsetvli \\3,x0,${sew},${lmul}\\5\n"
+            rvv_content "${rvv_content}")
+    endforeach()
 endmacro()
 
 lower_shape(4 e32 m1)
 lower_shape(8 e16 m1)
+lower_shape(2 e64 m1)
+lower_shape(4 e64 m2)
 
-if(rvv_content MATCHES "vsetivli")
+if(rvv_content MATCHES "\n[ \t]*([A-Za-z0-9_.$]+:[ \t]*)?vsetivli([ \t]|\n)")
     message(FATAL_ERROR
-        "LowerVsetivli.cmake: unsupported vsetivli shape in ${RVV_INPUT}; only 4/e32/m1 and 8/e16/m1 are handled")
+        "LowerVsetivli.cmake: unsupported vsetivli shape or operands in ${RVV_INPUT}; expected VLMAX at VLEN=128")
 endif()
-
+string(LENGTH "${rvv_content}" padded_length)
+math(EXPR original_length "${padded_length} - 2")
+string(SUBSTRING "${rvv_content}" 1 ${original_length} rvv_content)
 file(WRITE "${RVV_OUTPUT}" "${rvv_content}")

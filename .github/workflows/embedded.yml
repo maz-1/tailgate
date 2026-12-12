@@ -7,7 +7,7 @@ on:
 
 jobs:
   musl-cross:
-    name: ${{ matrix.triple }}
+    name: ${{ matrix.triple }}${{ matrix.suffix }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -25,8 +25,7 @@ jobs:
           - triple: mipsel-linux-musl
             bootlin: mips32el
             emulator: qemu-mipsel-static
-          # MIPS32r2 without DSP: exercises the hand-written ChaCha20 kernel under qemu (24Kf has
-          # ROTR but no DSP ASE, so the DSP Poly1305 kernel stays out of this job).
+          # Exercise the compact Keccak and ChaCha20 kernels without DSP ASE.
           - triple: mipsel-linux-musl
             bootlin: mips32el
             emulator: qemu-mipsel-static
@@ -35,7 +34,13 @@ jobs:
           - triple: riscv64-linux-musl
             bootlin: riscv64-lp64d
             emulator: qemu-riscv64-static
+          - triple: riscv64-linux-musl
+            bootlin: riscv64-lp64d
+            emulator: qemu-riscv64-static
+            rvv: release
+            suffix: -rvv1
     env:
+      RVV: ${{ matrix.rvv }}
       TRIPLE: ${{ matrix.triple }}
       BOOTLIN: ${{ matrix.bootlin }}
       EMULATOR: ${{ matrix.emulator }}
@@ -74,7 +79,9 @@ jobs:
     - name: Configure
       run: |
         emulator_args=()
-        if [ -n "${EMULATOR}" ]; then
+        if [ "${RVV}" = release ]; then
+          emulator_args+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${EMULATOR};-cpu;rv64,v=true,vlen=128,vext_spec=v1.0")
+        elif [ -n "${EMULATOR}" ]; then
           emulator_args+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${EMULATOR}")
         fi
         # The throughput fast path runs wherever the board ships it. armv7 and mipsel join the
@@ -97,6 +104,7 @@ jobs:
           -DTAILGATE_STATIC_LINKING=ON          \
           -DTAILGATE_ARMV7_NEON=OFF             \
           -DTAILGATE_MIPS32R2="${MIPS32R2:-OFF}" \
+          -DTAILGATE_RVV_VERSION="${RVV:-off}" \
           "${emulator_args[@]}"
 
     - name: Build

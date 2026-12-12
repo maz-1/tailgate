@@ -2,6 +2,20 @@ add_subdirectory(capi)
 add_subdirectory(cli)
 add_subdirectory(core)
 
+# These inspect host build rules, not the target emulator or its filesystem.
+if(NOT CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME Embedded.RvvRollback
+                 COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/embedded/test_rvv_rollback.py")
+        if(CMAKE_GENERATOR STREQUAL "Ninja" AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+            add_test(NAME Embedded.CryptoBuild
+                     COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/embedded/test_crypto_build.py"
+                             "${Sodium_SOURCE_DIR}")
+        endif()
+    endif()
+endif()
+
 add_library(tailgate_tests INTERFACE)
 target_link_libraries(
     tailgate_tests

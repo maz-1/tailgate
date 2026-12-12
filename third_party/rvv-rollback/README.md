@@ -1,27 +1,36 @@
 # rvv-rollback (vendored)
 
-Upstream: <https://github.com/RISCVtestbed/rvv-rollback>, commit `95d0084`, version 0.1.3,
-MIT licensed (see `LICENSE`).
+Derived from <https://github.com/RISCVtestbed/rvv-rollback>, commit `95d0084`, version 0.1.3,
+MIT licensed (see `LICENSE`). This is a **Tailgate-specific** translator for compiler-generated
+RV64 assembly on the C906 (RVV 0.7.1, VLEN=128), not a general RVV emulator. No assembler or
+cross compiler is needed to run the Python 3.8+ text regression tests:
 
-Translates RVV 1.0 assembly to RVV 0.7.1, which is what the T-Head C906 in the Sipeed NanoKVM
-implements. `cmake/RvvRollback.cmake` runs it between the RVV 1.0 emission step and the
-`rvv-rollback-postprocess.py` step.
+```sh
+python3 tests/embedded/test_rvv_rollback.py
+```
 
-The copy here carries four fixes needed by the ML-KEM NTT kernel (the ChaCha20 and Poly1305
-kernels do not hit them):
+`cmake/RvvRollback.cmake` runs three stages:
 
-1. `replace_instruction` splits instructions on `[, \t]+` and then indexes `instruction[3]`.
-   Three-field instructions such as `vsext.vf2 v30,v26` raise `IndexError`; the split result is
-   now padded to four fields.
-2. The `vsext`/`vzext` rewrites emitted `vwadd.vx, vd, vs2, x0` with the comma in the wrong
-   place and the `x0` operand dropped, which the 0.7.1 assembler rejects.
-4. 64-bit vector loads and stores (`vle64.v`, `vse64.v`) were not in the opcode map, so the
-   0.7.1 assembler rejected them; they now map to `vle.v` / `vse.v`, which is how 0.7.1 spells
-   the 64-bit element width. Needed by any 64-bit-lane kernel (the Keccak state is 25 such
-   lanes); the existing kernels only ever use 32-bit lanes.
+1. `cmake/LowerVsetivli.cmake` converts only full-length immediate settings (4/e32/m1,
+   8/e16/m1, 2/e64/m1, 4/e64/m2). The resulting policy-free `vsetvli rd,x0,...` requests
+   VLMAX in the draft. RVV 1.0 `vsetvli zero,zero,...,ta,ma` instead retains the old VL.
+2. `rvv-rollback.py` matches complete instruction names and comma-delimited operands.
+   It maps unit-stride and strided memory opcodes (including `vle64.v`/`vse64.v` to
+   `vle.v`/`vse.v`), and expands whole-register loads, stores and moves using a private
+   aligned stack frame. The current VL and vtype, live scalar registers and original spill
+   addresses are preserved. `vlenb` is 16 on this target, not a function of VL.
+   `vsext.vf2` and `vzext.vf2` require a local vector configuration: the widening add runs
+   at half SEW and LMUL, or for m1 a narrow spill and extending load avoid clobbering vd+1.
+3. `cmake/rvv-rollback-postprocess.py` strips residual policies on `vsetvli` for external
+   overrides. It never treats unmarked compiler spills as scratch saves. Unsafe legacy
+   `# Replacing Line:` expansions fail rather than overwriting the caller's frame.
 
-3. `vm` was only assigned inside the masked branch, so unmasked forms raised
-   `UnboundLocalError`; it is now initialised before the dispatch.
+Only the integer vector subset needed by the kernels is supported. Unknown vector opcodes,
+explicit fractional LMUL, indexed/segmented memory, vf4/vf8 extensions, dynamic `vsetvl` and
+unsupported immediate configurations cause an error. The input must be compiler-generated,
+one instruction per line, with ordinary memory EEW matching SEW. Local shape checks are not
+whole-program control-flow analysis. Validate changes to compiler or kernels on the target;
+text tests do not verify machine code or CPU behavior.
 
-Keep this file in sync with upstream when bumping the version. Override the path with
-`-DTAILGATE_RVV_ROLLBACK_SCRIPT=<path>` to use a different checkout.
+`-DTAILGATE_RVV_ROLLBACK_SCRIPT=<path>` selects a different translator, which must provide
+its own safe spill handling. Review these changes when rebasing onto a newer upstream version.

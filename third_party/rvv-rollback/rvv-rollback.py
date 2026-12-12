@@ -1,8 +1,5 @@
-"""
-RVV-rollback is a tool to translate RISC-V
-assembly code with Vector Extension version 1.0
-to version 0.7
-"""
+#!/usr/bin/env python3
+"""Translate compiler-generated RVV 1.0 kernels for the RV64 C906 (RVV 0.7.1, VLEN=128)."""
 
 __author__ = "Joseph Lee - EPCC (j.lee@epcc.ed.ac.uk)"
 __version__ = "0.1.3"
@@ -10,391 +7,239 @@ __license__ = "MIT"
 
 import argparse
 import re
+import sys
+from pathlib import Path
+
+
+# Match complete mnemonics, never substrings of labels, operands or comments.
+RENAMES = {
+    "vfncvt.xu.f.w": "vfncvt.xu.f.v", "vfncvt.x.f.w": "vfncvt.x.f.v",
+    "vfncvt.f.xu.w": "vfncvt.f.xu.v", "vfncvt.f.x.w": "vfncvt.f.x.v",
+    "vfncvt.f.f.w": "vfncvt.f.f.v", "vfredusum.vs": "vfredsum.vs",
+    "vfwredusum.vs": "vfwredsum.vs", "vmandn.mm": "vmandnot.mm",
+    "vmorn.mm": "vmornot.mm", "vmmv.m": "vmcpy.m", "vcpop.m": "vmpopc.m",
+    "vpopc.m": "vmpopc.m", "vfirst.m": "vmfirst.m",
+}
+for stem in ("vnclip", "vnclipu", "vnsra", "vnsrl"):
+    for suffix in "vxi":
+        RENAMES[f"{stem}.w{suffix}"] = f"{stem}.v{suffix}"
+
+# Integer operations used by the kernels which retain their assembler spelling.
+UNCHANGED = re.compile(
+    r"v(?:add|sub|rsub|and|or|xor|sll|srl|sra|mul|mulh|mulhu|mulhsu|divu?|remu?|"
+    r"minu?|maxu?|macc|nmsac|madd|nmsub|wmulu?|wmulsu|wmaccu?|wmaccsu|wmaccus|"
+    r"waddu?|wsubu?|mv|merge|slideup|slidedown|slide1up|slide1down|rgather|"
+    r"mseq|msne|msltu?|msleu?|msgtu?|mand|mnand|mor|mnor|mxor|mxnor|mnot|mclr|mset|"
+    r"redsum|redminu?|redmaxu?|redand|redor|redxor|id|iota|neg|not)\.[a-z]+(?:\.[a-z]+)?"
+)
+WHOLE = re.compile(r"(vl|vs|vmv)([1248])r(?:e(8|16|32|64))?\.v")
+MEMORY = re.compile(r"(vl|vs|vls|vss)e(8|16|32|64)\.v")
+WIDTH = {8: "b", 16: "h", 32: "w", 64: "e"}
+REGISTER = r"(?:x(?:[12]?[0-9]|3[01])|zero|ra|sp|gp|tp|fp|t[0-6]|a[0-7]|s(?:[0-9]|1[01]))"
+LABEL = re.compile(r"\s*(?:[.\w$]+:)\s*")
+ARCH = re.compile(r'(\s*\.attribute\s+(?:arch|5)\s*,\s*")([^"\n]+)(".*)')
+
+
+def vector_group(reg, count):
+    if not re.fullmatch(r"v(?:[12]?[0-9]|3[01])", reg) or int(reg[1:]) % count:
+        raise ValueError(f"invalid or unaligned m{count} group: {reg!r}")
+    return int(reg[1:])
+
+
+def memory_base(operand):
+    match = re.fullmatch(rf"0?\(({REGISTER})\)", operand)
+    if not match:
+        raise ValueError(f"expected a zero-offset register address, got {operand!r}")
+    return match[1]
+
+
+def vector_mask(ops, count):
+    if len(ops) == count:
+        return ""
+    if len(ops) == count + 1 and ops[-1] == "v0.t":
+        return ", v0.t"
+    raise ValueError(f"expected {count} operands and optional v0.t")
+
+
+def whole_register(match, ops):
+    """Use VLMAX to transfer exactly N complete registers, restoring both CSRs."""
+    kind, count, bits = match.groups()
+    if len(ops) != 2 or (bits and kind != "vl"):
+        raise ValueError("invalid whole-register instruction (no mask allowed)")
+    dest, source = ops
+    vector_group(dest, int(count))
+    # Save to a new, aligned frame, not into the caller's frame. A spill can
+    # itself be relative to sp or either of the two CSR scratch registers.
+    base = None
+    if kind == "vmv":
+        vector_group(source, int(count))
+        opcode = "vmv.v.v"
+        sew = 32
+    else:
+        base = memory_base(source)
+        # Byte loads/stores for untyped spills need no extra alignment.
+        sew = int(bits or 8)
+        opcode = kind + WIDTH[sew] + ".v"
+    vl, vtype = [t for t, x in (("t0", "x5"), ("t1", "x6"), ("t2", "x7"))
+                 if base not in (t, x)][:2]
+    stack = base in ("sp", "x2")
+    size = 32 if stack else 16
+    body = [f"addi sp, sp, -{size}", f"sd {vl}, 0(sp)", f"sd {vtype}, 8(sp)"]
+    if stack:
+        body += ["sd t2, 16(sp)", "addi t2, sp, 32"]
+        source = "(t2)"
+    body += [f"csrr {vl}, vl", f"csrr {vtype}, vtype", f"vsetvli x0, x0, e{sew}, m{count}",
+             f"{opcode} {dest}, {source}", f"vsetvl x0, {vl}, {vtype}"]
+    if stack:
+        body.append("ld t2, 16(sp)")
+    return body + [f"ld {vl}, 0(sp)", f"ld {vtype}, 8(sp)", f"addi sp, sp, {size}"]
+
+
+def extend(opcode, ops, shape):
+    mask = vector_mask(ops, 2)
+    if not shape:
+        raise ValueError("extension needs an explicit vsetvli in the same basic block")
+    sew, lmul = shape
+    # RVV 1.0 describes the destination; a 0.7 widening add describes the
+    # source. Halving *both* fields preserves VL capacity and mask spacing.
+    if sew < 16:
+        raise ValueError("extension requires source SEW >= 8")
+    vd, vs = ops[:2]
+    dest = vector_group(vd, lmul)
+    source = vector_group(vs, max(1, lmul // 2))
+    if dest <= source < dest + lmul or (mask and dest == 0):
+        raise ValueError("overlapping widening register groups or mask")
+    signed = opcode == "vsext.vf2"
+    if lmul == 1:
+        # There is no mf2 in the draft. A widening add at m1 would destroy
+        # vd+1. Spill only the active narrow input (at most VLEN/16 = 8
+        # bytes), restore the original configuration, then use a draft
+        # sign/zero-extending load, which also uses the original mask layout.
+        width = WIDTH[sew // 2]
+        load = f"vl{width}{'' if signed else 'u'}.v"
+        return ["addi sp, sp, -16", "sd t0, 8(sp)", "csrr t0, vl",
+                f"vsetvli x0, t0, e{sew // 2}, m1", f"vs{width}.v {vs}, (sp)",
+                f"vsetvli x0, t0, e{sew}, m1", f"{load} {vd}, (sp){mask}",
+                "sd zero, 0(sp)", "ld t0, 8(sp)", "addi sp, sp, 16"]
+    add = "vwadd.vx" if signed else "vwaddu.vx"
+    return ["addi sp, sp, -16", "sd t0, 0(sp)", "csrr t0, vl",
+            f"vsetvli x0, t0, e{sew // 2}, m{lmul // 2}", f"{add} {vd}, {vs}, x0{mask}",
+            f"vsetvli x0, t0, e{sew}, m{lmul}", "ld t0, 0(sp)", "addi sp, sp, 16"]
+
+
+def configure(ops, args):
+    if len(ops) not in (4, 6) or (len(ops) == 6 and
+            (ops[4] not in ("ta", "tu") or ops[5] not in ("ma", "mu"))):
+        raise ValueError("invalid vector configuration or policies")
+    rd, rs, sew, lmul = ops[:4]
+    if not all(re.fullmatch(REGISTER, r) for r in (rd, rs)):
+        raise ValueError("invalid vsetvli register")
+    if sew not in ("e8", "e16", "e32", "e64") or lmul not in ("m1", "m2", "m4", "m8"):
+        raise ValueError("unsupported SEW or fractional/invalid LMUL")
+    # Draft instructions may zero the tail. A live partial tail cannot be
+    # preserved by deleting a tu policy. A proven full VL has no such tail.
+    if len(ops) == 6 and ops[4] == "tu" and (rs not in ("zero", "x0") or rd in ("zero", "x0")):
+        raise ValueError("tail-undisturbed requires a proven full VL")
+    args.shape = (int(sew[1:]), int(lmul[1:]))
+    # LowerVsetivli supplies policy-free x0 forms for a proven full VL. RVV
+    # 1.0's original zero,zero form instead means keep the previous VL.
+    if len(ops) == 6 and rd in ("zero", "x0") and rs in ("zero", "x0"):
+        return ["addi sp, sp, -16", "sd t0, 0(sp)", "csrr t0, vl",
+                f"vsetvli x0, t0, {sew}, {lmul}", "ld t0, 0(sp)", "addi sp, sp, 16"]
+    return ["vsetvli " + ", ".join(ops[:4])]
+
+
+def translate(opcode, operands, args):
+    ops = [op.strip() for op in operands.split(",")]
+    shape = getattr(args, "shape", None)
+    if opcode in ("call", "tail", "jal", "jalr", "ret", "jr"):
+        args.shape = None
+    if opcode == "csrr" and len(ops) == 2 and ops[1] in ("vlenb", "0xc22"):
+        # vlenb is independent of the current VL, SEW and LMUL.
+        return [f"li {ops[0]}, 16"]
+    if not opcode.startswith("v"):
+        return None
+    if not all(ops):
+        raise ValueError("empty operand")
+    if opcode == "vsetvli":
+        return configure(ops, args)
+    if opcode in ("vsext.vf2", "vzext.vf2"):
+        return extend(opcode, ops, shape)
+    whole = WHOLE.fullmatch(opcode)
+    if whole:
+        return whole_register(whole, ops)
+    memory = MEMORY.fullmatch(opcode)
+    if memory:
+        kind, bits = memory.groups()
+        vector_mask(ops, 3 if len(kind) == 3 else 2)
+        memory_base(ops[1])
+        if shape and shape[0] != int(bits):
+            raise ValueError("memory EEW differs from current SEW")
+        return [f"{kind}{WIDTH[int(bits)]}.v {operands}"]
+    if opcode in RENAMES:
+        return [f"{RENAMES[opcode]} {operands}"]
+    if UNCHANGED.fullmatch(opcode):
+        return None
+    # In particular: fractional LMUL, arbitrary vsetvl/vsetivli, segmented or
+    # indexed accesses (index EEW is not data SEW), and multi-stage extensions.
+    raise ValueError("unsupported RVV instruction")
 
 
 def replace_instruction(line, linenum, args):
-    newline = line
-    line_changed = False
-
-    v_one_attribute_list = ["_v1p0","_zve32f1p0","_zve32x1p0","_zve64d1p0","_zve64f1p0","_zve64x1p0","_zvl128b1p0","_zvl32b1p0","_zvl64b1p0"]
-    v_pseven_attribute_added = False
-    for attribute in v_one_attribute_list:
-        if attribute in newline:
-            newline = newline.replace(attribute, '')
-            line_changed = True
-            if not v_pseven_attribute_added:
-                newline = newline.replace("\"\n", "_v0p7\"\n")
-                v_pseven_attribute_added = True
-
-
-    if args.base_isa_version < 2.0:
-        base_v2_attribute_list = ["_zicsr2p0", "_zifencei2p0"]
-        for attribute in base_v2_attribute_list:
-            if attribute in newline:
-                newline = newline.replace(attribute, '')
-                line_changed = True
-    
-
-    opcode_name_change_dict = {
-        # V1.0 -> V0.7
-        "vle64.v"    : "vle.v",
-        "vle32.v"    : "vlw.v",
-        "vle16.v"    : "vlh.v",
-        "vle8.v"     : "vlb.v",
-        "vse64.v"    : "vse.v",
-        "vse32.v"    : "vsw.v",
-        "vse16.v"    : "vsh.v",
-        "vse8.v"     : "vsb.v",
-        "vluxei32.v" : "vlxw.v",
-        "vluxei16.v" : "vlxh.v",
-        "vluxei8.v"  : "vlxb.v",
-        "vsuxei32.v" : "vsuxw.v",
-        "vsuxei16.v" : "vsuxh.v",
-        "vsuxei8.v"  : "vsuxb.v",
-        "vlse32.v"   : "vlsw.v",
-        "vlse16.v"   : "vlsh.v",
-        "vlse8.v"    : "vlsb.v",
-        "vsse32.v"   : "vssw.v",
-        "vsse16.v"   : "vssh.v",
-        "vsse8.v"    : "vssb.v",
-        "vloxei32.v" : "vlxw.v",
-        "vloxei16.v" : "vlxh.v",
-        "vloxei8.v"  : "vlxb.v",
-        "vsoxei32.v" : "vsxw.v",
-        "vsoxei16.v" : "vsxh.v",
-        "vsoxei8.v"  : "vsxb.v",
-        "vloxseg1e8.v" "vlxseg1b.v"
-        "vluxseg1e8.v" "vlxseg1b.v"
-        "vsoxseg1e8.v" "vsxseg1b.v"
-        "vsuxseg1e8.v" "vsxseg1b.v"
-        "vfncvt.xu.f.w": "vfncvt.xu.f.v",
-        "vfncvt.x.f.w": "vfncvt.x.f.v",
-        "vfncvt.f.xu.w": "vfncvt.f.xu.v",
-        "vfncvt.f.x.w": "vfncvt.f.x.v",
-        "vfncvt.f.f.w": "vfncvt.f.f.v",
-        "vfredusum": "vfredsum",
-        "vfwredusum.vs":"vfwredsum.vs",
-        "vnclip.wv": "vnclip.vv",
-        "vnclip.wx": "vnclip.vx",
-        "vnclip.wi": "vnclip.vi",
-        "vnclipu.wv": "vnclipu.vv",
-        "vnclipu.wx": "vnclipu.vx",
-        "vnclipu.wi": "vnclipu.vi",
-        "vnsra.wv" : "vnsra.vv",
-        "vnsra.wx" : "vnsra.vx",
-        "vnsra.wi" : "vnsra.vi",
-        "vnsrl.wv" : "vnsrl.vv",
-        "vnsrl.wx" : "vnsrl.vx",
-        "vnsrl.wi" : "vnsrl.vi",
-        "vmandn.mm" : "vmandnot.mm",
-        "vmorn.mm" : "vmornot.mm",
-        "vmmv.m" : "vmcpy.m",
-        "vcpopc.m" : "vmpopc.m",
-        "vpopc.m" : "vmpopc.m",
-        "vfirst.m" : "vmfirst.m",
-    }
-
-    for key in opcode_name_change_dict:
-        if (line.__contains__(key)):
-            line_changed = True
-            newline = line.replace(key, opcode_name_change_dict[key])
-
-        
-    
-    
-    whole_register_list = ["vl1r.v", "vl1re8.v", "vl1re16.v", "vl1re32", "vl1re64",
-                           "vl2r.v", "vl2re8.v", "vl2re16.v", "vl2re32", "vl2re64",
-                           "vl4r.v", "vl4re8.v", "vl4re16.v", "vl4re32", "vl4re64",
-                           "vl8r.v", "vl8re8.v", "vl8re16.v", "vl8re32", "vl8re64",
-                           "vs1r.v", "vs2r.v","vs4r.v", "vs8r.v", 
-                           "vmv1r.v", "vmv2r.v", "vmv4r.v", "vmv8r.v"]
-
-    # WHOLE REGISTER LOAD/STORE/COPY:
-    if any(word in line for word in whole_register_list):
-        line_changed = True
-        instruction = (lambda _p: _p + [""] * (4 - len(_p)))(re.split(r"[, \t]+", line.lstrip()))
-        rd = instruction[1]
-        rs = instruction[2]
-        if (len(instruction) <= 3):
-            vm = ""
-        elif (instruction[3]):
-            vm = "," + instruction[3]
-        newline = "# Replacing Line: {LINENUM} - {LINE}".format(
-                    LINENUM=linenum, LINE=line)
-        newline += "\tsd     t0, 0(sp)\n"
-        newline += "\tsd     t1, 8(sp)\n"
-        newline += "\tcsrr     t0, vl\n"
-        newline += "\tcsrr     t1, vtype\n"
-        temp_vset = ""
-        temp_vinstr = ""
-        vm = ""
-        match instruction[0]:
-            case 'vl1r.v' | 'vl1re8.v' | 'vl1re16.v' | 'vl1re32' | 'vl1re64':
-                temp_vset ="\tvsetvli  x0, x0, e32, m1\n"
-                temp_vinstr = "\tvlw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vl2r.v' | 'vl2re8.v' | 'vl2re16.v' | 'vl2re32' | 'vl2re64':
-                temp_vset ="\tvsetvli  x0, x0, e32, m2\n"
-                temp_vinstr = "\tvlw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vl4r.v' | 'vl4re8.v' | 'vl4re16.v' | 'vl4re32' | 'vl4re64':
-                temp_vset ="\tvsetvli  x0, x0, e32, m4\n"
-                temp_vinstr = "\tvlw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vl8r.v' | 'vl8re8.v' | 'vl8re16.v' | 'vl8re32' | 'vl8re64':
-                temp_vset ="\tvsetvli  x0, x0, e32, m8\n"
-                temp_vinstr = "\tvlw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vs1r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m1\n"
-                temp_vinstr = "\tvsw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vs2r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m2\n"
-                temp_vinstr = "\tvsw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vs4r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m4\n"
-                temp_vinstr = "\tvsw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vs8r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m8\n"
-                temp_vinstr = "\tvsw.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vmv1r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m1\n"
-                temp_vinstr = "\tvmv.v.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vmv2r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m2\n"
-                temp_vinstr = "\tvmv.v.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vmv4r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m4\n"
-                temp_vinstr = "\tvmv.v.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-            case 'vmv8r.v':
-                temp_vset ="\tvsetvli  x0, x0, e32, m8\n"
-                temp_vinstr = "\tvmv.v.v    {RD}, {RS} {VM}\n".format(
-                    RD=rd, RS=rs, VM=vm)
-        newline += temp_vset
-        newline += temp_vinstr
-        newline += "\tvsetvl   x0, t0, t1\n"
-        newline += "\tld     t0, 0(sp)\n"
-        newline += "\tld     t1, 8(sp)\n"
-
-        suggestion = "# Replacing Line: {LINENUM} - {LINE}\n".format(
-            LINENUM=linenum, LINE=line)
-        suggestion += "# Suggestion\n"
-        suggestion += "# Pick 2 unused register e.g. t0, t1\n"
-        suggestion += "#\tcsrr     t0, vl\t\t(may be unnecessary) \n"
-        suggestion += "#\tcsrr     t1, vtype\t\t(may be unnecessary) \n"
-        suggestion += "#"+temp_vset
-        suggestion += "#"+temp_vinstr
-        suggestion += "#\tvsetvl   x0, t0, t1\t\t(may be unnecessary) \n"
-        newline += suggestion
-
-        print("WARNING: replaced Line {LINENUM} : {LINE}".format(
-            LINENUM=linenum, LINE=line))
-        print("WARNING: Add -v to see suggestion (Also in output file)")
-
-    change_instruction_list = ["vsetvl", "vsetvli", "vsetivli",
-                               "vzext.vf2", "vzext.vf4", "vzext.vf8",
-                               "vsext.vf2", "vsext.vf4", "vsext.vf8",
-                               "csrr"]
-    # Change other miscellaneous instruction
-    if any(word in line for word in change_instruction_list):
-        line_changed = True
-        instruction = (lambda _p: _p + [""] * (4 - len(_p)))(re.split(r"[, \t]+", line.lstrip()))
-        
-
-        vm = ""
-        match instruction[0]:
-            # ===========================================================
-            # VECTOR CONFIGURATION
-            case "vsetvl":
-                # disable tail/mask agnostic policy
-                newline = line.replace(", ta", "").replace(", tu", "").replace(", ma", "").replace(", mu", "")
-            case "vsetvli":
-                # disable tail/mask agnostic policy
-                newline = line.replace(", ta", "").replace(", tu", "").replace(", ma", "").replace(", mu", "")
-                fractional_LMUL = ["mf2", "mf4", "mf8"]
-                if any(fLMUL in line for fLMUL in fractional_LMUL):
-                    print(
-                        "ERROR: Line number: {LINENUM} - Fractional LMUL".format(LINENUM=linenum))
-            case 'vsetivli':  
-                fractional_LMUL = ["mf2", "mf4", "mf8"]
-                if any(fLMUL in line for fLMUL in fractional_LMUL):
-                    print(
-                        "ERROR: Line number: {LINENUM} - Fractional LMUL".format(LINENUM=linenum))
-                AVL = instruction[2]
-                newline = "# Replacing Line: {LINENUM} - {LINE}".format(
-                    LINENUM=linenum, LINE=line)
-                newline +=  "\tsd     t0, 0(sp)\t  # rvv-rollback\n"
-                newline += "\taddi   t0, " + AVL +  " # rvv-rollback\n"
-                temp =line.replace(", ta", "").replace(
-                    ", tu", "").replace(", ma", "").replace(", mu", "").replace(AVL, "t0").replace("vsetivli", "vsetvli").replace("\n","")
-                newline += temp + " # rvv-rollback\n"
-                newline += "\tld     t0, 0(sp)\t  # rvv-rollback\n"
-                suggestion = "# Replacing Line: {LINENUM} - {LINE}".format(
-                    LINENUM=linenum, LINE=line)
-                suggestion += "# Suggestion\n"
-                suggestion += "# Pick unused register e.g. t0\n"
-                suggestion += "#\taddi   t0, " + AVL + '\n'
-                suggestion += "# " + temp + '\n'
-                newline += suggestion
-
-                print("WARNING: replaced Line {LINENUM} : {LINE}".format(LINENUM=linenum, LINE=line))
-                print("WARNING: Add -v to see suggestion (Also in output file)")
-
-
-            # ===========================================================
-
-            # VECTOR INTEGER ZERO/SIGN EXTENSION
-            case 'vzext.vf2':  # zero extend vzext.v vd, vs2, vm
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = "," + instruction[3]
-                else:
-                    vm = ""
-                newline = "\tvwaddu.vx {VD}, {VS2}, x0 {VM}\n" # unsigned widening add zero
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-
-            case 'vzext.vf4':
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = instruction[3]
-                else:
-                    vm = ""
-                newline = ("\tvwaddu.vx {VD}, {VS2}, x0 {VM}\n" +
-                        "\tvwaddu.vx {VD}, {VD},  x0 {VM}\n")  # unsigned widening add zero twice
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-            case 'vzext.vf8':
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = instruction[3]
-                else:
-                    vm = ""
-                newline = ("\tvwaddu.vx {VD}, {VS2}, x0 {VM}\n" +
-                        "\tvwaddu.vx {VD}, {VD},  x0 {VM}\n" +
-                        "\tvwaddu.vx {VD}, {VD},  x0 {VM}\n")  # unsigned widening add zero three times
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-
-            case 'vsext.vf2':  # sign extend vsext.v vd, vs2, vm
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = instruction[3]
-                else:
-                    vm = ""
-                newline = "\tvwadd.vx {VD}, {VS2}, x0 {VM}\n"  # signed widening add zero
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-
-            case 'vsext.vf4':
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = instruction[3]
-                else:
-                    vm = ""
-                newline = ("\tvwadd.vx {VD}, {VS2}, x0 {VM}\n" +
-                        "\tvwadd.vx {VD}, {VD},  x0 {VM}\n")  # signed widening add zero twice
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-            case 'vsext.vf8':
-                vd = instruction[1]
-                vs2 = instruction[2]
-                if instruction[3]:
-                    vm = instruction[3]
-                else:
-                    vm = ""
-                newline = ("\tvwadd.vx {VD}, {VS2}, x0 {VM}\n" +
-                        "\tvwadd.vx {VD}, {VD},  x0 {VM}\n" +
-                        "\tvwadd.vx {VD}, {VD},  x0 {VM}\n")  # signed widening add zero three times
-                newline = newline.format(VD=vd, VS2=vs2, VM=vm)
-            case 'csrr':
-                if instruction[2].strip() == "vlenb":
-                    vd = instruction[1]
-                    newline = ("\tcsrr {VD}, vl\n" +
-                               "\tsrli {VD}, {VD}, 3\n")
-                    newline = newline.format(VD=vd)
-                else:
-                    line_changed = False
-
-
-    if args.verbose > 0 and line_changed == True:
-        print("Line number: {LINENUM}".format(LINENUM=linenum))
-        print("original = " + line)
-        print("updated  = " + newline)
-        print("=========================================================")
-
-    return newline
-        
-
-
-
+    """Translate a line, keeping comments, labels and non-code text intact."""
+    raw = line.rstrip("\r\n")
+    attr = ARCH.fullmatch(raw)
+    if attr:
+        extensions = attr[2].split("_")
+        if args.base_isa_version < 2.0:
+            extensions = [e for e in extensions if e not in ("zicsr2p0", "zifencei2p0")]
+        if "v1p0" in extensions:
+            extensions = [e for e in extensions if not re.fullmatch(r"v1p0|zve\d+[xfd]1p0|zvl\d+b1p0", e)]
+            extensions.append("v0p7")
+        return attr[1] + "_".join(extensions) + attr[3] + "\n"
+    code, mark, comment = raw.partition("#")
+    prefix = ""
+    while (label := LABEL.match(code)):
+        prefix += label[0]
+        code = code[label.end():]
+        args.shape = None
+    fields = code.split(None, 1)
+    if not fields or fields[0].startswith("."):
+        return line
+    opcode = fields[0]
+    try:
+        if ";" in code:
+            raise ValueError("multiple statements on one line")
+        body = translate(opcode, fields[1].strip() if len(fields) > 1 else "", args)
+    except ValueError as err:
+        raise ValueError(f"line {linenum}: {code.strip()}: {err}") from err
+    if body is None:
+        return line
+    suffix = f" {mark}{comment}" if mark else ""
+    result = prefix + "\t" + "\n\t".join(body) + suffix + "\n"
+    if args.verbose:
+        print(f"line {linenum}: {raw}\n{result}", end="")
+    return result
 
 
 def main(args):
-    filename = args.filename
-    if (args.outfile):
-        outfilename = args.outfile
-    else:
-        outfilename = filename.replace(".s", "-rvv0p7.s")
-
-    print("input file = {IN}  |  output file = {OUT}\n".format(IN=filename, OUT=outfilename))
-
-    print("base ISA version = {}".format(args.base_isa_version))
-
-    file = open(filename, 'r')
-    outfile = open(outfilename, 'w')
-
-    linenum = 0
-    for line in file.readlines():
-        linenum = linenum + 1
-        newline = replace_instruction(line, linenum, args)
-        outfile.writelines(newline)
-
-
-    file.close()
-    outfile.close()
-
-
-
-
-
-
-
-
+    source = Path(args.filename)
+    target = Path(args.outfile) if args.outfile else source.with_name(source.stem + "-rvv0p7.s")
+    if source.resolve() == target.resolve():
+        raise ValueError("input and output paths must differ")
+    with source.open(encoding="utf-8") as handle:
+        output = "".join(replace_instruction(line, i, args) for i, line in enumerate(handle, 1))
+    target.write_text(output, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument("filename", help="Required filename")
-
-    parser.add_argument("-o", "--outfile", action="store", dest="outfile")
-
-    # Optional verbosity counter (eg. -v, -vv, -vvv, etc.)
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="count",
-        default=0,
-        help="Verbosity (-v, -vv, etc)")
-
-    # Specify output of "--version"
-    parser.add_argument(
-        "--version",
-        action="version",
-        version="%(prog)s (version {version})".format(version=__version__))
-
-    # Specify base ISA version to support
-    parser.add_argument("-b", "--base_isa_version", action="store",
-                        dest="base_isa_version", default=1.0, type=float,
-                        help="RISC-V ISA version to support")
-
-    args = parser.parse_args()
-    main(args)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("filename")
+    parser.add_argument("-o", "--outfile")
+    parser.add_argument("-v", "--verbose", action="count", default=0)
+    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    parser.add_argument("-b", "--base_isa_version", default=1.0, type=float)
+    try:
+        main(parser.parse_args())
+    except (OSError, ValueError) as error:
+        sys.exit(f"rvv-rollback: {error}")

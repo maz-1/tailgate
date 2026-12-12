@@ -130,8 +130,10 @@ add_compile_definitions(
 
 include(cmake/Architecture.cmake)
 include(cmake/Sanitizers.cmake)
-include(cmake/RvvRollback.cmake)
 include(cmake/Targets.cmake)
+block(PROPAGATE TAILGATE_RVV_ENABLED)
+    include(cmake/Rvv.cmake)
+endblock()
 include(cmake/Tests.cmake)
 include(cmake/ThirdParty.cmake)
 

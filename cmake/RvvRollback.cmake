@@ -1,8 +1,7 @@
 # Builds RVV 1.0 sources for RVV 0.7.1 hardware (T-Head C906) by translating the generated
 # assembly with https://github.com/RISCVtestbed/rvv-rollback.
 #
-# The pipeline needs three external tools because no single installed toolchain covers the whole
-# path:
+# The pipeline needs Python 3.8+ and two external RISC-V tools:
 #   TAILGATE_RVV_ROLLBACK_EMIT_CXX  a C++ compiler that can emit RVV 1.0 assembly
 #                                   (any GCC >= 13 or clang >= 14 with `-march=rv64gcv`)
 #   TAILGATE_RVV_ROLLBACK_SCRIPT    path to rvv-rollback.py; defaults to the vendored copy in
@@ -38,13 +37,15 @@ function(tailgate_require_rvv_rollback)
         message(FATAL_ERROR
             "TAILGATE_RVV_VERSION=draft needs -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<compiler emitting RVV 1.0>")
     endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
 endfunction()
 
 # tailgate_add_rvv_rollback_object(<out_var> <source.cpp> [extra compile options...])
 # Produces an object file built through emit -> rollback -> assemble and returns its path.
 function(tailgate_add_rvv_rollback_object out_var source)
     tailgate_require_rvv_rollback()
+    # Resolve the host interpreter in the scope that emits the commands. Otherwise CMake can
+    # silently drop both Python steps when the unrelated fence.tso workaround is disabled.
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     get_filename_component(stem "${source}" NAME_WE)
     set(work "${CMAKE_CURRENT_BINARY_DIR}/rvv-rollback/${stem}")
     set(emitted "${work}.rvv1.s")
@@ -60,9 +61,11 @@ function(tailgate_add_rvv_rollback_object out_var source)
                 -march=rv64gcv -O3 -std=gnu++20 -fno-exceptions -fno-rtti
                 ${ARGN}
                 -I "${PROJECT_SOURCE_DIR}/include"
+                -MMD -MF "${work}.d" -MT "${object}"
                 -S -o "${emitted}" "${source}"
-        # rvv-rollback lowers vsetivli through t0 and 0(sp). A constant AVL equal to VLMAX is
-        # expressible in 0.7.1 as vsetvli with rs1=x0, so lower it before the script runs.
+        DEPFILE "${work}.d"
+        # A constant AVL equal to VLMAX is expressible in 0.7.1 as vsetvli with rs1=x0.
+        # Reject unsupported immediate shapes before the translator runs.
         COMMAND "${CMAKE_COMMAND}" -DRVV_INPUT=${emitted} -DRVV_OUTPUT=${lowered}
                 -P "${PROJECT_SOURCE_DIR}/cmake/LowerVsetivli.cmake"
         COMMAND "${Python3_EXECUTABLE}" "${TAILGATE_RVV_ROLLBACK_SCRIPT}"

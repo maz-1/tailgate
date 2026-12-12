@@ -60,9 +60,13 @@ The following switches default off. Vector kernels are selected separately for R
   ChaCha20-Poly1305 with 64-bit-limb Poly1305, encrypts straight from the caller's buffer when the
   frame already fills its padding, and rebuilds the routing view per netmap update instead of per
   packet.
-- **`TAILGATE_RVV_VERSION`** applies only to RISC-V. `off` (the default) omits the vector kernels;
-  `release` builds them for RVV 1.0; `draft` builds the same kernels and translates their assembly
-  for RVV 0.7.1 using [RVV-rollback](https://github.com/RISCVtestbed/rvv-rollback). The draft
+- **`TAILGATE_MIPS32R2`** enables the scalar ChaCha20 kernel and, on 32-bit little-endian
+  MIPS targets, a compact Keccak permutation for SHA3, SHAKE and ML-KEM. Big-endian MIPS uses
+  portable Keccak. Both use libsodium's reference ML-KEM transforms.
+- **`TAILGATE_RVV_VERSION`** applies to RISC-V ChaCha20, Poly1305 and both ML-KEM transforms.
+  `off` (the default) omits the vector kernels; `release` compiles them directly for RVV 1.0;
+  `draft` translates their assembly for RVV 0.7.1 using the [vendored RVV-rollback](third_party/rvv-rollback/README.md)
+  with Python 3.8+ (override only with a compatible `TAILGATE_RVV_ROLLBACK_SCRIPT`). The draft
   pipeline uses [cmake/LowerVsetivli.cmake](cmake/LowerVsetivli.cmake) and
   [cmake/rvv-rollback-postprocess.py](cmake/rvv-rollback-postprocess.py). The release mode requires
   an RVV-capable compiler and, unless RVV is part of the program's baseline, a Linux kernel with
@@ -81,7 +85,6 @@ cmake -S . -B build-c906 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DTAILGATE_CROSS_TRIPLE=riscv64-linux-musl -DTAILGATE_EMBEDDED_MINIMAL=ON \
   -DTAILGATE_EMBEDDED_FASTPATH=ON -DTAILGATE_RVV_VERSION=draft \
   -DTAILGATE_RVV_ROLLBACK_EMIT_CXX=<gcc 13+/clang 14+ emitting rv64gcv> \
-  -DTAILGATE_RVV_ROLLBACK_SCRIPT=<checkout>/rvv-rollback.py \
   -DTAILGATE_RVV_ROLLBACK_AS=<assembler accepting -march=rv64gcv0p7> \
   -DTAILGATE_RISCV_NO_FENCE_TSO=ON
 cmake --build build-c906

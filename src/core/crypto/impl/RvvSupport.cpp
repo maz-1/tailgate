@@ -1,5 +1,7 @@
 #include "RvvSupport.h"
 
+#include "MlKemNttRvv.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -81,3 +83,8 @@ bool RvvAvailable() noexcept
 }
 
 } // namespace tailgate::crypto::detail
+
+extern "C" int TailgateRvvAvailable() noexcept
+{
+    return tailgate::crypto::detail::RvvAvailable();
+}

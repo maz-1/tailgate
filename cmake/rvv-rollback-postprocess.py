@@ -1,55 +1,42 @@
 #!/usr/bin/env python3
-"""Make rvv-rollback output assemblable and safe for RVV 0.7.1 toolchains.
+"""Remove leftover RVV 1.0 policies from vsetvli in an external rollback's output.
 
-The rollback script translates two things that need help:
-
-* It leaves the v1.0 tail/mask policy operands (``,ta,ma``) in place, while the 0.7.1 assembler
-  has no such syntax.
-* Whole-register moves (``vmv1r.v``) have no 0.7.1 counterpart, so the script expands them into a
-  ``csrr vl`` / ``csrr vtype`` / ``vsetvli`` / ``vmv.v.v`` / ``vsetvl`` sequence that parks ``t0``
-  and ``t1`` at ``0(sp)`` and ``8(sp)``. In a leaf function with its own stack frame that silently
-  overwrites the caller's spills, so the pair is wrapped in a real 16-byte stack adjustment.
-
-Usage: rvv-rollback-postprocess.py <input.s> <output.s>
+The in-tree translator owns its stack frames. Never infer frame boundaries from
+individual sd/ld instructions: they may be unrelated compiler-generated spills.
 """
 
 import re
 import sys
 
-POLICY = re.compile(r",\s*(ta|tu|ma|mu)\b")
+POLICY = re.compile(r"(\s*(?:[.\w$]+:\s*)?vsetvli\s+[^#;]+?),\s*t[au]\s*,\s*m[au]\s*$")
+LEGACY = re.compile(r"\s*#\s*Replacing Line:.*\b(?:vsetivli|v(?:l|s|mv)[1248]r\w*\.v)\b")
 
-SAVE = re.compile(r"^\s*sd\s+t0,\s*0\(sp\)\s*$")
-SAVE2 = re.compile(r"^\s*sd\s+t1,\s*8\(sp\)\s*$")
-RESTORE = re.compile(r"^\s*ld\s+t1,\s*8\(sp\)\s*$")
+
+def postprocess(line, number):
+    # The upstream expansion writes to the current frame, and can even omit
+    # the vector operation. Adjusting sp afterwards cannot repair a lost load,
+    # nor a base register already overwritten by one of the CSR temporaries.
+    if LEGACY.match(line):
+        raise ValueError(f"line {number}: unsafe legacy rollback expansion; use the vendored translator")
+    code, sep, comment = line.rstrip("\r\n").partition("#")
+    match = POLICY.fullmatch(code)
+    if not match:
+        return line
+    return match[1] + (" " + sep + comment if sep else "") + "\n"
 
 
 def main(argv):
     if len(argv) != 3:
-        print(__doc__, file=sys.stderr)
+        print("Usage: rvv-rollback-postprocess.py <input.s> <output.s>", file=sys.stderr)
         return 2
-    with open(argv[1], "r", encoding="utf-8") as handle:
-        lines = handle.readlines()
-
-    output = []
-    pending_save = False
-    for line in lines:
-        if SAVE.match(line):
-            pending_save = True
-            output.append("\taddi\tsp, sp, -16\t# rvv-rollback frame\n")
-            output.append(line)
-            continue
-        if pending_save and SAVE2.match(line):
-            output.append(line)
-            pending_save = False
-            continue
-        if RESTORE.match(line):
-            output.append(line)
-            output.append("\taddi\tsp, sp, 16\t# rvv-rollback frame\n")
-            continue
-        output.append(POLICY.sub("", line))
-
-    with open(argv[2], "w", encoding="utf-8") as handle:
-        handle.writelines(output)
+    try:
+        with open(argv[1], encoding="utf-8") as handle:
+            output = [postprocess(line, i) for i, line in enumerate(handle, 1)]
+        with open(argv[2], "w", encoding="utf-8") as handle:
+            handle.writelines(output)
+    except (OSError, ValueError) as error:
+        print(f"rvv-rollback-postprocess: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

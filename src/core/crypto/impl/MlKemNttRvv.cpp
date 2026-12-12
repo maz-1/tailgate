@@ -2,6 +2,8 @@
 // rebuilt from vmul (low half) and vmulh (signed high half). Since t is chosen so that
 // (a - t*q) is divisible by 2^16, the low halves cancel and no borrow is needed:
 //   result = a_hi - (t*q)_hi
+#include "MlKemNttRvv.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <riscv_vector.h>
@@ -41,7 +43,7 @@ __attribute__((noinline)) void VectorLayer(std::int16_t* r, const std::int16_t*&
     }
 }
 
-__attribute__((optimize("no-tree-vectorize"))) void ScalarLayer(std::int16_t* r, const std::int16_t*& zp, int len) noexcept
+void ScalarLayer(std::int16_t* r, const std::int16_t*& zp, int len) noexcept
 {
     for (int start = 0; start < 256; start += 2 * len) {
         const std::int16_t zeta = *zp++;
@@ -76,9 +78,7 @@ extern "C" void TailgateMlKemNttRvv(std::int16_t* coeffs) noexcept
 namespace
 {
 
-__attribute__((optimize("no-tree-vectorize"))) void InvScalarLayer(std::int16_t* r,
-                                                                    const std::int16_t*& zp,
-                                                                    int len) noexcept
+void InvScalarLayer(std::int16_t* r, const std::int16_t*& zp, int len) noexcept
 {
     for (int start = 0; start < 256; start += 2 * len) {
         const std::int16_t zeta = *zp--;
